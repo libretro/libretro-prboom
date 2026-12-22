@@ -396,6 +396,32 @@ int main(int argc, char **argv)
    unsigned misses_allowed = ~0u;
    int i, rc = 0;
 
+   /* mkwad=<path>: writes an IWAD that has a palette and nothing to build
+    * textures from, for the "this is not a game on its own" load */
+   if (argc == 2 && !strncmp(argv[1], "mkwad=", 6))
+   {
+      FILE *f = fopen(argv[1] + 6, "wb");
+      static unsigned char zero[768 * 14];
+      unsigned char dir[32];
+      uint32_t v;
+      if (!f)
+         return 2;
+      fwrite("IWAD", 1, 4, f);
+      v = 2;                          fwrite(&v, 4, 1, f);
+      v = 12 + sizeof(zero) + 8704;   fwrite(&v, 4, 1, f);
+      fwrite(zero, 1, sizeof(zero), f);
+      fwrite(zero, 1, 8704, f);
+      memset(dir, 0, sizeof(dir));
+      v = 12;               memcpy(dir, &v, 4);
+      v = sizeof(zero);     memcpy(dir + 4, &v, 4);
+      memcpy(dir + 8, "PLAYPAL", 7);
+      v = 12 + sizeof(zero); memcpy(dir + 16, &v, 4);
+      v = 8704;             memcpy(dir + 20, &v, 4);
+      memcpy(dir + 24, "COLORMAP", 8);
+      fwrite(dir, 1, sizeof(dir), f);
+      fclose(f);
+      return 0;
+   }
    if (argc < 3)
    {
       fprintf(stderr, "usage: hw_host <core> <content> [frames=N] [dump=a,b] [out=prefix] [option=value]\n");

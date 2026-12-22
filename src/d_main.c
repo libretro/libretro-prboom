@@ -1850,6 +1850,16 @@ bool D_DoomMainSetup(void)
   if (!hexen && !heretic)
     Z_ACSLoadGlobalLibraries();
 
+  /* A WAD set with no patch names is not a game on its own (Hexen's
+   * Deathkings without hexen.wad beside it): R_Init cannot build a
+   * texture table from it, so the load fails here rather than inside. */
+  if (W_CheckNumForName("PNAMES") == -1)
+  {
+    lprintf(LO_ERROR, "D_DoomMainSetup: no PNAMES in the loaded WADs; "
+            "this WAD needs its base game\n");
+    goto failed;
+  }
+
   //jff 9/3/98 use logical output routine
   lprintf(LO_INFO,"R_Init: Init DOOM refresh daemon - ");
   R_Init();

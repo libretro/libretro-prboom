@@ -174,8 +174,11 @@ static void R_InitTextures (void)
   name[8] = 0;
   names_lump = W_CheckNumForName("PNAMES");
   if (names_lump == -1)
+  {
     I_Error("R_InitTextures: PNAMES lump not found -- the loaded wad set "
             "has no patch names");
+    return;
+  }
   names = W_CacheLumpNum(names_lump);
   nummappatches = LONG(*((const int *)names));
   name_p = names+4;

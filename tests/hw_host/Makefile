@@ -8,7 +8,8 @@
 # spills its streams; the three GLSL modes must draw the same frame, and
 # so must two runs of one mode.  The Vulkan run also stands in for the
 # frontend's temporal upscaler and fails on a frame handed over without
-# its depth and motion vectors.
+# its depth and motion vectors.  Last, a WAD with no patch names (Hexen's
+# Deathkings loaded without its base game) must be refused, not crash.
 #
 #   make -C tests/hw_host check IWAD=/abs/path/to/freedoom1.wad
 #
@@ -57,9 +58,13 @@ check: all
 	   || { cat check.log; echo "FAILED: vulkan under the upscaler"; exit 1; }; \
 	grep -q '^upscaler: $(FRAMES) frames with inputs, 0 ' check_up.txt \
 	   || { echo "FAILED: frames reached the upscaler without their inputs"; exit 1; }; \
+	./hw_host mkwad=check_nopnames.wad; \
+	rc=0; ./hw_host $(CORE) check_nopnames.wad frames=2 2>check.log >/dev/null || rc=$$?; \
+	[ $$rc = 2 ] || { cat check.log; echo "FAILED: a WAD with no PNAMES must fail to load, not crash (exit $$rc)"; exit 1; }; \
 	echo "hw_host: all renderers passed"
 
 clean:
-	rm -f hw_host check_*.ppm check_*.txt check.log
+	rm -f hw_host check_*.ppm check_*.txt check.log check_nopnames.wad
+	rm -rf check_nopnames
 
 .PHONY: all check clean

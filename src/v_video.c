@@ -1457,6 +1457,10 @@ void V_SetRawPalette(const char *lump_name)
 static uint16_t *BlendPal16[2];
 static int blend_flip;
 
+/* the blend in force, for the hardware renderers' tint (V_GetPaletteBlend) */
+static int blend_on, blend_pal1, blend_pal2;
+static fixed_t blend_t;
+
 void V_SetPaletteBlend(int pal1, int pal2, fixed_t t)
 {
   static int last_pal1 = -1, last_pal2 = -1, last_gamma = -1;
@@ -1473,6 +1477,10 @@ void V_SetPaletteBlend(int pal1, int pal2, fixed_t t)
     V_SetPalette(pal1);
     return;
   }
+  blend_on   = 1;
+  blend_pal1 = pal1;
+  blend_pal2 = pal2;
+  blend_t    = t;
   if (pal1 == last_pal1 && pal2 == last_pal2 && t == last_t &&
       usegamma == last_gamma && BlendPal16[blend_flip])
   {
@@ -1575,6 +1583,7 @@ void V_RestorePalette(void)
 void V_SetPalette(int pal)
 {
 	currentPaletteIndex = pal;
+	blend_on = 0;
 
 	I_SetPalette(pal);
 	// V_SetPalette can be called as part of the gamma setting before
@@ -1775,4 +1784,14 @@ void V_DrawBox(fline_t* fl, int color)
 int V_GetPaletteIndex(void)
 {
   return currentPaletteIndex;
+}
+
+/* true while a pain or bonus fade is being shown as a mix of two
+ * palettes, t of the way (16.16) from *pal1 to *pal2 */
+int V_GetPaletteBlend(int *pal1, int *pal2, fixed_t *t)
+{
+  *pal1 = blend_pal1;
+  *pal2 = blend_pal2;
+  *t    = blend_t;
+  return blend_on;
 }

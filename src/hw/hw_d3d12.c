@@ -52,7 +52,7 @@ static const GUID dx12_IID_ID3D12Resource =
 
 #define DX12_SLOTS       8
 #define DX12_CB_STRIDE   256
-#define DX12_CB_BLOCKS   (HW_ST_COUNT * 2 + 1)
+#define DX12_CB_BLOCKS   (HW_ST_COUNT * HW_VIEW_COUNT + 1)
 #define DX12_PSO_MV      HW_ST_COUNT
 #define DX12_MAX_TEX     32768
 #define DX12_STAGE_SIZE  (8u * 1024u * 1024u)
@@ -861,13 +861,13 @@ static void dx12_frame_end(const hw_frame_t *f)
    dx.filling = -1;
 
    for (st = 0; st < HW_ST_COUNT; st++)
-      for (view = 0; view < 2; view++)
+      for (view = 0; view < HW_VIEW_COUNT; view++)
       {
-         float *blk = (float *)((char *)s->cb.map + (st * 2 + view) * DX12_CB_STRIDE);
+         float *blk = (float *)((char *)s->cb.map + (st * HW_VIEW_COUNT + view) * DX12_CB_STRIDE);
          memcpy(blk, f->mvp[view], sizeof(float) * 16);
-         memcpy(blk + 16, f->lightplane, sizeof(float) * 4);
+         memcpy(blk + 16, f->lightplane[view], sizeof(float) * 4);
          blk[20] = dx12_alpha_ref(st);
-         blk[21] = view == HW_VIEW_3D ? f->invuln : 0.0f;
+         blk[21] = view != HW_VIEW_2D ? f->invuln : 0.0f;
          blk[22] = blk[23] = 0.0f;
       }
 
@@ -903,7 +903,7 @@ static void dx12_frame_end(const hw_frame_t *f)
       {
          if (b->view != last_view)
          {
-            if (b->view == HW_VIEW_3D)
+            if (b->view != HW_VIEW_2D)
             {
                vp.TopLeftX = (float)f->vp_x; vp.TopLeftY = (float)f->vp_y;
                vp.Width = (float)f->vp_w;    vp.Height = (float)f->vp_h;
@@ -917,7 +917,7 @@ static void dx12_frame_end(const hw_frame_t *f)
          }
          ID3D12GraphicsCommandList_SetPipelineState(list, dx.pso[b->state]);
          ID3D12GraphicsCommandList_SetGraphicsRootConstantBufferView(list, 0,
-               cb + (UINT64)((b->state * 2 + b->view) * DX12_CB_STRIDE));
+               cb + (UINT64)((b->state * HW_VIEW_COUNT + b->view) * DX12_CB_STRIDE));
          last_state = b->state;
          last_view  = b->view;
       }
@@ -941,7 +941,7 @@ static void dx12_frame_end(const hw_frame_t *f)
    if (upscale)
    {
       /* motion vectors, from the depth the pass above left */
-      float *blk = (float *)((char *)s->cb.map + (HW_ST_COUNT * 2) * DX12_CB_STRIDE);
+      float *blk = (float *)((char *)s->cb.map + (HW_ST_COUNT * HW_VIEW_COUNT) * DX12_CB_STRIDE);
       memcpy(blk, f->reproj, sizeof(float) * 16);
       blk[16] = 2.0f; blk[17] = -2.0f; blk[18] = -1.0f; blk[19] = 1.0f;
       blk[20] = (float)f->vp_w / (float)f->width;
@@ -957,7 +957,7 @@ static void dx12_frame_end(const hw_frame_t *f)
       ID3D12GraphicsCommandList_RSSetViewports(list, 1, &vp);
       ID3D12GraphicsCommandList_SetPipelineState(list, dx.pso[DX12_PSO_MV]);
       ID3D12GraphicsCommandList_SetGraphicsRootConstantBufferView(list, 0,
-            cb + (UINT64)((HW_ST_COUNT * 2) * DX12_CB_STRIDE));
+            cb + (UINT64)((HW_ST_COUNT * HW_VIEW_COUNT) * DX12_CB_STRIDE));
       ID3D12GraphicsCommandList_SetGraphicsRootDescriptorTable(list, 1,
             dx12_gpu(dx.srv_heap, dx.srv_size, DX12_MAX_TEX + dx.cur));
       ID3D12GraphicsCommandList_SetGraphicsRootDescriptorTable(list, 2,

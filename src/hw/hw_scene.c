@@ -10,6 +10,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <math.h>
+#include <limits.h>
 
 #include "hw_local.h"
 #include "../doomstat.h"
@@ -33,6 +34,8 @@
 #include "../r_decal.h"
 #include "../u_decaldef.h"
 #include "../r_dynlight.h"
+#include "../u_brightmap.h"
+#include "../p_skybox.h"
 #include "../u_zanimdefs.h"
 
 extern fixed_t focallength;
@@ -44,6 +47,9 @@ extern fixed_t focallength;
 /* --- subsector polygons ------------------------------------------------ */
 
 #define POLY_MAX 96
+#define WELD_MAP   0.75   /* reach of a map vertex */
+#define WELD_OWN   0.05   /* reach of another polygon's corner */
+#define SNAP_SEG   2.0    /* reach of the end of one of a leaf's own segs */
 
 static float *sub_xy;
 static int   *sub_first, *sub_count;
@@ -58,7 +64,7 @@ int  hw_num_vis_things;
 static int vis_things_cap;
 /* the sky the view shows: 0 for the level's, or the PL_SKYFLAT transfer of
  * the nearest sky sector in view (a sky set by a 271/272 line) */
-static int sky_transfer, sky_found;
+static int sky_transfer, sky_found, sky_box;
 
 /* keeps the part of a convex polygon where d >= 0, d being the distance
  * to the line through (x,y) along (dx,dy), right side positive */
@@ -92,18 +98,462 @@ static int poly_clip(const double *in, int n, double x, double y,
    return m;
 }
 
+/* polygons as they leave the BSP, before sub_finish() joins them up */
+static double *raw_xy;
+static int     raw_n, raw_cap;
+
 static void sub_store(int num, const double *poly, int n)
 {
    int i;
-   if (sub_xy_n + n * 2 > sub_xy_cap)
+   if (raw_n + n * 2 > raw_cap)
    {
-      sub_xy_cap = (sub_xy_n + n * 2) * 2 + 4096;
-      sub_xy = (float *)realloc(sub_xy, sizeof(float) * (size_t)sub_xy_cap);
+      raw_cap = (raw_n + n * 2) * 2 + 4096;
+      raw_xy  = (double *)realloc(raw_xy, sizeof(double) * (size_t)raw_cap);
    }
-   sub_first[num] = sub_xy_n / 2;
+   sub_first[num] = raw_n / 2;
    sub_count[num] = n;
    for (i = 0; i < n * 2; i++)
-      sub_xy[sub_xy_n++] = (float)poly[i];
+      raw_xy[raw_n++] = poly[i];
+}
+
+/* --- joining the polygons up -------------------------------------------
+ * Neighbouring polygons must share their corners exactly or the
+ * rasteriser leaves pinholes: corners are welded, pulled onto the map's
+ * own vertices (the walls stand on those, and a node builder rounds
+ * them), and a corner lying on a neighbour's edge is added to that edge.
+ * Each polygon is then stored as a fan around its middle, which keeps
+ * every boundary edge whole. */
+
+#define FINE_CELL  2.0
+#define EDGE_CELL  64.0
+
+typedef struct
+{
+   double *x, *y;
+   int *rep;               /* what a folded corner became */
+   int *next_fine, *next_edge;
+   int *head_fine, *head_edge;
+   unsigned mask;
+   int n, n_map;
+} weld_t;
+
+static unsigned weld_hash(int cx, int cy, unsigned mask)
+{
+   return (((unsigned)cx * 73856093u) ^ ((unsigned)cy * 19349663u)) & mask;
+}
+
+static int weld_cell(double v, double cell)
+{
+   return (int)floor(v / cell);
+}
+
+static int weld_add(weld_t *w, double x, double y)
+{
+   int id = w->n++;
+   unsigned h = weld_hash(weld_cell(x, FINE_CELL), weld_cell(y, FINE_CELL), w->mask);
+   w->x[id] = x; w->y[id] = y;
+   w->next_fine[id] = w->head_fine[h];
+   w->head_fine[h]  = id;
+   return id;
+}
+
+static int weld_find(const weld_t *w, double x, double y)
+{
+   int cx = weld_cell(x, FINE_CELL), cy = weld_cell(y, FINE_CELL);
+   int ix, iy, id, best = -1;
+   double best_d = 1e30;
+   for (iy = cy - 1; iy <= cy + 1; iy++)
+      for (ix = cx - 1; ix <= cx + 1; ix++)
+         for (id = w->head_fine[weld_hash(ix, iy, w->mask)]; id >= 0; id = w->next_fine[id])
+         {
+            double dx = w->x[id] - x, dy = w->y[id] - y;
+            double d = dx * dx + dy * dy;
+            double r = id < w->n_map ? WELD_MAP : WELD_OWN;
+            if (d <= r * r && d < best_d)
+            {
+               /* a map vertex wins over a mere corner */
+               if (best >= 0 && best < w->n_map && id >= w->n_map)
+                  continue;
+               best = id; best_d = d;
+            }
+            else if (d <= r * r && id < w->n_map && best >= w->n_map)
+            {
+               best = id; best_d = d;
+            }
+         }
+   return best;
+}
+
+static int *fin_ring, *fin_out, *fin_cand;
+static double *fin_t;
+static int fin_cap;
+
+static void fin_room(int n)
+{
+   if (n <= fin_cap)
+      return;
+   fin_cap  = n * 2 + 256;
+   fin_ring = (int *)realloc(fin_ring, sizeof(int) * (size_t)fin_cap);
+   fin_out  = (int *)realloc(fin_out,  sizeof(int) * (size_t)fin_cap);
+   fin_cand = (int *)realloc(fin_cand, sizeof(int) * (size_t)fin_cap);
+   fin_t    = (double *)realloc(fin_t, sizeof(double) * (size_t)fin_cap);
+}
+
+/* the corners lying on a-b, in order along it; returns how many */
+static int fin_edge(const weld_t *w, int a, int b, int room)
+{
+   double ax = w->x[a], ay = w->y[a];
+   double ex = w->x[b] - ax, ey = w->y[b] - ay;
+   double len2 = ex * ex + ey * ey, len = sqrt(len2);
+   int steep = fabs(ey) > fabs(ex);
+   double u0 = steep ? ay : ax, u1 = steep ? w->y[b] : w->x[b];
+   double v0 = steep ? ax : ay, v1 = steep ? w->x[b] : w->y[b];
+   int cu, cu0, cu1, n = 0, i;
+
+   if (len < 0.5)
+      return 0;
+   if (u0 > u1)
+   {
+      double t = u0; u0 = u1; u1 = t;
+      t = v0; v0 = v1; v1 = t;
+   }
+   cu0 = weld_cell(u0 - 1.0, EDGE_CELL);
+   cu1 = weld_cell(u1 + 1.0, EDGE_CELL);
+   for (cu = cu0; cu <= cu1; cu++)
+   {
+      /* the stretch of the edge inside this column of cells */
+      double ua = cu * EDGE_CELL - 1.0, ub = (cu + 1) * EDGE_CELL + 1.0;
+      double va, vb;
+      int cv, cv0, cv1;
+      if (ua < u0) ua = u0;
+      if (ub > u1) ub = u1;
+      if (u1 - u0 > 1e-9)
+      {
+         va = v0 + (v1 - v0) * (ua - u0) / (u1 - u0);
+         vb = v0 + (v1 - v0) * (ub - u0) / (u1 - u0);
+      }
+      else
+      {
+         va = v0; vb = v1;
+      }
+      if (va > vb) { double t = va; va = vb; vb = t; }
+      cv0 = weld_cell(va - 1.0, EDGE_CELL);
+      cv1 = weld_cell(vb + 1.0, EDGE_CELL);
+      for (cv = cv0; cv <= cv1; cv++)
+      {
+         int cx = steep ? cv : cu, cy = steep ? cu : cv, id;
+         for (id = w->head_edge[weld_hash(cx, cy, w->mask)]; id >= 0; id = w->next_edge[id])
+         {
+            double px = w->x[id] - ax, py = w->y[id] - ay;
+            double t, d;
+            if (id == a || id == b || w->rep[id] != id)
+               continue;
+            if (weld_cell(w->x[id], EDGE_CELL) != cx || weld_cell(w->y[id], EDGE_CELL) != cy)
+               continue;
+            t = (px * ex + py * ey) / len2;
+            if (t * len < 0.02 || (1.0 - t) * len < 0.02)
+               continue;
+            d = fabs(px * ey - py * ex) / len;
+            /* a welded corner swings its edges by up to the weld's reach */
+            if (d > WELD_MAP + 0.01)
+               continue;
+            for (i = 0; i < n; i++)
+               if (fin_cand[i] == id)
+                  break;
+            if (i < n || n >= room)
+               continue;
+            for (i = n; i > 0 && fin_t[i - 1] > t; i--)
+            {
+               fin_t[i] = fin_t[i - 1];
+               fin_cand[i] = fin_cand[i - 1];
+            }
+            fin_t[i] = t;
+            fin_cand[i] = id;
+            n++;
+         }
+      }
+   }
+   return n;
+}
+
+/* directed edges a->b, to tell which of them has a neighbour */
+static unsigned edge_slot(const int *ea, const int *eb, unsigned mask, int a, int b)
+{
+   unsigned h = (((unsigned)a * 2654435761u) ^ ((unsigned)b * 40503u)) & mask;
+   while (ea[h] >= 0 && (ea[h] != a || eb[h] != b))
+      h = (h + 1) & mask;
+   return h;
+}
+
+static int ring_clean(const weld_t *w, const int *in, int count, int *out)
+{
+   int i, n = 0;
+   for (i = 0; i < count; i++)
+   {
+      int id = w->rep[in[i]];
+      if (n && out[n - 1] == id)
+         continue;
+      out[n++] = id;
+   }
+   while (n > 1 && out[n - 1] == out[0])
+      n--;
+   return n;
+}
+
+/* fin_ring[0..n) with the corners its edges pass added; into fin_out */
+static int ring_join(const weld_t *w, int n)
+{
+   int i, k, m = 0;
+   for (i = 0; i < n; i++)
+   {
+      int a = fin_ring[i], b = fin_ring[(i + 1) % n], c;
+      fin_room(m + 1024);
+      fin_out[m++] = a;
+      c = fin_edge(w, a, b, fin_cap - m - 8);
+      for (k = 0; k < c; k++)
+         fin_out[m++] = fin_cand[k];
+   }
+   return m > 65000 ? 65000 : m;
+}
+
+static void sub_finish(void)
+{
+   weld_t w;
+   int total = raw_n / 2, cap = total + numvertexes + 1;
+   int *pt_id, *vid, *rg = NULL, *ea, *eb;
+   int rg_n = 0, rg_cap = 0;
+   unsigned size = 1024, esize = 1024, emask;
+   int i, num;
+   char *used;
+
+   while (size < (unsigned)cap * 2u)
+      size <<= 1;
+   w.mask = size - 1;
+   w.n = 0;
+   w.x = (double *)malloc(sizeof(double) * (size_t)cap);
+   w.y = (double *)malloc(sizeof(double) * (size_t)cap);
+   w.rep = (int *)malloc(sizeof(int) * (size_t)cap);
+   w.next_fine = (int *)malloc(sizeof(int) * (size_t)cap);
+   w.next_edge = (int *)malloc(sizeof(int) * (size_t)cap);
+   w.head_fine = (int *)malloc(sizeof(int) * size);
+   w.head_edge = (int *)malloc(sizeof(int) * size);
+   pt_id = (int *)malloc(sizeof(int) * (size_t)(total + 1));
+   vid   = (int *)malloc(sizeof(int) * (size_t)(numvertexes + 1));
+   used  = (char *)calloc((size_t)cap, 1);
+   for (i = 0; i < (int)size; i++)
+      w.head_fine[i] = w.head_edge[i] = -1;
+   for (i = 0; i < cap; i++)
+      w.rep[i] = i;
+
+   /* the map's vertices, each place once */
+   for (i = 0; i < numvertexes; i++)
+   {
+      double x = vertexes[i].x / 65536.0, y = vertexes[i].y / 65536.0;
+      int id;
+      for (id = w.head_fine[weld_hash(weld_cell(x, FINE_CELL), weld_cell(y, FINE_CELL), w.mask)];
+            id >= 0; id = w.next_fine[id])
+         if (w.x[id] == x && w.y[id] == y)
+            break;
+      vid[i] = id >= 0 ? id : weld_add(&w, x, y);
+   }
+   w.n_map = w.n;
+   for (i = 0; i < total; i++)
+   {
+      int id = weld_find(&w, raw_xy[i * 2], raw_xy[i * 2 + 1]);
+      if (id < 0)
+         id = weld_add(&w, raw_xy[i * 2], raw_xy[i * 2 + 1]);
+      pt_id[i] = id;
+      used[id] = 1;
+   }
+   /* walls end at the seg vertices, so an edge passing one takes it */
+   for (i = 0; i < numsegs; i++)
+   {
+      used[vid[segs[i].v1 - vertexes]] = 1;
+      used[vid[segs[i].v2 - vertexes]] = 1;
+   }
+   /* only these can sit on an edge */
+   for (i = 0; i < w.n; i++)
+      if (used[i])
+      {
+         unsigned h = weld_hash(weld_cell(w.x[i], EDGE_CELL), weld_cell(w.y[i], EDGE_CELL), w.mask);
+         w.next_edge[i] = w.head_edge[h];
+         w.head_edge[h] = i;
+      }
+
+   /* first pass: the rings, joined */
+   for (num = 0; num < numsubsectors; num++)
+   {
+      int n, m, first = sub_first[num], count = sub_count[num];
+      sub_first[num] = rg_n;
+      sub_count[num] = 0;
+      if (count < 3)
+         continue;
+      fin_room(count + 8);
+      n = ring_clean(&w, pt_id + first, count, fin_ring);
+      if (n < 3)
+         continue;
+      m = ring_join(&w, n);
+      if (rg_n + m > rg_cap)
+      {
+         rg_cap = (rg_n + m) * 2 + 4096;
+         rg = (int *)realloc(rg, sizeof(int) * (size_t)rg_cap);
+      }
+      memcpy(rg + rg_n, fin_out, sizeof(int) * (size_t)m);
+      sub_count[num] = m;
+      rg_n += m;
+   }
+
+   /* a short edge nothing answers is node builder slop: two places a
+    * step apart for what is one corner.  Fold it into one. */
+   while (esize < (unsigned)(rg_n + numsegs * 2 + 1) * 2u)
+      esize <<= 1;
+   emask = esize - 1;
+   ea = (int *)malloc(sizeof(int) * esize);
+   eb = (int *)malloc(sizeof(int) * esize);
+   for (i = 0; i < (int)esize; i++)
+      ea[i] = -1;
+   for (num = 0; num < numsubsectors; num++)
+      for (i = 0; i < sub_count[num]; i++)
+      {
+         int a = rg[sub_first[num] + i], b = rg[sub_first[num] + (i + 1) % sub_count[num]];
+         unsigned h = edge_slot(ea, eb, emask, a, b);
+         ea[h] = a; eb[h] = b;
+      }
+   for (i = 0; i < numsegs; i++)
+   {
+      int a = vid[segs[i].v1 - vertexes], b = vid[segs[i].v2 - vertexes];
+      unsigned h = edge_slot(ea, eb, emask, a, b);
+      ea[h] = a; eb[h] = b;
+      h = edge_slot(ea, eb, emask, b, a);
+      ea[h] = b; eb[h] = a;
+   }
+   for (num = 0; num < numsubsectors; num++)
+      for (i = 0; i < sub_count[num]; i++)
+      {
+         int a = rg[sub_first[num] + i], b = rg[sub_first[num] + (i + 1) % sub_count[num]];
+         double dx, dy;
+         if (ea[edge_slot(ea, eb, emask, b, a)] >= 0)
+            continue;
+         a = w.rep[a]; b = w.rep[b];
+         while (w.rep[a] != a) a = w.rep[a];
+         while (w.rep[b] != b) b = w.rep[b];
+         if (a == b)
+            continue;
+         dx = w.x[a] - w.x[b]; dy = w.y[a] - w.y[b];
+         if (dx * dx + dy * dy > SNAP_SEG * SNAP_SEG)
+            continue;
+         /* the map's vertex is the one that stays */
+         if (b < w.n_map && a >= w.n_map)
+            w.rep[a] = b;
+         else
+            w.rep[b] = a;
+      }
+   for (i = 0; i < w.n; i++)
+   {
+      int r = i;
+      while (w.rep[r] != r) r = w.rep[r];
+      w.rep[i] = r;
+   }
+   free(ea); free(eb);
+
+   /* second pass: the rings as they now stand, stored as fans */
+   sub_xy_n = 0;
+   for (num = 0; num < numsubsectors; num++)
+   {
+      int n, m, first = sub_first[num], count = sub_count[num];
+      double cx = 0.0, cy = 0.0;
+
+      sub_first[num] = sub_xy_n / 2;
+      sub_count[num] = 0;
+      if (count < 3)
+         continue;
+      fin_room(count + 8);
+      n = ring_clean(&w, rg + first, count, fin_ring);
+      if (n < 3)
+         continue;
+      m = ring_join(&w, n);
+      for (i = 0; i < m; i++)
+      {
+         cx += w.x[fin_out[i]];
+         cy += w.y[fin_out[i]];
+      }
+      cx /= m; cy /= m;
+      if (sub_xy_n + (m + 2) * 2 > sub_xy_cap)
+      {
+         sub_xy_cap = (sub_xy_n + (m + 2) * 2) * 2 + 4096;
+         sub_xy = (float *)realloc(sub_xy, sizeof(float) * (size_t)sub_xy_cap);
+      }
+      sub_xy[sub_xy_n++] = (float)cx;
+      sub_xy[sub_xy_n++] = (float)cy;
+      for (i = 0; i <= m; i++)
+      {
+         sub_xy[sub_xy_n++] = (float)w.x[fin_out[i % m]];
+         sub_xy[sub_xy_n++] = (float)w.y[fin_out[i % m]];
+      }
+      sub_count[num] = m + 2;
+   }
+
+   free(w.x); free(w.y); free(w.rep); free(w.next_fine); free(w.next_edge);
+   free(w.head_fine); free(w.head_edge); free(pt_id); free(vid); free(used); free(rg);
+   free(raw_xy);   raw_xy = NULL;  raw_n = raw_cap = 0;
+   free(fin_ring); free(fin_out); free(fin_cand); free(fin_t);
+   fin_ring = fin_out = fin_cand = NULL; fin_t = NULL; fin_cap = 0;
+}
+
+/* --- node boxes --------------------------------------------------------
+ * A WAD's node boxes hold the segs alone; a leaf reaches further than
+ * its segs wherever a partition bounds it, so the walk tests boxes made
+ * from the polygons instead. */
+
+static fixed_t *node_box;
+
+static void box_add(fixed_t *box, fixed_t x, fixed_t y)
+{
+   if (x < box[BOXLEFT])   box[BOXLEFT]   = x;
+   if (x > box[BOXRIGHT])  box[BOXRIGHT]  = x;
+   if (y < box[BOXBOTTOM]) box[BOXBOTTOM] = y;
+   if (y > box[BOXTOP])    box[BOXTOP]    = y;
+}
+
+static void box_fill(unsigned child, fixed_t *box, int depth)
+{
+   int i;
+   box[BOXLEFT] = box[BOXBOTTOM] = INT_MAX;
+   box[BOXRIGHT] = box[BOXTOP]   = INT_MIN;
+   if (child & NF_SUBSECTOR)
+   {
+      int num = child == 0xffffffffu ? 0 : (int)(child & ~NF_SUBSECTOR);
+      const subsector_t *sub;
+      const float *xy;
+      if (num >= numsubsectors)
+         return;
+      sub = &subsectors[num];
+      xy  = sub_xy + sub_first[num] * 2;
+      for (i = 0; i < sub_count[num]; i++)
+      {
+         box_add(box, (fixed_t)floor(xy[i * 2] - 1.0f) * FRACUNIT, (fixed_t)floor(xy[i * 2 + 1] - 1.0f) * FRACUNIT);
+         box_add(box, (fixed_t)ceil(xy[i * 2] + 1.0f) * FRACUNIT,  (fixed_t)ceil(xy[i * 2 + 1] + 1.0f) * FRACUNIT);
+      }
+      for (i = 0; i < sub->numlines; i++)
+      {
+         const seg_t *seg = &segs[sub->firstline + i];
+         box_add(box, seg->v1->x, seg->v1->y);
+         box_add(box, seg->v2->x, seg->v2->y);
+      }
+      return;
+   }
+   if ((int)child >= numnodes || depth > 4096)
+      return;
+   for (i = 0; i < 2; i++)
+   {
+      fixed_t *b = node_box + (size_t)child * 8 + (size_t)i * 4;
+      box_fill(nodes[child].children[i], b, depth + 1);
+      if (b[BOXLEFT] <= b[BOXRIGHT])
+      {
+         box_add(box, b[BOXLEFT], b[BOXBOTTOM]);
+         box_add(box, b[BOXRIGHT], b[BOXTOP]);
+      }
+   }
 }
 
 static void sub_leaf(int num, const double *poly, int n)
@@ -134,7 +584,45 @@ static void sub_leaf(int num, const double *poly, int n)
       dst = (dst == a) ? b : a;
    }
    if (n >= 3)
-      sub_store(num, cur, n);
+   {
+      /* a corner on one of the leaf's own segs belongs at that seg's
+       * end: the node builder put it there, rounded, and where two lines
+       * meet at a shallow angle that is well away from where they cross */
+      double *p = (cur == a) ? a : b;
+      int k;
+      if (cur != p)
+      {
+         memcpy(a, cur, sizeof(double) * 2 * (size_t)n);
+         p = a;
+      }
+      for (k = 0; k < n; k++)
+      {
+         double best = SNAP_SEG * SNAP_SEG, bx = 0.0, by = 0.0;
+         int hit = 0;
+         for (i = 0; i < sub->numlines; i++)
+         {
+            const seg_t *seg = &segs[sub->firstline + i];
+            double x1 = seg->v1->x / 65536.0, y1 = seg->v1->y / 65536.0;
+            double x2 = seg->v2->x / 65536.0, y2 = seg->v2->y / 65536.0;
+            double dx = x2 - x1, dy = y2 - y1, len = sqrt(dx * dx + dy * dy);
+            double d1, d2;
+            if (len < 1.0 / 64.0)
+               continue;
+            if (fabs((p[k * 2] - x1) * dy - (p[k * 2 + 1] - y1) * dx) / len > WELD_MAP)
+               continue;
+            d1 = (p[k * 2] - x1) * (p[k * 2] - x1) + (p[k * 2 + 1] - y1) * (p[k * 2 + 1] - y1);
+            d2 = (p[k * 2] - x2) * (p[k * 2] - x2) + (p[k * 2 + 1] - y2) * (p[k * 2 + 1] - y2);
+            if (d1 < best) { best = d1; bx = x1; by = y1; hit = 1; }
+            if (d2 < best) { best = d2; bx = x2; by = y2; hit = 1; }
+         }
+         if (hit)
+         {
+            p[k * 2]     = bx;
+            p[k * 2 + 1] = by;
+         }
+      }
+      sub_store(num, p, n);
+   }
 }
 
 static void sub_split(unsigned child, const double *poly, int n, int depth)
@@ -169,6 +657,7 @@ static void sub_split(unsigned child, const double *poly, int n, int depth)
 void HW_SceneFree(void)
 {
    free(sub_xy);       sub_xy = NULL; sub_xy_n = sub_xy_cap = 0;
+   free(node_box);     node_box = NULL;
    free(sub_first);    sub_first = NULL;
    free(sub_count);    sub_count = NULL;
    free(sec_stamp);    sec_stamp = NULL;
@@ -206,6 +695,13 @@ void HW_SceneLevel(void)
       sub_split((unsigned)(numnodes - 1), box, 4, 0);
    else if (numsubsectors > 0)
       sub_leaf(0, box, 4);
+   sub_finish();
+   if (numnodes > 0)
+   {
+      fixed_t all[4];
+      node_box = (fixed_t *)malloc(sizeof(fixed_t) * 8 * (size_t)numnodes);
+      box_fill((unsigned)(numnodes - 1), all, 0);
+   }
 
    /* room for the things in view: what the level starts with and a good
     * deal more, grown only at a load */
@@ -348,6 +844,7 @@ static void hw_visit(int num)
       if (!sky_found && sub->sector->ceilingpic == skyflatnum)
       {
          sky_found    = 1;
+         sky_box      = sub->sector->skybox;
          sky_transfer = (sub->sector->sky & PL_SKYFLAT) ? sub->sector->sky : 0;
       }
       for (mo = sub->sector->thinglist; mo; mo = mo->snext)
@@ -394,7 +891,7 @@ static void hw_walk(unsigned bspnum)
       node = &nodes[bspnum];
       side = R_PointOnSide(viewx, viewy, node);
       hw_walk(node->children[side]);
-      if (!hw_box_visible(node->bbox[side ^ 1]))
+      if (!hw_box_visible(node_box + (size_t)bspnum * 8 + (size_t)(side ^ 1) * 4))
          return;
       bspnum = node->children[side ^ 1];
    }
@@ -410,6 +907,7 @@ void HW_SceneCollect(void)
    hw_num_vis_things = 0;
    sky_transfer = 0;
    sky_found    = 0;
+   sky_box      = -1;
    clip_n = 0;
    if (!sub_first || !numsubsectors)
       return;
@@ -429,6 +927,25 @@ void HW_SceneCollect(void)
       hw_walk((unsigned)(numnodes - 1));
    else
       hw_visit(0);
+}
+
+int HW_SceneSkyCamera(fixed_t *x, fixed_t *y, fixed_t *z, unsigned *angle)
+{
+   if (!sky_found)
+      return 0;
+   if (sky_box >= 0 && sky_box < numskyboxes && skyboxes)
+   {
+      *x = skyboxes[sky_box].x; *y = skyboxes[sky_box].y; *z = skyboxes[sky_box].z;
+      *angle = (unsigned)skyboxes[sky_box].angle;
+      return 1;
+   }
+   if (skyview.active)
+   {
+      *x = skyview.x; *y = skyview.y; *z = skyview.z;
+      *angle = (unsigned)skyview.angle;
+      return 1;
+   }
+   return 0;
 }
 
 /* --- emission ---------------------------------------------------------- */
@@ -482,13 +999,24 @@ static void hw_wall(hw_ctx_t *c, const hw_wallpos_t *w, int tex, int state,
    if (zt2 < zb2) zt2 = zb2;
    ref = HW_TEXREF(HW_TK_WALL, tex);
    HW_TexSize(ref, &tw, &th);
-   v = HW_Alloc(c, ref, state, HW_VIEW_3D, 4, w->dist);
+   v = HW_Alloc(c, ref, state, c->view, 4, w->dist);
    if (!v)
       return;
    hw_put(v + 0, w->x1, w->y1, zt1, w->u1 / tw, (anchor - zt1) / th, light, 0, alpha);
    hw_put(v + 1, w->x1, w->y1, zb1, w->u1 / tw, (anchor - zb1) / th, light, 0, alpha);
    hw_put(v + 2, w->x2, w->y2, zb2, w->u2 / tw, (anchor - zb2) / th, light, 0, alpha);
    hw_put(v + 3, w->x2, w->y2, zt2, w->u2 / tw, (anchor - zt2) / th, light, 0, alpha);
+   /* brightmapped texels again, on top, at full brightness */
+   if ((state == HW_ST_OPAQUE || state == HW_ST_MASKED) && U_BrightmaskForTexture(tex))
+   {
+      v = HW_Alloc(c, HW_TEXREF(HW_TK_WALLBRIGHT, tex), HW_ST_TRANS, c->view, 4, w->dist);
+      if (!v)
+         return;
+      hw_put(v + 0, w->x1, w->y1, zt1, w->u1 / tw, (anchor - zt1) / th, 255, 255, 255);
+      hw_put(v + 1, w->x1, w->y1, zb1, w->u1 / tw, (anchor - zb1) / th, 255, 255, 255);
+      hw_put(v + 2, w->x2, w->y2, zb2, w->u2 / tw, (anchor - zb2) / th, 255, 255, 255);
+      hw_put(v + 3, w->x2, w->y2, zt2, w->u2 / tw, (anchor - zt2) / th, 255, 255, 255);
+   }
 }
 
 static float hw_min(float a, float b) { return a < b ? a : b; }
@@ -659,7 +1187,7 @@ static void hw_plane(hw_ctx_t *c, int num, const sector_t *sec, int ceiling,
    pic = flattranslation[pic];
    ref = HW_TEXREF(HW_TK_FLAT, pic);
    HW_TexSize(ref, &tw, &th);
-   v = HW_Alloc(c, ref, state, HW_VIEW_3D, (unsigned)n,
+   v = HW_Alloc(c, ref, state, c->view, (unsigned)n,
          (xy[0] - hw_view.x) * hw_view.fx + (xy[1] - hw_view.y) * hw_view.fy);
    if (!v)
       return;
@@ -669,6 +1197,20 @@ static void hw_plane(hw_ctx_t *c, int num, const sector_t *sec, int ceiling,
       if (slope)
          z = HW_F(P_PlaneZatPoint(slope, (fixed_t)(x * 65536.0f), (fixed_t)(y * 65536.0f)));
       hw_put(v + i, x, y, z, (x + ox) / tw, (-y + oy) / th, light, 0, alpha);
+   }
+   if (state == HW_ST_OPAQUE && pic < numflats && U_BrightmaskForFlat(pic))
+   {
+      hw_vertex_t *b = HW_Alloc(c, HW_TEXREF(HW_TK_FLATBRIGHT, pic), HW_ST_TRANS, c->view, (unsigned)n,
+            (xy[0] - hw_view.x) * hw_view.fx + (xy[1] - hw_view.y) * hw_view.fy);
+      if (!b)
+         return;
+      for (i = 0; i < n; i++)
+      {
+         b[i] = v[i];
+         b[i].light = 255;
+         b[i].bright = 255;
+         b[i].r = hw_view.cm[0]; b[i].g = hw_view.cm[1]; b[i].b = hw_view.cm[2];
+      }
    }
 }
 
@@ -819,7 +1361,7 @@ void HW_SceneThings(hw_ctx_t *c)
          state = HW_ST_TRANS; alpha = 168;
       }
 
-      v = HW_Alloc(c, HW_TEXREF(HW_TK_HANDLE, ti->handle), state, HW_VIEW_3D, 4, dist);
+      v = HW_Alloc(c, HW_TEXREF(HW_TK_HANDLE, ti->handle), state, c->view, 4, dist);
       if (!v)
          continue;
       hw_put(v + 0, x0, y0, zt, u0, 0.0f, light, bright, alpha);
@@ -829,6 +1371,19 @@ void HW_SceneThings(hw_ctx_t *c)
       if (!shade)
          for (i = 0; i < 4; i++)
             v[i].r = v[i].g = v[i].b = 0;
+      else if (state == HW_ST_MASKED && !bright && U_BrightmaskForSprite(lump))
+      {
+         const hw_texinfo_t *bi = HW_TexLumpBright(lump + firstspritelump);
+         hw_vertex_t *b = bi ? HW_Alloc(c, HW_TEXREF(HW_TK_HANDLE, bi->handle), HW_ST_TRANS, c->view, 4, dist) : NULL;
+         if (b)
+            for (i = 0; i < 4; i++)
+            {
+               b[i] = v[i];
+               b[i].light = 255;
+               b[i].bright = 255;
+               b[i].r = hw_view.cm[0]; b[i].g = hw_view.cm[1]; b[i].b = hw_view.cm[2];
+            }
+      }
    }
 }
 
@@ -905,7 +1460,7 @@ void HW_SceneDecals(hw_ctx_t *c)
       /* a hair off the wall, towards the eye */
       cx += nx * 0.2f;
       cy += ny * 0.2f;
-      v = HW_Alloc(c, ref, state, HW_VIEW_3D, 4, dist);
+      v = HW_Alloc(c, ref, state, c->view, 4, dist);
       if (!v)
          return;
       hw_put(v + 0, cx - dx * w * 0.5f, cy - dy * w * 0.5f, cz + h * 0.5f, u0, v0, light, bright, alpha);

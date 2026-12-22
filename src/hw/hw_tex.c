@@ -21,6 +21,7 @@
 #include "../v_video.h"
 #include "../p_spec.h"
 #include "../u_decaldef.h"
+#include "../u_brightmap.h"
 #include "../u_decorate.h"
 #include "../r_draw.h"
 #include "../p_tick.h"
@@ -38,6 +39,8 @@ int P_HWSwitchTexture(int i);
 #define HW_FLAT_EXTRA 4096
 
 static hw_texinfo_t *wall_tab, *flat_tab, *lump_tab;
+static unsigned *wall_bright, *flat_bright;      /* handles, by number */
+static const unsigned char bright_key = 0;       /* stands for "the bright layer" in xlat_tab */
 static int wall_n, flat_n, lump_n;
 static unsigned char pal_rgb[256][3];
 static unsigned char pal_all[14][256][3];
@@ -333,6 +336,100 @@ const hw_texinfo_t *HW_TexLumpXlat(int lump, const unsigned char *xlat)
    return HW_TexLump(lump);
 }
 
+/* --- brightmaps ---------------------------------------------------------
+ * The texels a brightmap marks, as a texture of their own with everything
+ * else transparent: drawn over the surface at full brightness. */
+static unsigned hw_bright_upload(const rpatch_t *p, const unsigned char *mask, unsigned flags)
+{
+   int x, y, w = p->width, h = p->height;
+   unsigned char *out = hw_scratch((unsigned)(w * h * 4));
+   for (x = 0; x < w; x++)
+   {
+      const rcolumn_t *col = &p->columns[x];
+      for (y = 0; y < h; y++)
+      {
+         const unsigned char *rgb = pal_rgb[col->pixels[y]];
+         unsigned char *d = out + ((size_t)y * w + x) * 4;
+         d[0] = rgb[0]; d[1] = rgb[1]; d[2] = rgb[2];
+         d[3] = mask[x * h + y] ? 255 : 0;
+      }
+   }
+   return hw_upload((unsigned)w, (unsigned)h, flags);
+}
+
+static void hw_make_wall_bright(int n)
+{
+   const unsigned char *mask;
+   const rpatch_t *p;
+   if (n <= 0 || n >= wall_n || wall_bright[n] || !wall_tab[n].handle)
+      return;
+   mask = U_BrightmaskForTexture(n);
+   if (!mask)
+      return;
+   making_kind = "wall brightmap"; making_num = n;
+   p = R_CacheTextureCompositePatchNum(n);
+   wall_bright[n] = hw_bright_upload(p, mask, HW_TEX_REPEAT);
+   R_UnlockTextureCompositePatchNum(n);
+}
+
+static void hw_make_flat_bright(int n)
+{
+   const unsigned char *mask, *src;
+   unsigned char *out;
+   int i;
+   if (n < 0 || n >= numflats || n >= flat_n || flat_bright[n] || hw_flat_dim(n) != 64)
+      return;
+   mask = U_BrightmaskForFlat(n);
+   if (!mask || W_LumpLength(firstflat + n) < 4096)
+      return;
+   out = hw_scratch(64 * 64 * 4);
+   src = (const unsigned char *)W_CacheLumpNum(firstflat + n);
+   for (i = 0; i < 4096; i++)
+   {
+      const unsigned char *rgb = pal_rgb[src[i]];
+      out[i * 4 + 0] = rgb[0]; out[i * 4 + 1] = rgb[1]; out[i * 4 + 2] = rgb[2];
+      out[i * 4 + 3] = mask[i] ? 255 : 0;
+   }
+   W_UnlockLumpNum(firstflat + n);
+   making_kind = "flat brightmap"; making_num = n;
+   flat_bright[n] = hw_upload(64, 64, HW_TEX_REPEAT);
+}
+
+const hw_texinfo_t *HW_TexLumpBright(int lump)
+{
+   unsigned h = ((unsigned)lump * 2654435761u) ^ 0x9e3779b9u, i;
+   const unsigned char *mask = U_BrightmaskForSprite(lump - firstspritelump);
+   const rpatch_t *p;
+
+   if (!mask)
+      return NULL;
+   for (i = 0; i < 16; i++)
+   {
+      unsigned k = (h + i) & (XLAT_SLOTS - 1);
+      if (xlat_tab[k].info.handle && xlat_tab[k].lump == lump && xlat_tab[k].xlat == &bright_key)
+         return &xlat_tab[k].info;
+      if (!xlat_tab[k].info.handle)
+      {
+         if (lump < 0 || lump >= lump_n)
+            return NULL;
+         p = R_CachePatchNum(lump);
+         if (!p || p->width <= 0 || p->height <= 0)
+            return NULL;
+         making_kind = "sprite brightmap"; making_num = lump;
+         xlat_tab[k].lump = lump;
+         xlat_tab[k].xlat = &bright_key;
+         xlat_tab[k].info.w    = (short)p->width;
+         xlat_tab[k].info.h    = (short)p->height;
+         xlat_tab[k].info.left = (short)p->leftoffset;
+         xlat_tab[k].info.top  = (short)p->topoffset;
+         xlat_tab[k].info.handle = hw_bright_upload(p, mask, 0);
+         R_UnlockPatchNum(lump);
+         return xlat_tab[k].info.handle ? &xlat_tab[k].info : NULL;
+      }
+   }
+   return NULL;
+}
+
 /* A Boom colormap as a colour the scene is multiplied by: the line
  * through the origin that best takes palette 0 to what the map makes of
  * it, per channel. */
@@ -379,6 +476,21 @@ unsigned HW_TexHandle(unsigned texref)
       }
       case HW_TK_HANDLE:
          return n ? (unsigned)n : white_tex;
+      case HW_TK_WALLBRIGHT:
+         if (n <= 0 || n >= wall_n)
+            return white_tex;
+         if (!wall_bright[n])
+         {
+            hw_make_wall(n);
+            hw_make_wall_bright(n);
+         }
+         return wall_bright[n] ? wall_bright[n] : white_tex;
+      case HW_TK_FLATBRIGHT:
+         if (n < 0 || n >= flat_n)
+            return white_tex;
+         if (!flat_bright[n])
+            hw_make_flat_bright(n);
+         return flat_bright[n] ? flat_bright[n] : white_tex;
       default:
          break;
    }
@@ -401,6 +513,13 @@ void HW_TexSize(unsigned texref, float *w, float *h)
       case HW_TK_FLAT:
          *w = *h = (float)hw_flat_dim(n);
          break;
+      case HW_TK_WALLBRIGHT:
+         if (n > 0 && n < numtextures)
+         {
+            *w = (float)textures[n]->width;
+            *h = (float)textures[n]->height;
+         }
+         break;
       default:
          break;
    }
@@ -421,6 +540,8 @@ static void hw_tables_free(void)
    free(wall_tab); wall_tab = NULL; wall_n = 0;
    free(flat_tab); flat_tab = NULL; flat_n = 0;
    free(lump_tab); lump_tab = NULL; lump_n = 0;
+   free(wall_bright); wall_bright = NULL;
+   free(flat_bright); flat_bright = NULL;
 }
 
 static void hw_tables_alloc(void)
@@ -432,6 +553,8 @@ static void hw_tables_alloc(void)
    wall_tab = (hw_texinfo_t *)calloc((size_t)wall_n + 1, sizeof(*wall_tab));
    flat_tab = (hw_texinfo_t *)calloc((size_t)flat_n + 1, sizeof(*flat_tab));
    lump_tab = (hw_texinfo_t *)calloc((size_t)lump_n + 1, sizeof(*lump_tab));
+   wall_bright = (unsigned *)calloc((size_t)wall_n + 1, sizeof(unsigned));
+   flat_bright = (unsigned *)calloc((size_t)flat_n + 1, sizeof(unsigned));
    tex_bytes = 0;
 }
 
@@ -572,6 +695,16 @@ void HW_TexLevel(void)
                   HW_TexLumpXlat(firstspritelump + sd->spriteframes[f].lump[r], xl);
       }
    }
+   /* the bright layer of every texture, flat and sprite made above */
+   for (i = 1; i < wall_n; i++)
+      if (wall_tab[i].handle)
+         hw_make_wall_bright(i);
+   for (i = 0; i < numflats && i < flat_n; i++)
+      if (flat_tab[i].handle)
+         hw_make_flat_bright(i);
+   for (i = firstspritelump; i <= lastspritelump && i < lump_n; i++)
+      if (lump_tab[i].handle)
+         HW_TexLumpBright(i);
    /* what a decal is drawn with */
    for (i = 0; i < U_DecalCount(); i++)
    {

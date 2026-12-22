@@ -37,9 +37,13 @@ enum hw_state
    HW_ST_COUNT
 };
 
-/* which transform a batch draws with */
-#define HW_VIEW_3D 0
-#define HW_VIEW_2D 1
+/* which transform a batch draws with.  HW_VIEW_SKY is a second scene
+ * behind the first (a 3D skybox): it draws in the 3D viewport, before
+ * HW_VIEW_3D, and the two matrices keep to depth ranges of their own. */
+#define HW_VIEW_3D    0
+#define HW_VIEW_2D    1
+#define HW_VIEW_SKY   2
+#define HW_VIEW_COUNT 3
 
 typedef struct hw_batch
 {
@@ -64,10 +68,10 @@ typedef struct hw_frame
 {
    unsigned width, height;        /* the image handed to the frontend */
    int vp_x, vp_y, vp_w, vp_h;    /* 3D view inside it, top-left origin */
-   float mvp[2][16];              /* column-major: HW_VIEW_3D, HW_VIEW_2D */
+   float mvp[HW_VIEW_COUNT][16];  /* column-major, by view */
    float invuln;                  /* 1: inverse greyscale */
    /* distance for the light: dot((x, y, z, 1), lightplane) */
-   float lightplane[4];
+   float lightplane[HW_VIEW_COUNT][4];
    const hw_batch_t *batches;
    unsigned num_batches;
    unsigned num_vertices;         /* the stream's extent */

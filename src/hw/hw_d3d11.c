@@ -381,9 +381,9 @@ static void dx11_block(const hw_frame_t *f, int state, int view)
    {
       float *blk = (float *)m.pData;
       memcpy(blk, f->mvp[view], sizeof(float) * 16);
-      memcpy(blk + 16, f->lightplane, sizeof(float) * 4);
+      memcpy(blk + 16, f->lightplane[view], sizeof(float) * 4);
       blk[20] = ref;
-      blk[21] = view == HW_VIEW_3D ? f->invuln : 0.0f;
+      blk[21] = view != HW_VIEW_2D ? f->invuln : 0.0f;
       blk[22] = blk[23] = 0.0f;
       ID3D11DeviceContext_Unmap(dx.ctx, (ID3D11Resource *)dx.cbuf, 0);
    }
@@ -436,7 +436,7 @@ static void dx11_frame_end(const hw_frame_t *f)
             : (st == HW_ST_TRANS || st == HW_ST_2D) ? 1 : 0;
          if (b->view != last_view)
          {
-            if (b->view == HW_VIEW_3D)
+            if (b->view != HW_VIEW_2D)
             {
                vp.TopLeftX = (float)f->vp_x; vp.TopLeftY = (float)f->vp_y;
                vp.Width = (float)f->vp_w;    vp.Height = (float)f->vp_h;

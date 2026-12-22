@@ -9,7 +9,9 @@
  * what a hardware frame is compared with.
  *
  *   hw_host <core> <content> [frames=N] [dump=a,b,c] [out=prefix]
- *           [misses=N] [upscale=WxH] [option=value ...]
+ *           [misses=N] [upscale=WxH] [press=id@frame[+held],...]
+ *           [against=prefix] [bar=N] [far=N] [holes=N]
+ *           [option=value ...]
  *
  * Exits 3 when the core reports more textures made on the draw path, or
  * more stream spills, than misses= allows.
@@ -188,6 +190,85 @@ static bool environment(unsigned cmd, void *data)
    return false;
 }
 
+/* against=<prefix>: each dumped frame is held up against the one another
+ * run dumped under that prefix (the software renderer's, as a rule).
+ *   bar   pixels of the status bar that differ at all: it is the same
+ *         software drawing in every renderer, so any difference is the
+ *         game itself having gone another way
+ *   far   per mille of the view that is nowhere near the other frame:
+ *         missing geometry, or a view from somewhere else
+ *   holes pixels far brighter than all eight around them and than the
+ *         other frame there: the background showing through a crack
+ *         between polygons
+ * bar=, far= and holes= are the most each may be before the run fails. */
+static const char *against;
+static unsigned max_bar = ~0u, max_far = ~0u, max_holes = ~0u;
+static int measure_failed;
+
+static void measure(const unsigned char *rgb, unsigned w, unsigned h)
+{
+   unsigned view_h = h * 160 / 200, bar_y = h - h * 30 / 200;
+   unsigned x, y, rw = 0, rh = 0, bar = 0, far = 0, holes = 0;
+   unsigned char *ref = NULL;
+   char name[512];
+   FILE *f;
+
+   if (!against)
+      return;
+   sprintf(name, "%.480s_%04u.ppm", against, frame_no);
+   f = fopen(name, "rb");
+   if (f && fscanf(f, "P6 %u %u 255", &rw, &rh) == 2 && rw == w && rh == h && fgetc(f) != EOF)
+   {
+      ref = (unsigned char *)malloc((size_t)w * h * 3);
+      if (fread(ref, 3, (size_t)w * h, f) != (size_t)w * h)
+      {
+         free(ref);
+         ref = NULL;
+      }
+   }
+   if (f)
+      fclose(f);
+   if (!ref)
+   {
+      printf("against %u: no frame of that size at %s\n", frame_no, name);
+      measure_failed = 1;
+      return;
+   }
+   for (y = 0; y < h; y++)
+      for (x = 0; x < w; x++)
+      {
+         const unsigned char *p = rgb + ((size_t)y * w + x) * 3;
+         const unsigned char *q = ref + ((size_t)y * w + x) * 3;
+         int c = p[0] + p[1] + p[2];
+         int d = abs(p[0] - q[0]) + abs(p[1] - q[1]) + abs(p[2] - q[2]);
+         if (y >= bar_y && d)
+            bar++;
+         if (y < view_h && d > 240)
+            far++;
+         if (y > 0 && y + 1 < view_h && x > 0 && x + 1 < w
+               && c - (q[0] + q[1] + q[2]) > 150)
+         {
+            int m = 0, dx, dy;
+            for (dy = -1; dy <= 1; dy++)
+               for (dx = -1; dx <= 1; dx++)
+                  if (dx || dy)
+                  {
+                     const unsigned char *n = p + (dy * (int)w + dx) * 3;
+                     int v = n[0] + n[1] + n[2];
+                     if (v > m)
+                        m = v;
+                  }
+            if (c - m > 150)
+               holes++;
+         }
+      }
+   free(ref);
+   far = (unsigned)((uint64_t)far * 1000u / ((uint64_t)w * view_h));
+   printf("against %u bar %u far %u holes %u\n", frame_no, bar, far, holes);
+   if (bar > max_bar || far > max_far || holes > max_holes)
+      measure_failed = 1;
+}
+
 static uint32_t fnv(const unsigned char *p, size_t n, uint32_t h)
 {
    while (n--)
@@ -281,6 +362,7 @@ static void video_refresh(const void *data, unsigned w, unsigned h, size_t pitch
    {
       write_ppm(rgb, w, h);
       printf("frame %u %ux%u %08x\n", frame_no, w, h, hash);
+      measure(rgb, w, h);
    }
    free(rgb);
 }
@@ -288,8 +370,8 @@ static void video_refresh(const void *data, unsigned w, unsigned h, size_t pitch
 static void audio_sample(int16_t l, int16_t r) { (void)l; (void)r; }
 static size_t audio_batch(const int16_t *d, size_t n) { (void)d; return n; }
 static void input_poll(void) { }
-/* press=<joypad id>@<frame>: held for four frames */
-static unsigned press_id[64], press_at[64], num_press;
+/* press=<joypad id>@<frame>[+<frames held>]: held for four frames unless told */
+static unsigned press_id[64], press_at[64], press_len[64], num_press;
 static int16_t input_state(unsigned port, unsigned dev, unsigned idx, unsigned id)
 {
    unsigned i;
@@ -297,7 +379,7 @@ static int16_t input_state(unsigned port, unsigned dev, unsigned idx, unsigned i
    if (port != 0 || dev != RETRO_DEVICE_JOYPAD)
       return 0;
    for (i = 0; i < num_press; i++)
-      if (press_id[i] == id && frame_no >= press_at[i] && frame_no < press_at[i] + 4)
+      if (press_id[i] == id && frame_no >= press_at[i] && frame_no < press_at[i] + press_len[i])
          return 1;
    return 0;
 }
@@ -435,6 +517,14 @@ int main(int argc, char **argv)
          out_prefix = argv[i] + 4;
       else if (!strncmp(argv[i], "misses=", 7))
          misses_allowed = (unsigned)atoi(argv[i] + 7);
+      else if (!strncmp(argv[i], "against=", 8))
+         against = argv[i] + 8;
+      else if (!strncmp(argv[i], "bar=", 4))
+         max_bar = (unsigned)strtoul(argv[i] + 4, NULL, 10);
+      else if (!strncmp(argv[i], "far=", 4))
+         max_far = (unsigned)strtoul(argv[i] + 4, NULL, 10);
+      else if (!strncmp(argv[i], "holes=", 6))
+         max_holes = (unsigned)strtoul(argv[i] + 6, NULL, 10);
       else if (!strncmp(argv[i], "upscale=", 8))
          sscanf(argv[i] + 8, "%ux%u", &up_w, &up_h);
       else if (!strncmp(argv[i], "press=", 6))
@@ -445,7 +535,11 @@ int main(int argc, char **argv)
             press_id[num_press] = (unsigned)strtoul(p, &p, 10);
             if (*p == '@')
                p++;
-            press_at[num_press++] = (unsigned)strtoul(p, &p, 10);
+            press_at[num_press]  = (unsigned)strtoul(p, &p, 10);
+            press_len[num_press] = 4;
+            if (*p == '+')
+               press_len[num_press] = (unsigned)strtoul(p + 1, &p, 10);
+            num_press++;
             if (*p == ',')
                p++;
          }
@@ -522,6 +616,11 @@ int main(int argc, char **argv)
    if (have_hw && hw.context_type == RETRO_HW_CONTEXT_VULKAN && !host_vk_stop())
       rc = 3;
 #endif
+   if (measure_failed)
+   {
+      fprintf(stderr, "hw_host: a frame measured past its limit\n");
+      rc = 3;
+   }
    if (!have_hw && misses_allowed != ~0u)
    {
       fprintf(stderr, "hw_host: the core drew in software\n");

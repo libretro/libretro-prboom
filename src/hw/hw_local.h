@@ -19,6 +19,8 @@
 #define HW_TK_FLAT    2u
 #define HW_TK_LUMP    3u
 #define HW_TK_HANDLE  4u   /* the renderer's handle itself */
+#define HW_TK_WALLBRIGHT 5u /* a wall texture's brightmapped texels alone */
+#define HW_TK_FLATBRIGHT 6u
 #define HW_TEXREF(kind, num) (((kind) << 28) | (unsigned)(num))
 #define HW_TEXREF_KIND(r) ((r) >> 28)
 #define HW_TEXREF_NUM(r)  ((r) & 0x0fffffffu)
@@ -44,6 +46,7 @@ typedef struct hw_ctx
    unsigned nprims, pcap;
    unsigned spills;
    float seq;
+   int view;                /* the view its scene prims draw in */
 } hw_ctx_t;
 
 typedef struct hw_view
@@ -100,6 +103,9 @@ void HW_SceneSubsectors(hw_ctx_t *c, int first, int last, int step);
 /* main thread */
 void HW_SceneThings(hw_ctx_t *c);
 void HW_SceneDecals(hw_ctx_t *c);
+/* the camera of the 3D skybox the view's sky shows, if it shows one */
+int  HW_SceneSkyCamera(fixed_t *x, fixed_t *y, fixed_t *z, unsigned *angle);
+const hw_texinfo_t *HW_TexLumpBright(int lump);
 void HW_SceneSky(hw_ctx_t *c, float vx, float vy, float vw, float vh);
 void HW_ScenePSprites(hw_ctx_t *c, float vx, float vy, float vw, float vh);
 

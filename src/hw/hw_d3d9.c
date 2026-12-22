@@ -339,7 +339,6 @@ static void dx9_frame_end(const hw_frame_t *f)
    IDirect3DDevice9_SetSamplerState(dx.dev, 0, D3DSAMP_SRGBTEXTURE, FALSE);
    /* vertex constants: c0-c3 the matrix by columns, c4 the light plane,
     * c5 half a pixel in clip space; pixel constant c0 the parameters */
-   IDirect3DDevice9_SetVertexShaderConstantF(dx.dev, 4, f->lightplane, 1);
 
    for (i = 0; i < f->num_batches; i++)
    {
@@ -349,9 +348,9 @@ static void dx9_frame_end(const hw_frame_t *f)
          float p[4], hp[4];
          p[0] = b->state == HW_ST_MASKED ? 0.5f
             : (b->state == HW_ST_TRANS || b->state == HW_ST_ADD || b->state == HW_ST_2D) ? 1.0f / 255.0f : 0.0f;
-         p[1] = b->view == HW_VIEW_3D ? f->invuln : 0.0f;
+         p[1] = b->view != HW_VIEW_2D ? f->invuln : 0.0f;
          p[2] = p[3] = 0.0f;
-         if (b->view == HW_VIEW_3D)
+         if (b->view != HW_VIEW_2D)
          {
             vp.X = (DWORD)f->vp_x; vp.Y = (DWORD)f->vp_y;
             vp.Width = (DWORD)f->vp_w; vp.Height = (DWORD)f->vp_h;
@@ -368,6 +367,7 @@ static void dx9_frame_end(const hw_frame_t *f)
          hp[2] = hp[3] = 0.0f;
          dx9_set_state(b->state);
          IDirect3DDevice9_SetVertexShaderConstantF(dx.dev, 0, f->mvp[b->view], 4);
+         IDirect3DDevice9_SetVertexShaderConstantF(dx.dev, 4, f->lightplane[b->view], 1);
          IDirect3DDevice9_SetVertexShaderConstantF(dx.dev, 5, hp, 1);
          IDirect3DDevice9_SetPixelShaderConstantF(dx.dev, 0, p, 1);
          last_state = b->state;

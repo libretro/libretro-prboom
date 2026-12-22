@@ -8,8 +8,13 @@
 # spills its streams; the three GLSL modes must draw the same frame, and
 # so must two runs of one mode.  The Vulkan run also stands in for the
 # frontend's temporal upscaler and fails on a frame handed over without
-# its depth and motion vectors.  Last, a WAD with no patch names (Hexen's
+# its depth and motion vectors.  A WAD with no patch names (Hexen's
 # Deathkings loaded without its base game) must be refused, not crash.
+# Last, every renderer plays the demos beside the software renderer and
+# is held up against it frame for frame: the status bar must match to the
+# pixel (a renderer that disturbs the game sends the demo another way),
+# no part of the view may be missing, and no background may show through
+# between polygons.
 #
 #   make -C tests/hw_host check IWAD=/abs/path/to/freedoom1.wad
 #
@@ -27,6 +32,11 @@ ifneq ($(SAN),)
 CFLAGS += -fsanitize=$(SAN) -fno-omit-frame-pointer
 endif
 LVP    ?= /usr/share/vulkan/icd.d/lvp_icd.json
+# the run held up against software: far enough into the demos for doors
+# and lifts to have moved, at a wide view
+LONG      ?= 2032
+LONG_DUMP ?= 1260,1400,1540,1890,2030
+SAME      := "prboom-color_format=24bits (truecolor)" prboom-resolution=640x400
 
 all: hw_host
 
@@ -61,6 +71,16 @@ check: all
 	./hw_host mkwad=check_nopnames.wad; \
 	rc=0; ./hw_host $(CORE) check_nopnames.wad frames=2 2>check.log >/dev/null || rc=$$?; \
 	[ $$rc = 2 ] || { cat check.log; echo "FAILED: a WAD with no PNAMES must fail to load, not crash (exit $$rc)"; exit 1; }; \
+	./hw_host $(CORE) $(IWAD) frames=$(LONG) dump=$(LONG_DUMP) out=check_sw $(SAME) \
+	   prboom-renderer=software >/dev/null 2>check.log \
+	   || { cat check.log; echo "FAILED: software reference"; exit 1; }; \
+	for r in gl1 arb2 es2 es3 es31 vulkan; do \
+	   VK_ICD_FILENAMES=$(LVP) ./hw_host $(CORE) $(IWAD) frames=$(LONG) dump=$(LONG_DUMP) out=check_cmp \
+	      $(SAME) prboom-renderer=$$r prboom-render_threads=4 misses=0 \
+	      against=check_sw bar=0 far=5 holes=6 2>check.log >check_cmp.txt \
+	      || { grep '^against' check_cmp.txt; cat check.log; echo "FAILED: $$r against the software renderer"; exit 1; }; \
+	   grep -c '^against' check_cmp.txt | grep -q '^5$$' || { echo "FAILED: $$r compared too few frames"; exit 1; }; \
+	done; \
 	echo "hw_host: all renderers passed"
 
 clean:

@@ -750,10 +750,8 @@ static void gl_frame_end(const hw_frame_t *f)
    unsigned i;
    int last_state = -1, last_view = -1;
    unsigned last_tex = 0;
-   float lightplane[4];
    GLsizei stride = (GLsizei)sizeof(hw_vertex_t);
 
-   memcpy(lightplane, f->lightplane, sizeof(lightplane));
 
    if (qglBindFramebuffer)
       qglBindFramebuffer(GL_FRAMEBUFFER, (GLuint)hw_render_cb.get_current_framebuffer());
@@ -855,7 +853,7 @@ static void gl_frame_end(const hw_frame_t *f)
          const float *m = f->mvp[b->view];
          if (b->view != last_view)
          {
-            if (b->view == HW_VIEW_3D)
+            if (b->view != HW_VIEW_2D)
                qglViewport(f->vp_x, (GLint)f->height - (f->vp_y + f->vp_h), f->vp_w, f->vp_h);
             else
                qglViewport(0, 0, (GLsizei)f->width, (GLsizei)f->height);
@@ -875,15 +873,16 @@ static void gl_frame_end(const hw_frame_t *f)
                row[0] = m[r]; row[1] = m[4 + r]; row[2] = m[8 + r]; row[3] = m[12 + r];
                qglProgramLocalParameter4fvARB(GL_VERTEX_PROGRAM_ARB, (GLuint)r, row);
             }
-            qglProgramLocalParameter4fvARB(GL_VERTEX_PROGRAM_ARB, 4, lightplane);
-            p[0] = ref; p[1] = b->view == HW_VIEW_3D ? f->invuln : 0.0f; p[2] = p[3] = 0.0f;
+            qglProgramLocalParameter4fvARB(GL_VERTEX_PROGRAM_ARB, 4, f->lightplane[b->view]);
+            p[0] = ref; p[1] = b->view != HW_VIEW_2D ? f->invuln : 0.0f; p[2] = p[3] = 0.0f;
             qglProgramLocalParameter4fvARB(GL_FRAGMENT_PROGRAM_ARB, 0, p);
          }
          else
          {
             qglUniformMatrix4fv(gl.uniform[U_MVP], 1, 0, m);
-            qglUniform4f(gl.uniform[U_PARAMS], ref, b->view == HW_VIEW_3D ? f->invuln : 0.0f, 0.0f, 0.0f);
-            qglUniform4f(gl.uniform[U_LIGHTPLANE], lightplane[0], lightplane[1], lightplane[2], lightplane[3]);
+            qglUniform4f(gl.uniform[U_PARAMS], ref, b->view != HW_VIEW_2D ? f->invuln : 0.0f, 0.0f, 0.0f);
+            qglUniform4f(gl.uniform[U_LIGHTPLANE], f->lightplane[b->view][0], f->lightplane[b->view][1],
+                  f->lightplane[b->view][2], f->lightplane[b->view][3]);
          }
          last_state = b->state;
          last_view  = b->view;

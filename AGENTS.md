@@ -61,17 +61,33 @@ list of batches; a renderer (`hw_gl.c`, `hw_vk.c`, `hw_d3d9.c`,
   for.** The BSP walk is the main thread's; a worker reads the map and
   writes only its own slice of the streams (`HW_SceneSubsectors`). A
   worker never touches the patch cache, a texture table or the renderer.
+- **A frame leaves the game as it found it.** `R_HWSetupFrame` puts the
+  moving sectors at their in-between heights for the picture, as the
+  software renderer's setup does; `R_HWFinishFrame` gives the game its
+  own back on every way out of `HW_RenderPlayerView`. A frame that keeps
+  them slows every door and lift and sends demos another way.
+- **The floor is one mesh.** A subsector's polygon comes from the BSP's
+  partitions, but walls stand on the map's vertices, which a node
+  builder rounds, and a WAD's node boxes hold the segs alone.
+  `sub_finish` welds the polygons' corners, pulls them onto the map's
+  vertices, gives an edge every corner that lies on it and stores each
+  polygon as a fan around its middle; the walk tests boxes made from the
+  polygons (`node_box`), never `node->bbox`. A polygon drawn from raw
+  partition corners leaves pinholes the background shows through.
 - **The gate.** Any change under `src/hw`, or to the glue in
   `libretro/libretro.c`: `make -C tests/hw_host check IWAD=...` on Mesa's
-  software drivers, the C89 lane over the renderer files with gcc and
+  software drivers (it also plays the demos on every renderer beside the
+  software one and fails on a status bar that differs, a part of the
+  view that is missing or background showing between polygons), the C89
+  lane over the renderer files with gcc and
   mingw-w64, and the Windows build. The Direct3D renderers cannot run on
   the Linux workflow: a change to one is run on Windows before it goes
   in, and the delivery says so.
 
 What the hardware renderers do not draw yet, and software does: sector
-and line portals, 3D skyboxes, voxels, dynamic lights on walls and
-planes (a sprite takes its boost), brightmaps, glowing flats, the screen
-wipe and HDR output. A Boom colormap is drawn as the colour that best
+and line portals, voxels, dynamic lights on walls and planes (a sprite
+takes its boost), glowing flats, the screen wipe and HDR output (Color
+Format's HDR entry gives way to 24-bit while a hardware renderer draws). A Boom colormap is drawn as the colour that best
 fits it, not through the map itself. Each is a renderer feature to add
 behind the same line, not a reason to fall back to software mid-frame.
 

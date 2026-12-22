@@ -58,7 +58,7 @@ static PFN_vkGetPhysicalDeviceFormatProperties qvkGetPhysicalDeviceFormatPropert
 
 #define VK_SLOTS      8
 #define VK_UBO_STRIDE 256
-#define VK_UBO_BLOCKS (HW_ST_COUNT * 2 + 1)
+#define VK_UBO_BLOCKS (HW_ST_COUNT * HW_VIEW_COUNT + 1)
 #define VK_STAGE_SIZE (8u * 1024u * 1024u)
 #define VK_TEXBLOCK   (64u * 1024u * 1024u)
 #define VK_SETS_PER_POOL 4096
@@ -1092,13 +1092,13 @@ static void vk_frame_end(const hw_frame_t *f)
 
    /* a uniform block per state and view */
    for (st = 0; st < HW_ST_COUNT; st++)
-      for (view = 0; view < 2; view++)
+      for (view = 0; view < HW_VIEW_COUNT; view++)
       {
-         float *blk = (float *)((char *)s->ubo.map + (st * 2 + view) * VK_UBO_STRIDE);
+         float *blk = (float *)((char *)s->ubo.map + (st * HW_VIEW_COUNT + view) * VK_UBO_STRIDE);
          memcpy(blk, f->mvp[view], sizeof(float) * 16);
-         memcpy(blk + 16, f->lightplane, sizeof(float) * 4);
+         memcpy(blk + 16, f->lightplane[view], sizeof(float) * 4);
          blk[20] = vk_alpha_ref(st);
-         blk[21] = view == HW_VIEW_3D ? f->invuln : 0.0f;
+         blk[21] = view != HW_VIEW_2D ? f->invuln : 0.0f;
          blk[22] = blk[23] = 0.0f;
       }
 
@@ -1128,10 +1128,10 @@ static void vk_frame_end(const hw_frame_t *f)
       const hw_batch_t *b = &f->batches[i];
       if (b->state != last_state || b->view != last_view)
       {
-         uint32_t off = (uint32_t)((b->state * 2 + b->view) * VK_UBO_STRIDE);
+         uint32_t off = (uint32_t)((b->state * HW_VIEW_COUNT + b->view) * VK_UBO_STRIDE);
          if (b->view != last_view)
          {
-            if (b->view == HW_VIEW_3D)
+            if (b->view != HW_VIEW_2D)
             {
                vp.x = (float)f->vp_x; vp.y = (float)f->vp_y;
                vp.width = (float)f->vp_w; vp.height = (float)f->vp_h;
@@ -1163,8 +1163,8 @@ static void vk_frame_end(const hw_frame_t *f)
    if (f->upscale && hw_upscaler)
    {
       /* motion vectors, from the depth the pass above left */
-      float *blk = (float *)((char *)s->ubo.map + (HW_ST_COUNT * 2) * VK_UBO_STRIDE);
-      uint32_t off = (uint32_t)((HW_ST_COUNT * 2) * VK_UBO_STRIDE);
+      float *blk = (float *)((char *)s->ubo.map + (HW_ST_COUNT * HW_VIEW_COUNT) * VK_UBO_STRIDE);
+      uint32_t off = (uint32_t)((HW_ST_COUNT * HW_VIEW_COUNT) * VK_UBO_STRIDE);
       memcpy(blk, f->reproj, sizeof(float) * 16);
       blk[16] = 2.0f; blk[17] = 2.0f; blk[18] = -1.0f; blk[19] = -1.0f;
       blk[20] = (float)f->vp_w / (float)f->width;

@@ -1610,3 +1610,10 @@ void R_HWSetupFrame(player_t *player)
 {
   R_SetupFrame(player);
 }
+
+/* R_SetupFrame leaves the moving sectors at their in-between heights for
+ * the picture; the game must get its own back before the next tic. */
+void R_HWFinishFrame(void)
+{
+  R_RestoreInterpolations();
+}

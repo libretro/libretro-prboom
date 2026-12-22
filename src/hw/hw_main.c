@@ -25,6 +25,9 @@
 #include "../vid_mode.h"
 #include "../d_player.h"
 #include "../config.h"
+#include "../p_sectorportal.h"
+#include "../p_lineportal.h"
+#include "../u_voxel.h"
 
 #ifndef M_PI
 #define M_PI 3.14159265358979323846
@@ -39,8 +42,10 @@
 
 /* r_main.c, v_video.c */
 void R_HWSetupFrame(player_t *player);
+void R_HWFinishFrame(void);
 extern fixed_t focallength;
 int  V_GetPaletteIndex(void);
+int  V_GetPaletteBlend(int *pal1, int *pal2, fixed_t *t);
 
 int hw_active;
 const hw_backend_t *hw_be;
@@ -158,7 +163,7 @@ hw_vertex_t *HW_Alloc(hw_ctx_t *c, unsigned texref, int state, int view,
 
 static int hw_set_capacity(unsigned nv)
 {
-   unsigned ni = nv + nv / 2;
+   unsigned ni = nv * 3u;
    if (nv == cap_v && prim_store)
       return 1;
    if (!hw_be->set_capacity(nv, ni))
@@ -204,6 +209,10 @@ void HW_LevelLoaded(void)
       nv = 4u * 1024u * 1024u;
    hw_set_capacity(nv);
    reset_pending = 1;
+   if (sector_portals_active || line_portals_active || U_VoxelCount() > 0)
+      hw_log("prboom: this level uses%s%s, which the %s renderer does not draw yet\n",
+            (sector_portals_active || line_portals_active) ? " portals" : "",
+            U_VoxelCount() > 0 ? " voxels" : "", hw_be->name);
 }
 
 void HW_ContextReset(void)
@@ -375,6 +384,16 @@ static void hw_view_matrix(float *m, float jx, float jy, float vw, float vh)
    }
 }
 
+/* squeezes a matrix's depth into part of the range: z' = a * z + b * w */
+static void mat_depth_range(float *m, float a, float b)
+{
+   int c;
+   for (c = 0; c < 4; c++)
+      m[c * 4 + 2] = a * m[c * 4 + 2] + b * m[c * 4 + 3];
+}
+
+#define HW_SKY_DEPTH (1.0f / 16.0f)   /* the far end of the depth range, for the skybox scene */
+
 static void hw_ortho(float *m, float w, float h)
 {
    float ysign = (hw_caps & HW_CAP_CLIP_Y_DOWN) ? 1.0f : -1.0f;
@@ -467,6 +486,7 @@ static void hw_frame_start(void)
       ctx[i].nprims = 0;
       ctx[i].spills = 0;
       ctx[i].seq    = 0.0f;
+      ctx[i].view   = HW_VIEW_3D;
    }
    scene_ready = 0;
 }
@@ -485,6 +505,10 @@ static void hw_job_run(void *arg)
 void HW_RenderPlayerView(player_t *player)
 {
    float sx, sy, jx = 0.0f, jy = 0.0f, unjit[16];
+   fixed_t sky_x = 0, sky_y = 0, sky_z = 0;
+   unsigned sky_angle = 0;
+   int has_sky;
+   static int sky_was;
    int y, slices, i;
    hw_job_t jobs[HW_MAX_SLICES];
 
@@ -511,7 +535,10 @@ void HW_RenderPlayerView(player_t *player)
 
    hw_frame_start();
    if (!frame_ok || level_pending)
+   {
+      R_HWFinishFrame();
       return;
+   }
 
    hw_view.x = HW_F(viewx);
    hw_view.y = HW_F(viewy);
@@ -525,10 +552,10 @@ void HW_RenderPlayerView(player_t *player)
    hw_view.fz = 0.0f;
    hw_view.rx = (float)sin(hw_view.yaw);
    hw_view.ry = -(float)cos(hw_view.yaw);
-   frame.lightplane[0] = hw_view.fx;
-   frame.lightplane[1] = hw_view.fy;
-   frame.lightplane[2] = 0.0f;
-   frame.lightplane[3] = -(hw_view.fx * hw_view.x + hw_view.fy * hw_view.y);
+   frame.lightplane[HW_VIEW_3D][0] = hw_view.fx;
+   frame.lightplane[HW_VIEW_3D][1] = hw_view.fy;
+   frame.lightplane[HW_VIEW_3D][2] = 0.0f;
+   frame.lightplane[HW_VIEW_3D][3] = -(hw_view.fx * hw_view.x + hw_view.fy * hw_view.y);
    hw_view.extralight = extralight;
    hw_view.fullbright = fixedcolormap != NULL;
    hw_view.bake = (hw_caps & HW_CAP_VERTEX_LIGHT) != 0;
@@ -565,6 +592,23 @@ void HW_RenderPlayerView(player_t *player)
          reset_pending = 1;
       px = hw_view.x; py = hw_view.y; pz = hw_view.z;
    }
+   HW_SceneCollect();
+
+   /* A 3D skybox in view: the view keeps to the near part of the depth
+    * range and the skybox scene, built below, to the far end, so the one
+    * draws over the other without a clear in between. */
+   has_sky = HW_SceneSkyCamera(&sky_x, &sky_y, &sky_z, &sky_angle);
+   if (has_sky)
+   {
+      float zn = (hw_caps & HW_CAP_DEPTH_ZERO_ONE) ? 0.0f : -1.0f;
+      mat_depth_range(unjit, 1.0f - HW_SKY_DEPTH, HW_SKY_DEPTH * zn);
+      mat_depth_range(frame.mvp[HW_VIEW_3D], 1.0f - HW_SKY_DEPTH, HW_SKY_DEPTH * zn);
+      if (!sky_was)
+         reset_pending = 1;
+   }
+   else if (sky_was)
+      reset_pending = 1;
+   sky_was = has_sky;
    if (frame.upscale)
    {
       float inv[16];
@@ -580,8 +624,6 @@ void HW_RenderPlayerView(player_t *player)
    memcpy(prev_vp, unjit, sizeof(prev_vp));
    have_prev = 1;
    reset_pending = 0;
-
-   HW_SceneCollect();
 
    slices = R_GetRenderThreads();
    if (slices < 1) slices = 1;
@@ -610,9 +652,42 @@ void HW_RenderPlayerView(player_t *player)
       HW_SceneThings(&ctx[0]);
       HW_SceneDecals(&ctx[0]);
    }
+   if (has_sky)
+   {
+      /* the skybox scene, from its own camera turned with the view */
+      hw_view_t keep = hw_view;
+      fixed_t kx = viewx, ky = viewy, kz = viewz;
+      angle_t ka = viewangle;
+      float zf = 1.0f;
+      viewx = sky_x; viewy = sky_y; viewz = sky_z;
+      viewangle = ka + (angle_t)sky_angle;
+      hw_view.x = HW_F(viewx);
+      hw_view.y = HW_F(viewy);
+      hw_view.z = HW_F(viewz);
+      hw_view.yaw = (float)((double)viewangle * (2.0 * M_PI / 4294967296.0));
+      hw_view.fx = (float)cos(hw_view.yaw);
+      hw_view.fy = (float)sin(hw_view.yaw);
+      hw_view.rx = (float)sin(hw_view.yaw);
+      hw_view.ry = -(float)cos(hw_view.yaw);
+      hw_view_matrix(frame.mvp[HW_VIEW_SKY], jx, jy, (float)frame.vp_w, (float)frame.vp_h);
+      mat_depth_range(frame.mvp[HW_VIEW_SKY], HW_SKY_DEPTH, zf * (1.0f - HW_SKY_DEPTH));
+      frame.lightplane[HW_VIEW_SKY][0] = hw_view.fx;
+      frame.lightplane[HW_VIEW_SKY][1] = hw_view.fy;
+      frame.lightplane[HW_VIEW_SKY][2] = 0.0f;
+      frame.lightplane[HW_VIEW_SKY][3] = -(hw_view.fx * hw_view.x + hw_view.fy * hw_view.y);
+      HW_SceneCollect();
+      ctx[0].view = HW_VIEW_SKY;
+      HW_SceneSubsectors(&ctx[0], 0, hw_num_vis_subs, 1);
+      HW_SceneThings(&ctx[0]);
+      ctx[0].view = HW_VIEW_3D;
+      viewx = kx; viewy = ky; viewz = kz; viewangle = ka;
+      hw_view = keep;
+   }
    ctx[0].seq = 1000.0f;
    HW_ScenePSprites(&ctx[0], 0.0f, 0.0f, (float)frame.vp_w, (float)frame.vp_h);
    scene_ready = 1;
+   /* the scene is in the streams; the sectors go back to the game's heights */
+   R_HWFinishFrame();
 }
 
 static void hw_quad2d(unsigned texref, float x0, float y0, float x1, float y1,
@@ -689,6 +764,11 @@ static int hw_prim_cmp(const void *pa, const void *pb)
 {
    const hw_prim_t *a = *(const hw_prim_t * const *)pa;
    const hw_prim_t *b = *(const hw_prim_t * const *)pb;
+   /* the sky first, then the skybox scene whole, then the view */
+   int ra = a->state == HW_ST_SKYBG ? 0 : a->view == HW_VIEW_SKY ? 1 : 2;
+   int rb = b->state == HW_ST_SKYBG ? 0 : b->view == HW_VIEW_SKY ? 1 : 2;
+   if (ra != rb)
+      return ra - rb;
    if (a->state != b->state)
       return (int)a->state - (int)b->state;
    switch (a->state)
@@ -738,7 +818,24 @@ int HW_FinishFrame(const void *screen, unsigned width, unsigned height,
    else
    {
       float tint[4];
-      HW_TintForPalette(V_GetPaletteIndex(), tint);
+      int p1, p2;
+      fixed_t pt;
+      if (V_GetPaletteBlend(&p1, &p2, &pt))
+      {
+         /* a fade between two palettes: the tints, mixed as premultiplied */
+         float t1[4], t2[4], f = (float)pt / 65536.0f;
+         int c;
+         HW_TintForPalette(p1, t1);
+         HW_TintForPalette(p2, t2);
+         tint[3] = t1[3] + (t2[3] - t1[3]) * f;
+         for (c = 0; c < 3; c++)
+         {
+            float v = t1[c] * t1[3] + (t2[c] * t2[3] - t1[c] * t1[3]) * f;
+            tint[c] = tint[3] > 0.0f ? v / tint[3] : 0.0f;
+         }
+      }
+      else
+         HW_TintForPalette(V_GetPaletteIndex(), tint);
       ctx[0].seq = 2000.0f;
       if (tint[3] > 0.0f)
          hw_quad2d(HW_TEX_WHITE, 0.0f, 0.0f, (float)frame.vp_w, (float)frame.vp_h, tint);

@@ -84,12 +84,12 @@ struct retro_core_option_v2_definition option_defs_us[] = {
       "prboom-renderer",
       "Renderer (Restart Required)",
       NULL,
-      "What draws the 3D view. 'Software' is the classic renderer. The others draw it on the GPU at the Hardware Internal Resolution: 'Auto' follows the frontend's video driver, the OpenGL entries pick how OpenGL is used, from 1.x fixed function to a persistently mapped stream.",
+      "What draws the 3D view. 'Auto' draws on the GPU with the frontend's video driver, or in software if it cannot. 'Software' is the classic renderer. The OpenGL entries pick how OpenGL is used.",
       NULL,
       NULL,
       {
-         { "software", "Software" },
          { "auto",     "Auto" },
+         { "software", "Software" },
 #ifdef HAVE_HW_GL
 #ifndef HAVE_OPENGLES
          { "gl1",      "OpenGL 1.x (fixed function)" },
@@ -117,7 +117,7 @@ struct retro_core_option_v2_definition option_defs_us[] = {
 #endif
          { NULL, NULL },
       },
-      "software"
+      "auto"
    },
    {
       "prboom-hw_scale",

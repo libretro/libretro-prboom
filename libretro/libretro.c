@@ -1620,27 +1620,34 @@ static void hw_negotiate(void)
    enum hw_renderer want = HW_R_SOFTWARE;
    static const enum hw_renderer gl_chain[] =
       { HW_R_ES31, HW_R_ES3, HW_R_ES2, HW_R_ARB2, HW_R_GL1 };
+   const char *name = "auto";
+   int is_auto;
    unsigned i;
 
    var.key   = "prboom-renderer";
    var.value = NULL;
    HW_Select(HW_R_SOFTWARE);
-   if (!environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE, &var) || !var.value)
-      return;
-   if      (!strcmp(var.value, "gl1"))    want = HW_R_GL1;
-   else if (!strcmp(var.value, "arb2"))   want = HW_R_ARB2;
-   else if (!strcmp(var.value, "es2"))    want = HW_R_ES2;
-   else if (!strcmp(var.value, "es3"))    want = HW_R_ES3;
-   else if (!strcmp(var.value, "es31"))   want = HW_R_ES31;
-   else if (!strcmp(var.value, "vulkan")) want = HW_R_VULKAN;
-   else if (!strcmp(var.value, "d3d9"))   want = HW_R_D3D9;
-   else if (!strcmp(var.value, "d3d11"))  want = HW_R_D3D11;
-   else if (!strcmp(var.value, "d3d12"))  want = HW_R_D3D12;
-   else if (!strcmp(var.value, "auto"))
+   if (environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE, &var) && var.value)
+      name = var.value;
+   is_auto = !strcmp(name, "auto");
+   if      (!strcmp(name, "software")) return;
+   else if (!strcmp(name, "gl1"))    want = HW_R_GL1;
+   else if (!strcmp(name, "arb2"))   want = HW_R_ARB2;
+   else if (!strcmp(name, "es2"))    want = HW_R_ES2;
+   else if (!strcmp(name, "es3"))    want = HW_R_ES3;
+   else if (!strcmp(name, "es31"))   want = HW_R_ES31;
+   else if (!strcmp(name, "vulkan")) want = HW_R_VULKAN;
+   else if (!strcmp(name, "d3d9"))   want = HW_R_D3D9;
+   else if (!strcmp(name, "d3d11"))  want = HW_R_D3D11;
+   else if (!strcmp(name, "d3d12"))  want = HW_R_D3D12;
+   else if (is_auto)
    {
-      /* the one that matches the frontend's video driver */
+      /* the one that matches the frontend's video driver; asking for any
+       * other could make the frontend change drivers.  A frontend that
+       * names none is offered OpenGL, newest first. */
       unsigned pref = RETRO_HW_CONTEXT_NONE;
-      environ_cb(RETRO_ENVIRONMENT_GET_PREFERRED_HW_RENDER, &pref);
+      if (!environ_cb(RETRO_ENVIRONMENT_GET_PREFERRED_HW_RENDER, &pref))
+         pref = RETRO_HW_CONTEXT_OPENGL_CORE;
       switch (pref)
       {
          case RETRO_HW_CONTEXT_VULKAN:      want = HW_R_VULKAN; break;
@@ -1655,16 +1662,23 @@ static void hw_negotiate(void)
          default: break;
       }
    }
-   if (want == HW_R_SOFTWARE)
-      return;
-   if (hw_try(want))
-      return;
-   /* a GL mode the frontend has no context for steps down the list */
-   for (i = 0; i < sizeof(gl_chain) / sizeof(gl_chain[0]); i++)
-      if (want >= HW_R_GL1 && want <= HW_R_ES31 && gl_chain[i] < want && hw_try(gl_chain[i]))
+   if (want != HW_R_SOFTWARE)
+   {
+      if (hw_try(want))
          return;
+      /* a GL mode the frontend has no context for steps down the list */
+      for (i = 0; i < sizeof(gl_chain) / sizeof(gl_chain[0]); i++)
+         if (want >= HW_R_GL1 && want <= HW_R_ES31 && gl_chain[i] < want && hw_try(gl_chain[i]))
+            return;
+   }
+   /* software is the last resort, and for Auto not worth a warning */
    if (log_cb)
-      log_cb(RETRO_LOG_WARN, "Renderer '%s' is not available here; drawing in software.\n", var.value);
+   {
+      if (is_auto)
+         log_cb(RETRO_LOG_INFO, "Renderer: no hardware renderer for this video driver; drawing in software.\n");
+      else
+         log_cb(RETRO_LOG_WARN, "Renderer '%s' is not available here; drawing in software.\n", name);
+   }
 }
 #else
 static void hw_negotiate(void) { }

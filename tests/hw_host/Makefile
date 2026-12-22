@@ -1,0 +1,65 @@
+# Regression lane: the hardware renderers draw, and draw without making
+# anything on the draw path.
+#
+# hw_host is a headless frontend: OpenGL of every flavour through EGL on
+# Mesa's software rasterizer, Vulkan on lavapipe.  check runs the IWAD's
+# demo on each OpenGL mode and on Vulkan and fails on a renderer that
+# falls back to software, raises a GL error, makes a texture at a draw or
+# spills its streams; the three GLSL modes must draw the same frame, and
+# so must two runs of one mode.  The Vulkan run also stands in for the
+# frontend's temporal upscaler and fails on a frame handed over without
+# its depth and motion vectors.
+#
+#   make -C tests/hw_host check IWAD=/abs/path/to/freedoom1.wad
+#
+# Needs Mesa's EGL and Vulkan software drivers (libegl1-mesa-dev,
+# mesa-vulkan-drivers, libvulkan-dev).  SAN= builds the host under a
+# sanitizer, to be paired with a core built the same way.
+
+CORE   ?= ../../prboom_libretro.so
+IWAD   ?= freedoom1.wad
+FRAMES ?= 420
+DUMP   ?= 400
+CFLAGS ?= -O1 -g -Wall -W -Wno-unused-parameter
+CFLAGS += -I../../libretro/libretro-common/include -DHOST_VULKAN
+ifneq ($(SAN),)
+CFLAGS += -fsanitize=$(SAN) -fno-omit-frame-pointer
+endif
+LVP    ?= /usr/share/vulkan/icd.d/lvp_icd.json
+
+all: hw_host
+
+hw_host: hw_host.c hw_host_vk.c hw_host_vk.h
+	$(CC) $(CFLAGS) -o $@ hw_host.c hw_host_vk.c -ldl -lEGL -lvulkan -lm
+
+check: all
+	@test -f $(IWAD) || { echo "no IWAD at $(IWAD); pass IWAD=<path>"; exit 2; }
+	@set -e; for r in gl1 arb2 es2 es3 es31; do \
+	   ./hw_host $(CORE) $(IWAD) frames=$(FRAMES) dump=$(DUMP) out=check_$$r \
+	      prboom-renderer=$$r prboom-render_threads=4 misses=0 2>check.log | tee check_$$r.txt \
+	      || { cat check.log; echo "FAILED: $$r"; exit 1; }; \
+	   grep -q '^frame' check_$$r.txt || { echo "FAILED: $$r drew no frame"; exit 1; }; \
+	done; \
+	cmp check_es2.txt check_es3.txt  || { echo "FAILED: ES2 and ES3 frames differ"; exit 1; }; \
+	cmp check_es3.txt check_es31.txt || { echo "FAILED: ES3 and ES3.1 frames differ"; exit 1; }; \
+	./hw_host $(CORE) $(IWAD) frames=$(FRAMES) dump=$(DUMP) out=check_again \
+	   prboom-renderer=es3 prboom-render_threads=4 misses=0 2>check.log > check_again.txt; \
+	cmp check_es3.txt check_again.txt || { echo "FAILED: two runs of ES3 differ"; exit 1; }; \
+	./hw_host $(CORE) $(IWAD) frames=$(FRAMES) dump=$(DUMP) out=check_scale \
+	   prboom-renderer=es3 prboom-hw_scale=3 misses=0 2>check.log | grep -q '^frame' \
+	   || { cat check.log; echo "FAILED: ES3 at 3x"; exit 1; }; \
+	VK_ICD_FILENAMES=$(LVP) ./hw_host $(CORE) $(IWAD) frames=$(FRAMES) dump=$(DUMP) out=check_vk \
+	   prboom-renderer=vulkan prboom-render_threads=4 misses=0 2>check.log | tee check_vk.txt \
+	   || { cat check.log; echo "FAILED: vulkan"; exit 1; }; \
+	grep -q '^frame' check_vk.txt || { echo "FAILED: vulkan drew no frame"; exit 1; }; \
+	VK_ICD_FILENAMES=$(LVP) ./hw_host $(CORE) $(IWAD) frames=$(FRAMES) out=check_up \
+	   prboom-renderer=vulkan misses=0 upscale=480x300 2>check.log | tee check_up.txt \
+	   || { cat check.log; echo "FAILED: vulkan under the upscaler"; exit 1; }; \
+	grep -q '^upscaler: $(FRAMES) frames with inputs, 0 ' check_up.txt \
+	   || { echo "FAILED: frames reached the upscaler without their inputs"; exit 1; }; \
+	echo "hw_host: all renderers passed"
+
+clean:
+	rm -f hw_host check_*.ppm check_*.txt check.log
+
+.PHONY: all check clean

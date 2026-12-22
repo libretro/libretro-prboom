@@ -36,6 +36,11 @@
 #include <features/features_cpu.h>
 #include "libretro_core_options.h"
 #include "../src/vid_mode.h"
+#include "../src/hw/hw_rhi.h"
+
+/* Hardware Internal Resolution: a hardware frame is the software size
+ * times this */
+static int hw_scale_option = 1;
 
 /* prboom includes */
 
@@ -1163,6 +1168,14 @@ void retro_get_system_av_info(struct retro_system_av_info *info)
    * I_ApplyAspectRatio renegotiates via SET_SYSTEM_AV_INFO when it does. */
   info->geometry.max_width    = SCREENWIDTH;
   info->geometry.max_height   = SCREENHEIGHT;
+  if (HW_Renderer() != HW_R_SOFTWARE)
+  {
+    /* a hardware frame is the software size times the scale */
+    info->geometry.base_width  *= hw_scale_option;
+    info->geometry.base_height *= hw_scale_option;
+    info->geometry.max_width   *= hw_scale_option;
+    info->geometry.max_height  *= hw_scale_option;
+  }
   advertised_max_width        = SCREENWIDTH;
   advertised_max_height       = SCREENHEIGHT;
   switch (render_aspect)
@@ -1455,6 +1468,208 @@ static bool I_AutoResolution(unsigned *w, unsigned *h)
  * treated as "no guarantee of native 10-bit" -- the safe default, and the
  * same branch we take for a non-capable driver.
  */
+
+/* --- hardware renderers (src/hw) ---------------------------------------
+ * The Renderer option picks one; the context is asked for here, before
+ * the game starts, and the renderer comes up in context_reset. */
+#ifdef HAVE_HW_RENDER
+hw_environ_t hw_environ;
+struct retro_hw_render_callback hw_render_cb;
+
+void hw_log(const char *fmt, ...)
+{
+   char buf[512];
+   va_list ap;
+   va_start(ap, fmt);
+   vsnprintf(buf, sizeof(buf), fmt, ap);
+   va_end(ap);
+   buf[sizeof(buf) - 1] = 0;
+   if (log_cb)
+      log_cb(RETRO_LOG_INFO, "%s", buf);
+}
+
+static int hw_environ_wrap(unsigned cmd, void *data)
+{
+   return environ_cb && environ_cb(cmd, data) ? 1 : 0;
+}
+
+static void hw_context_reset(void)   { HW_ContextReset(); }
+static void hw_context_destroy(void) { HW_ContextDestroy(); }
+
+#if defined(_WIN32) && defined(HAVE_HW_D3D11)
+static struct retro_hw_render_context_negotiation_interface_d3d11_min
+{
+   enum retro_hw_render_context_negotiation_interface_type interface_type;
+   unsigned interface_version;
+   unsigned max_render_interface_version;
+} hw_d3d11_negotiation = { RETRO_HW_RENDER_CONTEXT_NEGOTIATION_INTERFACE_D3D11, 1, 2 };
+#endif
+#if defined(_WIN32) && defined(HAVE_HW_D3D12)
+static struct retro_hw_render_context_negotiation_interface_d3d12_min
+{
+   enum retro_hw_render_context_negotiation_interface_type interface_type;
+   unsigned interface_version;
+   unsigned max_render_interface_version;
+} hw_d3d12_negotiation = { RETRO_HW_RENDER_CONTEXT_NEGOTIATION_INTERFACE_D3D12, 1, 2 };
+#endif
+
+static int hw_try(enum hw_renderer r)
+{
+   if (!HW_Select(r))
+      return 0;
+   memset(&hw_render_cb, 0, sizeof(hw_render_cb));
+   hw_render_cb.context_reset      = hw_context_reset;
+   hw_render_cb.context_destroy    = hw_context_destroy;
+   hw_render_cb.depth              = true;
+   hw_render_cb.bottom_left_origin = true;
+   switch (r)
+   {
+      case HW_R_GL1:
+      case HW_R_ARB2:
+      case HW_R_ES2:
+#ifdef HAVE_OPENGLES
+         if (r != HW_R_ES2)
+            goto fail;
+         hw_render_cb.context_type = RETRO_HW_CONTEXT_OPENGLES2;
+#else
+         hw_render_cb.context_type = RETRO_HW_CONTEXT_OPENGL;
+#endif
+         break;
+      case HW_R_ES3:
+#ifdef HAVE_OPENGLES
+         hw_render_cb.context_type = RETRO_HW_CONTEXT_OPENGLES3;
+#else
+         hw_render_cb.context_type  = RETRO_HW_CONTEXT_OPENGL_CORE;
+         hw_render_cb.version_major = 3;
+         hw_render_cb.version_minor = 3;
+#endif
+         break;
+      case HW_R_ES31:
+#ifdef HAVE_OPENGLES
+         hw_render_cb.context_type  = RETRO_HW_CONTEXT_OPENGLES_VERSION;
+         hw_render_cb.version_major = 3;
+         hw_render_cb.version_minor = 1;
+#else
+         hw_render_cb.context_type  = RETRO_HW_CONTEXT_OPENGL_CORE;
+         hw_render_cb.version_major = 4;
+         hw_render_cb.version_minor = 3;
+#endif
+         break;
+      case HW_R_VULKAN:
+         hw_render_cb.context_type  = RETRO_HW_CONTEXT_VULKAN;
+         hw_render_cb.version_major = (1u << 22);   /* Vulkan 1.0 */
+         break;
+      case HW_R_D3D9:
+         hw_render_cb.context_type  = RETRO_HW_CONTEXT_D3D9;
+         hw_render_cb.version_major = 9;
+         break;
+      case HW_R_D3D11:
+         hw_render_cb.context_type  = RETRO_HW_CONTEXT_D3D11;
+         hw_render_cb.version_major = 11;
+         break;
+      case HW_R_D3D12:
+         hw_render_cb.context_type  = RETRO_HW_CONTEXT_D3D12;
+         hw_render_cb.version_major = 12;
+         break;
+      default:
+         goto fail;
+   }
+   hw_gl_mode = r;
+   if (!environ_cb(RETRO_ENVIRONMENT_SET_HW_RENDER, &hw_render_cb))
+      goto fail;
+   hw_environ = hw_environ_wrap;
+   /* the frame handed over without a copy, where the frontend has that */
+   {
+      struct retro_hw_render_context_negotiation_interface probe;
+      memset(&probe, 0, sizeof(probe));
+#if defined(_WIN32) && defined(HAVE_HW_D3D11)
+      if (r == HW_R_D3D11)
+      {
+         probe.interface_type = RETRO_HW_RENDER_CONTEXT_NEGOTIATION_INTERFACE_D3D11;
+         if (environ_cb(RETRO_ENVIRONMENT_GET_HW_RENDER_CONTEXT_NEGOTIATION_INTERFACE_SUPPORT, &probe)
+               && probe.interface_version >= 1)
+            environ_cb(RETRO_ENVIRONMENT_SET_HW_RENDER_CONTEXT_NEGOTIATION_INTERFACE, &hw_d3d11_negotiation);
+      }
+#endif
+#if defined(_WIN32) && defined(HAVE_HW_D3D12)
+      if (r == HW_R_D3D12)
+      {
+         probe.interface_type = RETRO_HW_RENDER_CONTEXT_NEGOTIATION_INTERFACE_D3D12;
+         if (environ_cb(RETRO_ENVIRONMENT_GET_HW_RENDER_CONTEXT_NEGOTIATION_INTERFACE_SUPPORT, &probe)
+               && probe.interface_version >= 1)
+            environ_cb(RETRO_ENVIRONMENT_SET_HW_RENDER_CONTEXT_NEGOTIATION_INTERFACE, &hw_d3d12_negotiation);
+      }
+#endif
+      (void)probe;
+   }
+   /* tells the frontend to make the context for its temporal upscaler */
+   if (r == HW_R_VULKAN || r == HW_R_D3D12)
+   {
+      const struct retro_hw_render_upscaler_interface *up = NULL;
+      environ_cb(RETRO_ENVIRONMENT_GET_HW_RENDER_UPSCALER_INTERFACE, &up);
+   }
+   return 1;
+fail:
+   HW_Select(HW_R_SOFTWARE);
+   return 0;
+}
+
+static void hw_negotiate(void)
+{
+   struct retro_variable var;
+   enum hw_renderer want = HW_R_SOFTWARE;
+   static const enum hw_renderer gl_chain[] =
+      { HW_R_ES31, HW_R_ES3, HW_R_ES2, HW_R_ARB2, HW_R_GL1 };
+   unsigned i;
+
+   var.key   = "prboom-renderer";
+   var.value = NULL;
+   HW_Select(HW_R_SOFTWARE);
+   if (!environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE, &var) || !var.value)
+      return;
+   if      (!strcmp(var.value, "gl1"))    want = HW_R_GL1;
+   else if (!strcmp(var.value, "arb2"))   want = HW_R_ARB2;
+   else if (!strcmp(var.value, "es2"))    want = HW_R_ES2;
+   else if (!strcmp(var.value, "es3"))    want = HW_R_ES3;
+   else if (!strcmp(var.value, "es31"))   want = HW_R_ES31;
+   else if (!strcmp(var.value, "vulkan")) want = HW_R_VULKAN;
+   else if (!strcmp(var.value, "d3d9"))   want = HW_R_D3D9;
+   else if (!strcmp(var.value, "d3d11"))  want = HW_R_D3D11;
+   else if (!strcmp(var.value, "d3d12"))  want = HW_R_D3D12;
+   else if (!strcmp(var.value, "auto"))
+   {
+      /* the one that matches the frontend's video driver */
+      unsigned pref = RETRO_HW_CONTEXT_NONE;
+      environ_cb(RETRO_ENVIRONMENT_GET_PREFERRED_HW_RENDER, &pref);
+      switch (pref)
+      {
+         case RETRO_HW_CONTEXT_VULKAN:      want = HW_R_VULKAN; break;
+         case RETRO_HW_CONTEXT_D3D9:        want = HW_R_D3D9;   break;
+         case RETRO_HW_CONTEXT_D3D11:       want = HW_R_D3D11;  break;
+         case RETRO_HW_CONTEXT_D3D12:       want = HW_R_D3D12;  break;
+         case RETRO_HW_CONTEXT_OPENGL_CORE: want = HW_R_ES31;   break;
+         case RETRO_HW_CONTEXT_OPENGL:      want = HW_R_ES2;    break;
+         case RETRO_HW_CONTEXT_OPENGLES2:   want = HW_R_ES2;    break;
+         case RETRO_HW_CONTEXT_OPENGLES3:
+         case RETRO_HW_CONTEXT_OPENGLES_VERSION: want = HW_R_ES3; break;
+         default: break;
+      }
+   }
+   if (want == HW_R_SOFTWARE)
+      return;
+   if (hw_try(want))
+      return;
+   /* a GL mode the frontend has no context for steps down the list */
+   for (i = 0; i < sizeof(gl_chain) / sizeof(gl_chain[0]); i++)
+      if (want >= HW_R_GL1 && want <= HW_R_ES31 && gl_chain[i] < want && hw_try(gl_chain[i]))
+         return;
+   if (log_cb)
+      log_cb(RETRO_LOG_WARN, "Renderer '%s' is not available here; drawing in software.\n", var.value);
+}
+#else
+static void hw_negotiate(void) { }
+#endif /* HAVE_HW_RENDER */
+
 static void I_NegotiatePixelFormat(void)
 {
    struct retro_variable var;
@@ -1470,6 +1685,9 @@ static void I_NegotiatePixelFormat(void)
       else if (!strcmp(var.value, "30bits (HDR)"))
          want = VID_MODEHDR10;
    }
+   /* the hardware renderers take the software 2D layer as 8-bit colour */
+   if (want == VID_MODEHDR10 && HW_Renderer() != HW_R_SOFTWARE)
+      want = VID_MODE8888;
 
    if (want == VID_MODEHDR10)
    {
@@ -1584,6 +1802,19 @@ static void I_NegotiatePixelFormat(void)
 static void update_variables(bool startup)
 {
    struct retro_variable var;
+
+   {
+      struct retro_variable hv;
+      hv.key   = "prboom-hw_scale";
+      hv.value = NULL;
+      if (startup && environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE, &hv) && hv.value)
+      {
+         hw_scale_option = atoi(hv.value);
+         if (hw_scale_option < 1) hw_scale_option = 1;
+         if (hw_scale_option > 8) hw_scale_option = 8;
+         HW_SetScale(hw_scale_option);
+      }
+   }
 
    /* Threaded wall rasterization.  Live-changeable: the replay reads the
     * worker count once per frame and the pool is only rebuilt when the
@@ -2466,6 +2697,7 @@ bool retro_load_game(const struct retro_game_info *info)
    /* Settle the pixel format first: update_variables() derives SCREENPITCH
     * from SURFACE_PIXEL_DEPTH, and everything allocated below is sized by
     * it. */
+   hw_negotiate();
    I_NegotiatePixelFormat();
 
    update_variables(true);
@@ -2984,6 +3216,8 @@ failed:
 
 void retro_unload_game(void)
 {
+   HW_Shutdown();
+
    D_DoomDeinit();
 
    /* Drop the float-output negotiation; the frontend's batch pointer is
@@ -3955,6 +4189,10 @@ static int I_WipeSnapshotWanted(void)
  * player never saw reads as corruption. */
 dbool I_WipeSourceValid(void)
 {
+   /* a wipe melts one software screen into another; a hardware frame is
+    * not one */
+   if (hw_active)
+      return false;
    return wipe_src_valid ? true : false;
 }
 
@@ -3966,6 +4204,16 @@ void I_FinishUpdate (void)
     * D_Display call later. */
    if (!video_cb || !in_retro_run)
      return;
+
+   if (hw_active)
+   {
+      unsigned w = 0, h = 0;
+      if (HW_FinishFrame(screen_buf, SCREENWIDTH, SCREENHEIGHT, SCREENPITCH, &w, &h))
+         video_cb(RETRO_HW_FRAME_BUFFER_VALID, w, h, 0);
+      else
+         video_cb(NULL, SCREENWIDTH * hw_scale_option, SCREENHEIGHT * hw_scale_option, 0);
+      return;
+   }
 
    if (direct_fb_data)
    {
@@ -4186,7 +4434,7 @@ dbool   I_StartDisplay(void)
    direct_fb_data  = NULL;
    direct_fb_pitch = 0;
 
-   if (in_retro_run && environ_cb)
+   if (in_retro_run && environ_cb && !hw_active)
    {
       fb.data         = NULL;
       fb.width        = SCREENWIDTH;

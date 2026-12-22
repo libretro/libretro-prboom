@@ -1,0 +1,101 @@
+#!/bin/sh
+# compile.sh: the hardware renderers' shader bytecode, from one source.
+#
+# The shaders under src/hw/shaders are written once, in Vulkan's GLSL, and
+# every renderer that takes bytecode carries what this makes of them:
+#
+#   SPIR-V  src/hw/spirv/*.h   Vulkan       glslangValidator
+#   DXBC    src/hw/dxbc/*.h    Direct3D 11  vkd3d-compiler (1.10 or later), or fxc
+#   DXIL    src/hw/dxil/*.h    Direct3D 12  dxc
+#   D3DBC   src/hw/d3dbc/*.h   Direct3D 9   vkd3d-compiler, or fxc (shader model 3)
+#
+# fxc, dxc and vkd3d-compiler are handed HLSL, which spirv-cross writes
+# from the SPIR-V into a temporary directory that is deleted on exit: no
+# HLSL is written into the tree and none ships, and the core links
+# nothing of this toolchain.  Run it after changing a shader and commit
+# the headers; check.sh fails a tree whose headers are older than their
+# sources.
+#
+#   ./compile.sh         from tools/hw_shaders
+#   VKD3D=<path> DXC=<path> ./compile.sh
+set -e
+here=$(cd "$(dirname "$0")" && pwd)
+src="$here/../../src/hw/shaders"
+out="$here/../../src/hw"
+VKD3D=${VKD3D:-vkd3d-compiler}
+DXC=${DXC:-dxc}
+
+have() { command -v "$1" > /dev/null 2>&1; }
+have glslangValidator || { echo "glslangValidator not found (glslang-tools)" >&2; exit 1; }
+have spirv-cross     || { echo "spirv-cross not found" >&2; exit 1; }
+have "$VKD3D" && "$VKD3D" --print-source-types 2>/dev/null | grep -q '^ *hlsl ' \
+	|| { echo "an HLSL-capable vkd3d-compiler not found (set VKD3D=)" >&2; exit 1; }
+have "$DXC" || { echo "dxc not found (set DXC=)" >&2; exit 1; }
+
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+
+# name  source  stage  profile
+variants="
+world_vert world.vert vert vs
+world_frag world.frag frag ps
+screen_vert screen.vert vert vs
+mv_frag mv.frag frag ps
+"
+
+emit() {
+	# emit <file> <symbol> <out.h> <source> <built by>
+	{
+		echo "/* $4 - made by tools/hw_shaders/compile.sh, do not edit"
+		echo " * built by: $5"
+		echo " * source-sha256: $(sha256sum "$src/$4" | cut -d' ' -f1)"
+		echo " */"
+		echo "static const unsigned char $2[] = {"
+		od -An -tx1 -v -w16 "$1" | sed 's/ \([0-9a-f][0-9a-f]\)/ 0x\1,/g'
+		echo "};"
+	} > "$3"
+}
+
+mkdir -p "$out/spirv" "$out/dxbc" "$out/dxil" "$out/d3dbc"
+glslang_by=$(glslangValidator --version | head -n 1)
+vkd3d_by=$("$VKD3D" --version | head -n 1)
+dxc_by=$("$DXC" --version 2>/dev/null | head -n 1)
+
+echo "$variants" | while read -r name file stage profile; do
+	[ -z "$name" ] && continue
+	glslangValidator -V --target-env vulkan1.0 -S "$stage" -o "$tmp/$name.spv" "$src/$file" > "$tmp/log" 2>&1 \
+		|| { echo "$name: GLSL to SPIR-V failed"; cat "$tmp/log"; exit 1; }
+	if have spirv-val; then
+		spirv-val --target-env vulkan1.0 "$tmp/$name.spv" || { echo "$name: SPIR-V does not validate"; exit 1; }
+	fi
+	emit "$tmp/$name.spv" "spirv_$name" "$out/spirv/$name.h" "$file" "$glslang_by"
+
+	for sm in 50 60; do
+		spirv-cross --hlsl --shader-model $sm --output "$tmp/$name.sm$sm.hlsl" "$tmp/$name.spv" > "$tmp/log" 2>&1 \
+			|| { echo "$name: SPIR-V to HLSL (SM $sm) failed"; cat "$tmp/log"; exit 1; }
+	done
+
+	"$VKD3D" -x hlsl -b dxbc-tpf -p "${profile}_5_0" -e main -o "$tmp/$name.dxbc" "$tmp/$name.sm50.hlsl" > "$tmp/log" 2>&1 \
+		|| { echo "$name: HLSL to DXBC failed"; cat "$tmp/log"; exit 1; }
+	emit "$tmp/$name.dxbc" "dxbc_$name" "$out/dxbc/$name.h" "$file" "$vkd3d_by"
+
+	"$DXC" -nologo -T "${profile}_6_0" -E main -O3 -Fo "$tmp/$name.dxil" "$tmp/$name.sm60.hlsl" > "$tmp/log" 2>&1 \
+		|| { echo "$name: HLSL to DXIL failed"; cat "$tmp/log"; exit 1; }
+	emit "$tmp/$name.dxil" "dxil_$name" "$out/dxil/$name.h" "$file" "$dxc_by"
+
+	# Direct3D 9 draws only the world pair
+	case $name in
+		world_*)
+			spirv-cross --hlsl --shader-model 30 --output "$tmp/$name.sm30.hlsl" "$tmp/$name.spv" > "$tmp/log" 2>&1 \
+				|| { echo "$name: SPIR-V to HLSL (SM 3.0) failed"; cat "$tmp/log"; exit 1; }
+			"$VKD3D" -x hlsl -b d3dbc -p "${profile}_3_0" -e main -o "$tmp/$name.d3dbc" "$tmp/$name.sm30.hlsl" > "$tmp/log" 2>&1 \
+				|| { echo "$name: HLSL to D3DBC failed"; cat "$tmp/log"; exit 1; }
+			emit "$tmp/$name.d3dbc" "d3dbc_$name" "$out/d3dbc/$name.h" "$file" "$vkd3d_by"
+			"$VKD3D" -x d3dbc -b d3d-asm -o "$tmp/$name.asm" "$tmp/$name.d3dbc" > /dev/null 2>&1 || true
+			[ -n "$KEEP" ] && cp "$tmp/$name.asm" "$tmp/$name.sm30.hlsl" "$KEEP/" 2>/dev/null || true
+			;;
+	esac
+	[ -n "$KEEP" ] && cp "$tmp/$name.sm50.hlsl" "$KEEP/" 2>/dev/null || true
+	echo "$name: $(stat -c %s "$tmp/$name.spv") bytes SPIR-V"
+done
+echo "done"

@@ -1,0 +1,30 @@
+#version 450
+/* world.vert: every batch the hardware renderers draw goes through this
+ * and world.frag.  The Vulkan renderer carries it as SPIR-V, Direct3D 11
+ * as DXBC, Direct3D 12 as DXIL and Direct3D 9 as shader model 3 bytecode,
+ * all made by tools/hw_shaders/compile.sh; hw_gl.c has the same in GLSL
+ * and as ARB programs. */
+layout(location = 0) in vec3 a_pos;
+layout(location = 1) in vec2 a_uv;
+layout(location = 2) in vec4 a_color;
+layout(location = 3) in vec4 a_light;
+
+layout(set = 0, binding = 0, std140) uniform Block
+{
+   mat4 mvp;
+   vec4 lightplane;
+   vec4 params;      /* x: alpha reference, y: inverse greyscale */
+} u;
+
+layout(location = 0) out vec2 v_uv;
+layout(location = 1) out vec4 v_color;
+layout(location = 2) out vec3 v_light;
+
+void main()
+{
+   vec4 p = vec4(a_pos, 1.0);
+   gl_Position = u.mvp * p;
+   v_uv    = a_uv;
+   v_color = a_color;
+   v_light = vec3(a_light.x * 255.0, a_light.y, dot(p, u.lightplane));
+}

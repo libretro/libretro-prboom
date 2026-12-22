@@ -1,0 +1,454 @@
+/*
+ * hw_tex.c: the hardware renderers' textures.
+ *
+ * Wall textures, flats and patches become 32-bit textures through
+ * palette 0.  A level's are made when it loads (HW_TexLevel); one asked
+ * for later is made where it is first drawn and counted as a miss
+ * (hw_tex_misses), which the test hosts gate at 0.
+ */
+#include <stdlib.h>
+#include <string.h>
+
+#include "hw_local.h"
+#include "../doomstat.h"
+#include "../r_data.h"
+#include "../r_patch.h"
+#include "../r_state.h"
+#include "../r_sky.h"
+#include "../r_things.h"
+#include "../r_plane.h"
+#include "../w_wad.h"
+#include "../v_video.h"
+#include "../p_spec.h"
+#include "../p_tick.h"
+#include "../p_mobj.h"
+#include "../lprintf.h"
+
+unsigned hw_tex_misses;
+
+extern int usegamma;
+extern const uint8_t gammatable[5 * 256];
+/* p_spec.c, p_switch.c */
+int P_HWAnimRange(int i, int *istexture, int *base, int *num);
+int P_HWSwitchTexture(int i);
+
+#define HW_FLAT_EXTRA 4096
+
+static hw_texinfo_t *wall_tab, *flat_tab, *lump_tab;
+static int wall_n, flat_n, lump_n;
+static unsigned char pal_rgb[256][3];
+static unsigned char pal_all[14][256][3];
+static int pal_count;
+static unsigned char *scratch, *scratch2;
+static unsigned scratch_size;
+static unsigned long tex_bytes;
+static int in_level_load;
+static unsigned white_tex;
+
+static unsigned char *hw_scratch(unsigned bytes)
+{
+   if (bytes > scratch_size)
+   {
+      free(scratch);
+      free(scratch2);
+      scratch_size = bytes + (bytes >> 1);
+      scratch  = (unsigned char *)malloc(scratch_size);
+      scratch2 = (unsigned char *)malloc(scratch_size * 4);
+   }
+   return scratch;
+}
+
+static void hw_load_palette(void)
+{
+   int lump = W_GetNumForName("PLAYPAL");
+   int len  = W_LumpLength(lump);
+   const unsigned char *p = (const unsigned char *)W_CacheLumpNum(lump);
+   const uint8_t *g = gammatable + 256 * (usegamma < 0 ? 0 : usegamma > 4 ? 4 : usegamma);
+   int n, i, c;
+
+   pal_count = len / 768;
+   if (pal_count > 14)
+      pal_count = 14;
+   for (n = 0; n < pal_count; n++)
+      for (i = 0; i < 256; i++)
+         for (c = 0; c < 3; c++)
+            pal_all[n][i][c] = g[p[n * 768 + i * 3 + c]];
+   memcpy(pal_rgb, pal_all[0], sizeof(pal_rgb));
+   W_UnlockLumpNum(lump);
+}
+
+/* The flash a palette is, as a colour laid over palette 0: each channel
+ * of palette n is palette 0's scaled by (1 - a) plus a * tint, so a line
+ * fitted through the 256 colours gives both. */
+void HW_TintForPalette(int pal, float rgba[4])
+{
+   int c, i;
+   float a_sum = 0.0f;
+
+   rgba[0] = rgba[1] = rgba[2] = rgba[3] = 0.0f;
+   if (pal <= 0 || pal >= pal_count)
+      return;
+   for (c = 0; c < 3; c++)
+   {
+      double sx = 0, sy = 0, sxx = 0, sxy = 0, slope, icpt, den;
+      for (i = 0; i < 256; i++)
+      {
+         double x = pal_all[0][i][c], y = pal_all[pal][i][c];
+         sx += x; sy += y; sxx += x * x; sxy += x * y;
+      }
+      den   = 256.0 * sxx - sx * sx;
+      slope = den != 0.0 ? (256.0 * sxy - sx * sy) / den : 1.0;
+      icpt  = (sy - slope * sx) / 256.0;
+      if (slope > 1.0) slope = 1.0;
+      if (slope < 0.0) slope = 0.0;
+      a_sum  += (float)(1.0 - slope);
+      rgba[c] = (float)icpt;        /* a * tint, for now */
+   }
+   rgba[3] = a_sum / 3.0f;
+   if (rgba[3] < 0.004f)
+   {
+      rgba[3] = 0.0f;
+      return;
+   }
+   for (c = 0; c < 3; c++)
+   {
+      rgba[c] = rgba[c] / (rgba[3] * 255.0f);
+      if (rgba[c] < 0.0f) rgba[c] = 0.0f;
+      if (rgba[c] > 1.0f) rgba[c] = 1.0f;
+   }
+}
+
+static unsigned hw_pot(unsigned v)
+{
+   unsigned p = 1;
+   while (p < v)
+      p <<= 1;
+   return p;
+}
+
+/* hands the pixels in scratch to the renderer; a repeating texture goes
+ * up at a power of two where the renderer needs that */
+static unsigned hw_upload(unsigned w, unsigned h, unsigned flags)
+{
+   const unsigned char *src = scratch;
+   unsigned handle;
+
+   if ((flags & HW_TEX_REPEAT) && !(hw_caps & HW_CAP_NPOT_REPEAT))
+   {
+      unsigned pw = hw_pot(w), ph = hw_pot(h);
+      if (pw != w || ph != h)
+      {
+         unsigned x, y;
+         for (y = 0; y < ph; y++)
+         {
+            const unsigned char *row = scratch + (size_t)(y * h / ph) * w * 4;
+            unsigned char *dst = scratch2 + (size_t)y * pw * 4;
+            for (x = 0; x < pw; x++)
+               memcpy(dst + x * 4, row + (size_t)(x * w / pw) * 4, 4);
+         }
+         src = scratch2;
+         w = pw;
+         h = ph;
+      }
+   }
+   handle = hw_be->tex_create(w, h, src, flags);
+   tex_bytes += (unsigned long)w * h * 4;
+   if (!in_level_load)
+      hw_tex_misses++;
+   return handle;
+}
+
+static unsigned hw_from_rpatch(const rpatch_t *p, unsigned flags)
+{
+   int x, y, i;
+   int w = p->width, h = p->height;
+   unsigned char *out = hw_scratch((unsigned)(w * h * 4));
+
+   for (x = 0; x < w; x++)
+   {
+      const rcolumn_t *col = &p->columns[x];
+      for (y = 0; y < h; y++)
+      {
+         const unsigned char *rgb = pal_rgb[col->pixels[y]];
+         unsigned char *d = out + ((size_t)y * w + x) * 4;
+         d[0] = rgb[0]; d[1] = rgb[1]; d[2] = rgb[2]; d[3] = 0;
+      }
+      for (i = 0; i < col->numPosts; i++)
+      {
+         const rpost_t *post = &col->posts[i];
+         int y1 = post->topdelta + post->length;
+         if (y1 > h)
+            y1 = h;
+         for (y = post->topdelta < 0 ? 0 : post->topdelta; y < y1; y++)
+            out[((size_t)y * w + x) * 4 + 3] = 255;
+      }
+   }
+   return hw_upload((unsigned)w, (unsigned)h, flags);
+}
+
+static int hw_flat_dim(int picnum)
+{
+   int len;
+   if (picnum >= numflats)
+      return 64;
+   len = W_LumpLength(firstflat + picnum);
+   if (len >= 256 * 256) return 256;
+   if (len >= 128 * 128) return 128;
+   return 64;
+}
+
+static void hw_make_wall(int n)
+{
+   const rpatch_t *p;
+   int i;
+   if (n <= 0 || n >= wall_n || wall_tab[n].handle)
+      return;
+   /* a texture whose patches are not in the loaded WADs cannot be built */
+   for (i = 0; i < textures[n]->patchcount; i++)
+      if (textures[n]->patches[i].patch < 0 || textures[n]->patches[i].patch >= numlumps)
+         return;
+   if (textures[n]->patchcount < 1 || textures[n]->width <= 0 || textures[n]->height <= 0)
+      return;
+   p = R_CacheTextureCompositePatchNum(n);
+   wall_tab[n].w = (short)p->width;
+   wall_tab[n].h = (short)p->height;
+   wall_tab[n].handle = hw_from_rpatch(p, HW_TEX_REPEAT);
+   R_UnlockTextureCompositePatchNum(n);
+}
+
+static void hw_make_flat(int n)
+{
+   int dim, i;
+   const unsigned char *src;
+   unsigned char *out;
+
+   if (n < 0 || n >= flat_n || flat_tab[n].handle)
+      return;
+   dim = hw_flat_dim(n);
+   out = hw_scratch((unsigned)(dim * dim * 4));
+   if (n >= numflats)
+   {
+      if (!R_IsSyntheticFlat(n))
+         return;
+      src = R_GetSyntheticFlat(n);
+   }
+   else
+   {
+      if (W_LumpLength(firstflat + n) < dim * dim)
+         return;
+      src = (const unsigned char *)W_CacheLumpNum(firstflat + n);
+   }
+   if (!src)
+      return;
+   for (i = 0; i < dim * dim; i++)
+   {
+      const unsigned char *rgb = pal_rgb[src[i]];
+      out[i * 4 + 0] = rgb[0];
+      out[i * 4 + 1] = rgb[1];
+      out[i * 4 + 2] = rgb[2];
+      out[i * 4 + 3] = 255;
+   }
+   if (n < numflats)
+      W_UnlockLumpNum(firstflat + n);
+   flat_tab[n].w = flat_tab[n].h = (short)dim;
+   flat_tab[n].handle = hw_upload((unsigned)dim, (unsigned)dim, HW_TEX_REPEAT);
+}
+
+const hw_texinfo_t *HW_TexLump(int lump)
+{
+   const rpatch_t *p;
+   if (lump < 0 || lump >= lump_n)
+      return NULL;
+   if (lump_tab[lump].handle)
+      return &lump_tab[lump];
+   p = R_CachePatchNum(lump);
+   if (!p || p->width <= 0 || p->height <= 0)
+      return NULL;
+   lump_tab[lump].w    = (short)p->width;
+   lump_tab[lump].h    = (short)p->height;
+   lump_tab[lump].left = (short)p->leftoffset;
+   lump_tab[lump].top  = (short)p->topoffset;
+   lump_tab[lump].handle = hw_from_rpatch(p, 0);
+   R_UnlockPatchNum(lump);
+   return lump_tab[lump].handle ? &lump_tab[lump] : NULL;
+}
+
+unsigned HW_TexHandle(unsigned texref)
+{
+   int n = (int)HW_TEXREF_NUM(texref);
+   switch (HW_TEXREF_KIND(texref))
+   {
+      case HW_TK_WALL:
+         if (n <= 0 || n >= wall_n)
+            return white_tex;
+         if (!wall_tab[n].handle)
+            hw_make_wall(n);
+         return wall_tab[n].handle ? wall_tab[n].handle : white_tex;
+      case HW_TK_FLAT:
+         if (n < 0 || n >= flat_n)
+            return white_tex;
+         if (!flat_tab[n].handle)
+            hw_make_flat(n);
+         return flat_tab[n].handle ? flat_tab[n].handle : white_tex;
+      case HW_TK_LUMP:
+      {
+         const hw_texinfo_t *t = HW_TexLump(n);
+         return t ? t->handle : white_tex;
+      }
+      default:
+         break;
+   }
+   return white_tex;
+}
+
+void HW_TexSize(unsigned texref, float *w, float *h)
+{
+   int n = (int)HW_TEXREF_NUM(texref);
+   *w = *h = 64.0f;
+   switch (HW_TEXREF_KIND(texref))
+   {
+      case HW_TK_WALL:
+         if (n > 0 && n < numtextures)
+         {
+            *w = (float)textures[n]->width;
+            *h = (float)textures[n]->height;
+         }
+         break;
+      case HW_TK_FLAT:
+         *w = *h = (float)hw_flat_dim(n);
+         break;
+      default:
+         break;
+   }
+}
+
+static void hw_tables_free(void)
+{
+   free(wall_tab); wall_tab = NULL; wall_n = 0;
+   free(flat_tab); flat_tab = NULL; flat_n = 0;
+   free(lump_tab); lump_tab = NULL; lump_n = 0;
+}
+
+static void hw_tables_alloc(void)
+{
+   hw_tables_free();
+   wall_n = numtextures;
+   flat_n = numflats + HW_FLAT_EXTRA;
+   lump_n = numlumps;
+   wall_tab = (hw_texinfo_t *)calloc((size_t)wall_n + 1, sizeof(*wall_tab));
+   flat_tab = (hw_texinfo_t *)calloc((size_t)flat_n + 1, sizeof(*flat_tab));
+   lump_tab = (hw_texinfo_t *)calloc((size_t)lump_n + 1, sizeof(*lump_tab));
+   tex_bytes = 0;
+}
+
+void HW_TexInit(void)
+{
+   static const unsigned char white[4] = { 255, 255, 255, 255 };
+   hw_load_palette();
+   hw_tables_alloc();
+   hw_be->tex_reset();
+   white_tex = hw_be->tex_create(1, 1, white, HW_TEX_REPEAT);
+}
+
+void HW_TexFree(void)
+{
+   hw_tables_free();
+   free(scratch);  scratch  = NULL;
+   free(scratch2); scratch2 = NULL;
+   scratch_size = 0;
+}
+
+/* everything a level draws with, made before its first frame */
+void HW_TexLevel(void)
+{
+   int i, j;
+   unsigned long sprite_bytes = 0;
+   int istexture, base, num;
+
+   if (!wall_tab || wall_n != numtextures || lump_n != numlumps
+         || tex_bytes > 384ul * 1024 * 1024)
+      HW_TexInit();
+
+   in_level_load = 1;
+   for (i = 0; i < numsides; i++)
+   {
+      hw_make_wall(texturetranslation[sides[i].toptexture]);
+      hw_make_wall(texturetranslation[sides[i].midtexture]);
+      hw_make_wall(texturetranslation[sides[i].bottomtexture]);
+   }
+   for (i = 0; i < numsectors; i++)
+   {
+      hw_make_flat(flattranslation[sectors[i].floorpic]);
+      hw_make_flat(flattranslation[sectors[i].ceilingpic]);
+   }
+   hw_make_wall(skytexture);
+   hw_make_wall(texturetranslation[skytexture]);
+   /* skies set by a transfer line */
+   for (i = 0; i < numsectors; i++)
+      if (sectors[i].sky & PL_SKYFLAT)
+      {
+         int l = (int)(sectors[i].sky & ~PL_SKYFLAT);
+         if (l >= 0 && l < numlines && lines[l].sidenum[0] >= 0)
+            hw_make_wall(texturetranslation[sides[lines[l].sidenum[0]].toptexture]);
+      }
+   /* the frames an animation or a switch will show */
+   for (i = 0; P_HWAnimRange(i, &istexture, &base, &num); i++)
+   {
+      int used = 0;
+      for (j = 0; j < num && !used; j++)
+      {
+         if (istexture)
+            used = base + j > 0 && base + j < wall_n && wall_tab[base + j].handle;
+         else
+            used = base + j >= 0 && base + j < flat_n && flat_tab[base + j].handle;
+      }
+      for (j = 0; j < num && used; j++)
+      {
+         if (istexture)
+            hw_make_wall(base + j);
+         else
+            hw_make_flat(base + j);
+      }
+   }
+   for (i = 0; (j = P_HWSwitchTexture(i)) >= 0; i += 2)
+   {
+      int other = P_HWSwitchTexture(i + 1);
+      if (other < 0)
+         break;
+      if ((j < wall_n && wall_tab[j].handle) || (other < wall_n && wall_tab[other].handle))
+      {
+         hw_make_wall(j);
+         hw_make_wall(other);
+      }
+   }
+   /* sprites: all of them while they fit a budget, as anything can spawn */
+   for (i = firstspritelump; i <= lastspritelump; i++)
+      sprite_bytes += (unsigned long)W_LumpLength(i);
+   if (sprite_bytes * 4 <= 256ul * 1024 * 1024)
+   {
+      for (i = firstspritelump; i <= lastspritelump; i++)
+         if (W_LumpLength(i) > 8)
+            HW_TexLump(i);
+   }
+   else
+   {
+      thinker_t *th;
+      for (th = thinkercap.next; th != &thinkercap; th = th->next)
+      {
+         if (th->function.arg1 == (void (*)(void *))P_MobjThinker)
+         {
+            const mobj_t *mo = (const mobj_t *)th;
+            if ((unsigned)mo->sprite < (unsigned)numsprites)
+            {
+               const spritedef_t *sd = &sprites[mo->sprite];
+               int f, r;
+               for (f = 0; f < sd->numframes; f++)
+                  for (r = 0; r < 8; r++)
+                     if (sd->spriteframes[f].lump[r] >= 0)
+                        HW_TexLump(firstspritelump + sd->spriteframes[f].lump[r]);
+            }
+         }
+      }
+   }
+   in_level_load = 0;
+}

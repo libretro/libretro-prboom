@@ -1769,3 +1769,10 @@ void V_DrawBox(fline_t* fl, int color)
     for (y = ay; y < by; y++)
       V_PlotPixel(0, x,y, (uint8_t)color);
 }
+
+/* the palette the screen is drawn through, for the hardware renderers'
+ * tint over the 3D view */
+int V_GetPaletteIndex(void)
+{
+  return currentPaletteIndex;
+}

@@ -1,0 +1,52 @@
+name: hw-renderers
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  hw-renderers:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install the software GPU drivers and the cross compiler
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libegl1-mesa-dev libgl1-mesa-dev libgl1-mesa-dri mesa-vulkan-drivers \
+            libvulkan-dev gcc-mingw-w64-x86-64
+
+      - name: Shader bytecode matches its sources
+        run: tools/hw_shaders/check.sh
+
+      - name: Renderer files are C89, on both toolchains
+        run: |
+          F="-std=c89 -ansi -pedantic -Werror=pedantic -Werror=declaration-after-statement -Wno-long-long -Wno-variadic-macros -Wall -Wextra -Wno-unused-parameter -Werror=implicit-function-declaration -fsyntax-only -I. -Isrc -Ilibretro/libretro-common/include -Isrc/hw/vulkan-headers -DHAVE_HW_RENDER -DHAVE_HW_GL -DHAVE_HW_VULKAN -DHAVE_HW_D3D9 -DHAVE_HW_D3D11 -DHAVE_HW_D3D12"
+          gcc $F src/hw/hw_gl.c src/hw/hw_vk.c
+          x86_64-w64-mingw32-gcc $F src/hw/hw_gl.c src/hw/hw_vk.c src/hw/hw_d3d9.c src/hw/hw_d3d11.c src/hw/hw_d3d12.c
+
+      - name: Build core
+        run: make -j$(nproc)
+
+      - name: Fetch IWAD
+        run: |
+          curl -sL -o freedoom.zip \
+            https://github.com/freedoom/freedoom/releases/download/v0.13.0/freedoom-0.13.0.zip
+          unzip -j -o freedoom.zip "*/freedoom1.wad" -d tests/hw_host
+
+      - name: Every renderer draws, with nothing made on the draw path
+        run: make -C tests/hw_host check
+
+      - name: The core without the hardware renderers still links
+        run: |
+          make clean
+          make -j$(nproc) HAVE_HW_RENDER=0
+          ! nm -D --defined-only prboom_libretro.so | grep -q ' HW_'
+
+      - name: The Windows core links all five, importing no graphics library
+        run: |
+          make clean
+          make -j$(nproc) platform=win CC=x86_64-w64-mingw32-gcc
+          x86_64-w64-mingw32-objdump -p prboom_libretro.dll | grep 'DLL Name' | tee imports.txt
+          ! grep -i -E 'd3d|dxgi|opengl|vulkan' imports.txt

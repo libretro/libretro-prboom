@@ -198,6 +198,43 @@ SOURCES_C += $(CORE_DIR)/am_map.c \
 				 $(CORE_DIR)/r_decal.c \
 
 
+# Hardware renderers (src/hw).  HAVE_HW_RENDER builds the scene builder;
+# each renderer is its own switch, set by the platform in the Makefile.
+# The Vulkan and Direct3D shaders are bytecode in the tree
+# (tools/hw_shaders/compile.sh makes it): the core links no shader
+# compiler.
+ifeq ($(HAVE_HW_RENDER), 1)
+COREDEFINES += -DHAVE_HW_RENDER
+SOURCES_C += $(CORE_DIR)/hw/hw_main.c \
+	     $(CORE_DIR)/hw/hw_tex.c \
+	     $(CORE_DIR)/hw/hw_scene.c
+ifeq ($(HAVE_HW_GL), 1)
+COREDEFINES += -DHAVE_HW_GL
+SOURCES_C += $(CORE_DIR)/hw/hw_gl.c
+endif
+ifeq ($(HAVE_HW_GLES), 1)
+COREDEFINES += -DHAVE_HW_GL -DHAVE_OPENGLES
+SOURCES_C += $(CORE_DIR)/hw/hw_gl.c
+endif
+ifeq ($(HAVE_HW_VULKAN), 1)
+COREDEFINES += -DHAVE_HW_VULKAN
+INCFLAGS  += -I$(CORE_DIR)/hw/vulkan-headers
+SOURCES_C += $(CORE_DIR)/hw/hw_vk.c
+endif
+ifeq ($(HAVE_HW_D3D9), 1)
+COREDEFINES += -DHAVE_HW_D3D9
+SOURCES_C += $(CORE_DIR)/hw/hw_d3d9.c
+endif
+ifeq ($(HAVE_HW_D3D11), 1)
+COREDEFINES += -DHAVE_HW_D3D11
+SOURCES_C += $(CORE_DIR)/hw/hw_d3d11.c
+endif
+ifeq ($(HAVE_HW_D3D12), 1)
+COREDEFINES += -DHAVE_HW_D3D12
+SOURCES_C += $(CORE_DIR)/hw/hw_d3d12.c
+endif
+endif
+
 ifeq ($(WANT_FLUIDSYNTH), 1)
 FLUIDSYNTH_DIR := $(DEPS_DIR)/fluidlite
 LIBVORBIS_DIR  := $(FLUIDSYNTH_DIR)/libvorbis-1.3.5

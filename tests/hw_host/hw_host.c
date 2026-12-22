@@ -1,0 +1,519 @@
+/*
+ * hw_host: a headless libretro frontend for the hardware renderers.
+ *
+ * It gives the core the context it asks for - OpenGL of any flavour
+ * through EGL on Mesa's software rasterizer, Vulkan on lavapipe - runs a
+ * number of frames, writes chosen ones as PPM and prints a hash of each,
+ * and reads what the core reports at unload.  With the Renderer option
+ * left at software it shows the software frames the same way, which is
+ * what a hardware frame is compared with.
+ *
+ *   hw_host <core> <content> [frames=N] [dump=a,b,c] [out=prefix]
+ *           [misses=N] [upscale=WxH] [option=value ...]
+ *
+ * Exits 3 when the core reports more textures made on the draw path, or
+ * more stream spills, than misses= allows.
+ */
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <stdarg.h>
+#include <stdint.h>
+#include <dlfcn.h>
+
+#include <EGL/egl.h>
+#include <EGL/eglext.h>
+#include <GL/gl.h>
+#include <GL/glext.h>
+
+#include "libretro.h"
+#ifdef HOST_VULKAN
+#include "hw_host_vk.h"
+#endif
+
+#define MAX_VARS 64
+
+static struct
+{
+   void (*init)(void);
+   void (*deinit)(void);
+   void (*set_environment)(retro_environment_t);
+   void (*set_video_refresh)(retro_video_refresh_t);
+   void (*set_audio_sample)(retro_audio_sample_t);
+   void (*set_audio_sample_batch)(retro_audio_sample_batch_t);
+   void (*set_input_poll)(retro_input_poll_t);
+   void (*set_input_state)(retro_input_state_t);
+   void (*get_system_av_info)(struct retro_system_av_info *);
+   bool (*load_game)(const struct retro_game_info *);
+   void (*unload_game)(void);
+   void (*run)(void);
+} core;
+
+static const char *var_key[MAX_VARS], *var_val[MAX_VARS];
+static int num_vars;
+static struct retro_hw_render_callback hw;
+static int have_hw;
+static enum retro_pixel_format pixfmt = RETRO_PIXEL_FORMAT_0RGB1555;
+static unsigned frame_no, frames = 600;
+static unsigned dumps[32], num_dumps;
+static const char *out_prefix = "frame";
+static unsigned reported_misses, reported_spills;
+static int saw_report;
+static unsigned up_w, up_h;
+
+/* GL */
+static EGLDisplay dpy;
+static EGLContext ctx;
+static GLuint fbo, fbo_tex, fbo_depth;
+static unsigned fbo_w, fbo_h;
+static void (*pglGenFramebuffers)(GLsizei, GLuint *);
+static void (*pglBindFramebuffer)(GLenum, GLuint);
+static void (*pglFramebufferTexture2D)(GLenum, GLenum, GLenum, GLuint, GLint);
+static void (*pglGenRenderbuffers)(GLsizei, GLuint *);
+static void (*pglBindRenderbuffer)(GLenum, GLuint);
+static void (*pglRenderbufferStorage)(GLenum, GLenum, GLsizei, GLsizei);
+static void (*pglFramebufferRenderbuffer)(GLenum, GLenum, GLenum, GLuint);
+static GLenum (*pglCheckFramebufferStatus)(GLenum);
+static void (*pglGenTextures)(GLsizei, GLuint *);
+static void (*pglBindTexture)(GLenum, GLuint);
+static void (*pglTexImage2D)(GLenum, GLint, GLint, GLsizei, GLsizei, GLint, GLenum, GLenum, const void *);
+static void (*pglTexParameteri)(GLenum, GLenum, GLint);
+static void (*pglReadPixels)(GLint, GLint, GLsizei, GLsizei, GLenum, GLenum, void *);
+static void (*pglPixelStorei)(GLenum, GLint);
+static GLenum (*pglGetError)(void);
+static unsigned gl_errors;
+
+static void core_log(enum retro_log_level level, const char *fmt, ...)
+{
+   char buf[1024];
+   va_list ap;
+   const char *p;
+   va_start(ap, fmt);
+   vsnprintf(buf, sizeof(buf), fmt, ap);
+   va_end(ap);
+   if ((p = strstr(buf, "textures made on the draw path ")) != NULL)
+   {
+      saw_report = 1;
+      sscanf(p, "textures made on the draw path %u, stream spills %u",
+            &reported_misses, &reported_spills);
+   }
+   if (level >= RETRO_LOG_WARN || strstr(buf, "prboom:") || getenv("HOST_VERBOSE"))
+      fputs(buf, stderr);
+}
+
+static uintptr_t get_fbo(void) { return fbo; }
+static retro_proc_address_t get_proc(const char *sym)
+{
+   return (retro_proc_address_t)eglGetProcAddress(sym);
+}
+
+static bool environment(unsigned cmd, void *data)
+{
+   switch (cmd)
+   {
+      case RETRO_ENVIRONMENT_GET_LOG_INTERFACE:
+         ((struct retro_log_callback *)data)->log = core_log;
+         return true;
+      case RETRO_ENVIRONMENT_SET_PIXEL_FORMAT:
+         pixfmt = *(const enum retro_pixel_format *)data;
+         return pixfmt == RETRO_PIXEL_FORMAT_RGB565 || pixfmt == RETRO_PIXEL_FORMAT_XRGB8888;
+      case RETRO_ENVIRONMENT_GET_SYSTEM_DIRECTORY:
+      case RETRO_ENVIRONMENT_GET_SAVE_DIRECTORY:
+         *(const char **)data = ".";
+         return true;
+      case RETRO_ENVIRONMENT_GET_CAN_DUPE:
+         *(bool *)data = true;
+         return true;
+      case RETRO_ENVIRONMENT_GET_VARIABLE:
+      {
+         struct retro_variable *v = (struct retro_variable *)data;
+         int i;
+         for (i = 0; i < num_vars; i++)
+            if (!strncmp(var_key[i], v->key, strlen(v->key)) && var_key[i][strlen(v->key)] == '=')
+            {
+               v->value = var_val[i];
+               return true;
+            }
+         v->value = NULL;
+         return false;
+      }
+      case RETRO_ENVIRONMENT_GET_VARIABLE_UPDATE:
+         *(bool *)data = false;
+         return true;
+      case RETRO_ENVIRONMENT_SET_HW_RENDER:
+      {
+         struct retro_hw_render_callback *cb = (struct retro_hw_render_callback *)data;
+#ifdef HOST_VULKAN
+         if (cb->context_type == RETRO_HW_CONTEXT_VULKAN)
+         {
+            hw = *cb;
+            have_hw = 1;
+            return true;
+         }
+#endif
+         if (cb->context_type != RETRO_HW_CONTEXT_OPENGL
+               && cb->context_type != RETRO_HW_CONTEXT_OPENGL_CORE
+               && cb->context_type != RETRO_HW_CONTEXT_OPENGLES2
+               && cb->context_type != RETRO_HW_CONTEXT_OPENGLES3
+               && cb->context_type != RETRO_HW_CONTEXT_OPENGLES_VERSION)
+            return false;
+         cb->get_current_framebuffer = get_fbo;
+         cb->get_proc_address        = get_proc;
+         hw = *cb;
+         have_hw = 1;
+         return true;
+      }
+      case RETRO_ENVIRONMENT_GET_PREFERRED_HW_RENDER:
+         *(unsigned *)data = RETRO_HW_CONTEXT_OPENGL_CORE;
+         return true;
+#ifdef HOST_VULKAN
+      case RETRO_ENVIRONMENT_GET_HW_RENDER_INTERFACE:
+         if (have_hw && hw.context_type == RETRO_HW_CONTEXT_VULKAN)
+         {
+            *(const struct retro_hw_render_interface **)data = host_vk_interface();
+            return *(void **)data != NULL;
+         }
+         return false;
+      case RETRO_ENVIRONMENT_GET_HW_RENDER_UPSCALER_INTERFACE:
+         if (up_w && have_hw && hw.context_type == RETRO_HW_CONTEXT_VULKAN)
+         {
+            *(const struct retro_hw_render_upscaler_interface **)data = host_vk_upscaler(up_w, up_h);
+            return *(void **)data != NULL;
+         }
+         return false;
+#endif
+      default:
+         break;
+   }
+   return false;
+}
+
+static uint32_t fnv(const unsigned char *p, size_t n, uint32_t h)
+{
+   while (n--)
+   {
+      h ^= *p++;
+      h *= 16777619u;
+   }
+   return h;
+}
+
+static int want_dump(void)
+{
+   unsigned i;
+   for (i = 0; i < num_dumps; i++)
+      if (dumps[i] == frame_no)
+         return 1;
+   return 0;
+}
+
+static void write_ppm(const unsigned char *rgb, unsigned w, unsigned h)
+{
+   char name[512];
+   FILE *f;
+   snprintf(name, sizeof(name), "%s_%04u.ppm", out_prefix, frame_no);
+   f = fopen(name, "wb");
+   if (!f)
+      return;
+   fprintf(f, "P6\n%u %u\n255\n", w, h);
+   fwrite(rgb, 3, (size_t)w * h, f);
+   fclose(f);
+}
+
+static void video_refresh(const void *data, unsigned w, unsigned h, size_t pitch)
+{
+   unsigned char *rgb;
+   unsigned x, y;
+   uint32_t hash;
+
+   if (!data || !w || !h)
+      return;
+   rgb = (unsigned char *)malloc((size_t)w * h * 3);
+   if (data == RETRO_HW_FRAME_BUFFER_VALID)
+   {
+#ifdef HOST_VULKAN
+      if (hw.context_type == RETRO_HW_CONTEXT_VULKAN)
+      {
+         if (!host_vk_read(rgb, w, h))
+         {
+            free(rgb);
+            return;
+         }
+      }
+      else
+#endif
+      {
+         unsigned char *tmp = (unsigned char *)malloc((size_t)w * h * 4);
+         pglBindFramebuffer(GL_FRAMEBUFFER, fbo);
+         pglPixelStorei(GL_PACK_ALIGNMENT, 1);
+         pglReadPixels(0, 0, (GLsizei)w, (GLsizei)h, GL_RGBA, GL_UNSIGNED_BYTE, tmp);
+         for (y = 0; y < h; y++)
+            for (x = 0; x < w; x++)
+               memcpy(rgb + ((size_t)y * w + x) * 3,
+                     tmp + ((size_t)(hw.bottom_left_origin ? h - 1 - y : y) * w + x) * 4, 3);
+         free(tmp);
+         while (pglGetError() != GL_NO_ERROR)
+            gl_errors++;
+      }
+   }
+   else
+   {
+      for (y = 0; y < h; y++)
+         for (x = 0; x < w; x++)
+         {
+            unsigned char *d = rgb + ((size_t)y * w + x) * 3;
+            if (pixfmt == RETRO_PIXEL_FORMAT_XRGB8888)
+            {
+               uint32_t p = ((const uint32_t *)((const char *)data + y * pitch))[x];
+               d[0] = (unsigned char)(p >> 16); d[1] = (unsigned char)(p >> 8); d[2] = (unsigned char)p;
+            }
+            else
+            {
+               unsigned p = ((const uint16_t *)((const char *)data + y * pitch))[x];
+               d[0] = (unsigned char)(((p >> 11) & 31) * 255 / 31);
+               d[1] = (unsigned char)(((p >> 5) & 63) * 255 / 63);
+               d[2] = (unsigned char)((p & 31) * 255 / 31);
+            }
+         }
+   }
+   hash = fnv(rgb, (size_t)w * h * 3, 2166136261u);
+   if (want_dump())
+   {
+      write_ppm(rgb, w, h);
+      printf("frame %u %ux%u %08x\n", frame_no, w, h, hash);
+   }
+   free(rgb);
+}
+
+static void audio_sample(int16_t l, int16_t r) { (void)l; (void)r; }
+static size_t audio_batch(const int16_t *d, size_t n) { (void)d; return n; }
+static void input_poll(void) { }
+/* press=<joypad id>@<frame>: held for four frames */
+static unsigned press_id[64], press_at[64], num_press;
+static int16_t input_state(unsigned port, unsigned dev, unsigned idx, unsigned id)
+{
+   unsigned i;
+   (void)idx;
+   if (port != 0 || dev != RETRO_DEVICE_JOYPAD)
+      return 0;
+   for (i = 0; i < num_press; i++)
+      if (press_id[i] == id && frame_no >= press_at[i] && frame_no < press_at[i] + 4)
+         return 1;
+   return 0;
+}
+
+static int gl_start(unsigned w, unsigned h)
+{
+   EGLint cfg_attr[] = { EGL_SURFACE_TYPE, EGL_PBUFFER_BIT, EGL_RENDERABLE_TYPE, EGL_OPENGL_BIT, EGL_NONE };
+   EGLint ctx_attr[16];
+   EGLConfig cfg;
+   EGLint n = 0;
+   int i = 0, es = 0;
+
+   dpy = eglGetPlatformDisplay(EGL_PLATFORM_SURFACELESS_MESA, EGL_DEFAULT_DISPLAY, NULL);
+   if (dpy == EGL_NO_DISPLAY || !eglInitialize(dpy, NULL, NULL))
+   {
+      fprintf(stderr, "hw_host: no EGL display\n");
+      return 0;
+   }
+   switch (hw.context_type)
+   {
+      case RETRO_HW_CONTEXT_OPENGLES2:
+         es = 1; ctx_attr[i++] = EGL_CONTEXT_MAJOR_VERSION; ctx_attr[i++] = 2;
+         cfg_attr[3] = EGL_OPENGL_ES2_BIT;
+         break;
+      case RETRO_HW_CONTEXT_OPENGLES3:
+         es = 1; ctx_attr[i++] = EGL_CONTEXT_MAJOR_VERSION; ctx_attr[i++] = 3;
+         cfg_attr[3] = EGL_OPENGL_ES3_BIT;
+         break;
+      case RETRO_HW_CONTEXT_OPENGLES_VERSION:
+         es = 1;
+         ctx_attr[i++] = EGL_CONTEXT_MAJOR_VERSION; ctx_attr[i++] = (EGLint)hw.version_major;
+         ctx_attr[i++] = EGL_CONTEXT_MINOR_VERSION; ctx_attr[i++] = (EGLint)hw.version_minor;
+         cfg_attr[3] = EGL_OPENGL_ES3_BIT;
+         break;
+      case RETRO_HW_CONTEXT_OPENGL_CORE:
+         ctx_attr[i++] = EGL_CONTEXT_MAJOR_VERSION; ctx_attr[i++] = (EGLint)hw.version_major;
+         ctx_attr[i++] = EGL_CONTEXT_MINOR_VERSION; ctx_attr[i++] = (EGLint)hw.version_minor;
+         ctx_attr[i++] = EGL_CONTEXT_OPENGL_PROFILE_MASK;
+         ctx_attr[i++] = EGL_CONTEXT_OPENGL_CORE_PROFILE_BIT;
+         break;
+      default:
+         ctx_attr[i++] = EGL_CONTEXT_OPENGL_PROFILE_MASK;
+         ctx_attr[i++] = EGL_CONTEXT_OPENGL_COMPATIBILITY_PROFILE_BIT;
+         break;
+   }
+   ctx_attr[i] = EGL_NONE;
+   eglBindAPI(es ? EGL_OPENGL_ES_API : EGL_OPENGL_API);
+   if (!eglChooseConfig(dpy, cfg_attr, &cfg, 1, &n) || n < 1)
+   {
+      fprintf(stderr, "hw_host: no EGL config\n");
+      return 0;
+   }
+   ctx = eglCreateContext(dpy, cfg, EGL_NO_CONTEXT, ctx_attr);
+   if (ctx == EGL_NO_CONTEXT || !eglMakeCurrent(dpy, EGL_NO_SURFACE, EGL_NO_SURFACE, ctx))
+   {
+      fprintf(stderr, "hw_host: no context of the kind asked for (0x%x)\n", (unsigned)eglGetError());
+      return 0;
+   }
+#define P(name) *(void **)&p##name = (void *)eglGetProcAddress(#name)
+   P(glGenFramebuffers); P(glBindFramebuffer); P(glFramebufferTexture2D);
+   P(glGenRenderbuffers); P(glBindRenderbuffer); P(glRenderbufferStorage);
+   P(glFramebufferRenderbuffer); P(glCheckFramebufferStatus);
+   P(glGenTextures); P(glBindTexture); P(glTexImage2D); P(glTexParameteri);
+   P(glReadPixels); P(glPixelStorei); P(glGetError);
+#undef P
+   fbo_w = w;
+   fbo_h = h;
+   pglGenTextures(1, &fbo_tex);
+   pglBindTexture(GL_TEXTURE_2D, fbo_tex);
+   pglTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+   pglTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+   pglTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, (GLsizei)w, (GLsizei)h, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+   pglBindTexture(GL_TEXTURE_2D, 0);
+   pglGenFramebuffers(1, &fbo);
+   pglBindFramebuffer(GL_FRAMEBUFFER, fbo);
+   pglFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, fbo_tex, 0);
+   pglGenRenderbuffers(1, &fbo_depth);
+   pglBindRenderbuffer(GL_RENDERBUFFER, fbo_depth);
+   pglRenderbufferStorage(GL_RENDERBUFFER, es ? GL_DEPTH_COMPONENT16 : GL_DEPTH_COMPONENT24, (GLsizei)w, (GLsizei)h);
+   pglFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, fbo_depth);
+   if (pglCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE)
+   {
+      fprintf(stderr, "hw_host: framebuffer incomplete\n");
+      return 0;
+   }
+   while (pglGetError() != GL_NO_ERROR)
+      ;
+   return 1;
+}
+
+int main(int argc, char **argv)
+{
+   void *so;
+   struct retro_game_info info;
+   struct retro_system_av_info av;
+   unsigned misses_allowed = ~0u;
+   int i, rc = 0;
+
+   if (argc < 3)
+   {
+      fprintf(stderr, "usage: hw_host <core> <content> [frames=N] [dump=a,b] [out=prefix] [option=value]\n");
+      return 2;
+   }
+   for (i = 3; i < argc; i++)
+   {
+      if (!strncmp(argv[i], "frames=", 7))
+         frames = (unsigned)atoi(argv[i] + 7);
+      else if (!strncmp(argv[i], "out=", 4))
+         out_prefix = argv[i] + 4;
+      else if (!strncmp(argv[i], "misses=", 7))
+         misses_allowed = (unsigned)atoi(argv[i] + 7);
+      else if (!strncmp(argv[i], "upscale=", 8))
+         sscanf(argv[i] + 8, "%ux%u", &up_w, &up_h);
+      else if (!strncmp(argv[i], "press=", 6))
+      {
+         char *p = argv[i] + 6;
+         while (*p && num_press < 64)
+         {
+            press_id[num_press] = (unsigned)strtoul(p, &p, 10);
+            if (*p == '@')
+               p++;
+            press_at[num_press++] = (unsigned)strtoul(p, &p, 10);
+            if (*p == ',')
+               p++;
+         }
+      }
+      else if (!strncmp(argv[i], "dump=", 5))
+      {
+         char *p = argv[i] + 5;
+         while (*p && num_dumps < 32)
+         {
+            dumps[num_dumps++] = (unsigned)strtoul(p, &p, 10);
+            if (*p == ',')
+               p++;
+         }
+      }
+      else if (strchr(argv[i], '=') && num_vars < MAX_VARS)
+      {
+         var_key[num_vars] = argv[i];
+         var_val[num_vars] = strchr(argv[i], '=') + 1;
+         num_vars++;
+      }
+   }
+   so = dlopen(argv[1], RTLD_NOW);
+   if (!so)
+   {
+      fprintf(stderr, "%s\n", dlerror());
+      return 2;
+   }
+#define S(n) *(void **)&core.n = dlsym(so, "retro_" #n)
+   S(init); S(deinit); S(set_environment); S(set_video_refresh); S(set_audio_sample);
+   S(set_audio_sample_batch); S(set_input_poll); S(set_input_state);
+   S(get_system_av_info); S(load_game); S(unload_game); S(run);
+#undef S
+   core.set_environment(environment);
+   core.set_video_refresh(video_refresh);
+   core.set_audio_sample(audio_sample);
+   core.set_audio_sample_batch(audio_batch);
+   core.set_input_poll(input_poll);
+   core.set_input_state(input_state);
+   core.init();
+   memset(&info, 0, sizeof(info));
+   info.path = argv[2];
+   if (!core.load_game(&info))
+   {
+      fprintf(stderr, "hw_host: load_game failed\n");
+      return 2;
+   }
+   core.get_system_av_info(&av);
+   if (have_hw)
+   {
+#ifdef HOST_VULKAN
+      if (hw.context_type == RETRO_HW_CONTEXT_VULKAN)
+      {
+         if (!host_vk_start())
+            return 2;
+      }
+      else
+#endif
+      if (!gl_start(av.geometry.max_width, av.geometry.max_height))
+         return 2;
+      hw.context_reset();
+   }
+   for (frame_no = 0; frame_no < frames; frame_no++)
+      core.run();
+   if (have_hw && hw.context_destroy)
+      hw.context_destroy();
+   core.unload_game();
+   core.deinit();
+   if (have_hw && hw.context_type != RETRO_HW_CONTEXT_VULKAN && gl_errors)
+   {
+      fprintf(stderr, "hw_host: %u GL errors\n", gl_errors);
+      rc = 3;
+   }
+#ifdef HOST_VULKAN
+   if (have_hw && hw.context_type == RETRO_HW_CONTEXT_VULKAN && !host_vk_stop())
+      rc = 3;
+#endif
+   if (!have_hw && misses_allowed != ~0u)
+   {
+      fprintf(stderr, "hw_host: the core drew in software\n");
+      rc = 3;
+   }
+   if (have_hw && misses_allowed != ~0u)
+   {
+      if (!saw_report)
+      {
+         fprintf(stderr, "hw_host: the core reported no draw-path counts\n");
+         rc = 3;
+      }
+      else if (reported_misses > misses_allowed || reported_spills)
+      {
+         fprintf(stderr, "hw_host: textures made on the draw path %u (allowed %u), spills %u\n",
+               reported_misses, misses_allowed, reported_spills);
+         rc = 3;
+      }
+   }
+   return rc;
+}

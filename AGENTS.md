@@ -22,6 +22,59 @@ Read the section that covers the code you touch before touching it.
 - **Both toolchains.** A change is built on Linux and cross-compiled for
   Windows with mingw-w64 before it goes in.
 
+## Hardware renderers (src/hw)
+
+The Renderer option's hardware entries draw the 3D view on the GPU; the
+software screen (status bar, HUD, menus, automap) is laid over it as one
+texture. `hw_rhi.h` is the line: the builder (`hw_main.c`, `hw_scene.c`,
+`hw_tex.c`) knows Doom and writes a vertex stream, an index stream and a
+list of batches; a renderer (`hw_gl.c`, `hw_vk.c`, `hw_d3d9.c`,
+`hw_d3d11.c`, `hw_d3d12.c`) knows its API and nothing of Doom.
+
+- **Nothing is compiled or made on the draw path.** Every pipeline,
+  program and state object is made when the context comes up. A level's
+  textures are made when it loads (`HW_TexLevel`); one first asked for at
+  a draw is made there so the frame is whole, and counted
+  (`hw_tex_misses`). The streams are sized at a load
+  (`HW_LevelLoaded`); a frame that outgrows them drops what does not fit
+  and counts it (`hw_stream_spills`). The core reports both at unload
+  and `tests/hw_host` fails unless they are 0.
+- **A new state, pass or shader is made in init, in every renderer, in
+  the same change.** `enum hw_state` is the whole key.
+- **One shader source.** `src/hw/shaders` is Vulkan GLSL;
+  `tools/hw_shaders/compile.sh` makes the SPIR-V, DXBC, DXIL and Direct3D
+  9 bytecode the tree carries, and `tools/hw_shaders/check.sh` fails a
+  tree whose bytecode is older than its source. No HLSL is written into
+  the tree, the core links no shader compiler, and `hw_gl.c`'s GLSL and
+  ARB programs are kept equal to `world.vert`/`world.frag` by hand: a
+  change to one is a change to all three.
+- **No graphics library or header from the system.** OpenGL is declared
+  in `hw_gl.c` and resolved through the frontend, Vulkan through the
+  frontend's device with the headers in `src/hw/vulkan-headers`, and the
+  Direct3D renderers use the frontend's device and import nothing.
+- **The frontend's contract is followed to the letter**: the sync index
+  (everything a frame writes is keyed to it and touched only after
+  `wait_sync_index`), the context lock on Direct3D 9 and 11, a fence on
+  Direct3D 12. Nothing waits on the GPU outside teardown; what is retired
+  goes to a grave list.
+- **The scene is built by as many threads as Threaded Rendering asks
+  for.** The BSP walk is the main thread's; a worker reads the map and
+  writes only its own slice of the streams (`HW_SceneSubsectors`). A
+  worker never touches the patch cache, a texture table or the renderer.
+- **The gate.** Any change under `src/hw`, or to the glue in
+  `libretro/libretro.c`: `make -C tests/hw_host check IWAD=...` on Mesa's
+  software drivers, the C89 lane over the renderer files with gcc and
+  mingw-w64, and the Windows build. The Direct3D renderers cannot run on
+  the Linux workflow: a change to one is run on Windows before it goes
+  in, and the delivery says so.
+
+What the hardware renderers do not draw yet, and software does: sector
+and line portals, 3D skyboxes, voxels, dynamic lights, decals,
+brightmaps, glowing flats, Boom colormaps (deep water tints), colour
+translations, the screen wipe and HDR output. Each is a renderer feature
+to add behind the same line, not a reason to fall back to software
+mid-frame.
+
 ## libretro-common: RetroArch first
 
 `libretro/libretro-common/` is a copy of RetroArch's `libretro-common/`
@@ -59,3 +112,6 @@ load a game need an IWAD: `IWAD=<path to freedoom1.wad>`.
   loading and save games, compared session to session.
 - `hdr_negotiate`, `hdr_rolloff` - HDR negotiation and tone mapping.
 - `sc55`, `sc88` - the SC-55 and SC-88 MIDI synths.
+- `hw_host` - the hardware renderers, on Mesa's software OpenGL and
+  Vulkan drivers: every OpenGL mode and Vulkan draw the demo, nothing is
+  made on the draw path, and the upscaler's inputs arrive.

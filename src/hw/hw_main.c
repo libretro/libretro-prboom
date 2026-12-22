@@ -1,0 +1,808 @@
+/*
+ * hw_main.c: a frame of a hardware renderer.
+ *
+ * The game draws as it always has, except that the 3D view is left to
+ * this file: HW_RenderPlayerView marks the view's pixels in the software
+ * screen as untouched and builds the scene as triangles, and
+ * HW_FinishFrame lays the software screen - status bar, HUD, menus,
+ * automap - over it as one texture.  Vertices and indices are written
+ * straight into the memory the renderer lends for the frame.
+ */
+#include <stdlib.h>
+#include <string.h>
+#include <math.h>
+
+#include "libretro.h"
+
+#include "hw_local.h"
+#include "../doomstat.h"
+#include "../r_main.h"
+#include "../r_state.h"
+#include "../r_draw.h"
+#include "../r_drawcmd.h"
+#include "../r_rendermt.h"
+#include "../v_video.h"
+#include "../vid_mode.h"
+#include "../d_player.h"
+#include "../config.h"
+
+#ifndef M_PI
+#define M_PI 3.14159265358979323846
+#endif
+
+#define HW_MAX_SLICES 16
+#define HW_NEAR 4.0f
+#define HW_FAR  65536.0f
+/* the software screen's "nothing drawn here" */
+#define HW_KEY32 0x00010203u
+#define HW_KEY16 0x0020u
+
+/* r_main.c, v_video.c */
+void R_HWSetupFrame(player_t *player);
+extern fixed_t focallength;
+int  V_GetPaletteIndex(void);
+
+int hw_active;
+const hw_backend_t *hw_be;
+unsigned hw_caps;
+hw_view_t hw_view;
+unsigned hw_stream_spills;
+const struct retro_hw_render_upscaler_interface *hw_upscaler;
+
+static enum hw_renderer renderer = HW_R_SOFTWARE;
+static int context_up, level_pending, scene_ready;
+static int hw_scale = 1;
+static unsigned cap_v, cap_i;
+static hw_ctx_t ctx[HW_MAX_SLICES + 1];     /* 0: things, sky, 2D */
+static hw_prim_t *prim_store;
+static const hw_prim_t **prim_sorted;
+static unsigned prim_cap;
+static hw_batch_t *batches;
+static unsigned batch_cap;
+static hw_vertex_t *frame_v;
+static unsigned *frame_i;
+static int frame_started, frame_ok;
+static hw_frame_t frame;
+static unsigned overlay_tex, overlay_w, overlay_h;
+static unsigned char *overlay_rgba;
+static float prev_vp[16];
+static int have_prev, reset_pending = 1;
+static unsigned frame_count;
+
+enum hw_renderer HW_Renderer(void) { return renderer; }
+
+const hw_backend_t *HW_Select(enum hw_renderer r)
+{
+   renderer = r;
+   hw_be    = NULL;
+   switch (r)
+   {
+      case HW_R_GL1: case HW_R_ARB2: case HW_R_ES2: case HW_R_ES3: case HW_R_ES31:
+#ifdef HAVE_HW_GL
+         hw_be = &hw_backend_gl;
+#endif
+         break;
+      case HW_R_VULKAN:
+#ifdef HAVE_HW_VULKAN
+         hw_be = &hw_backend_vk;
+#endif
+         break;
+      case HW_R_D3D9:
+#ifdef HAVE_HW_D3D9
+         hw_be = &hw_backend_d3d9;
+#endif
+         break;
+      case HW_R_D3D11:
+#ifdef HAVE_HW_D3D11
+         hw_be = &hw_backend_d3d11;
+#endif
+         break;
+      case HW_R_D3D12:
+#ifdef HAVE_HW_D3D12
+         hw_be = &hw_backend_d3d12;
+#endif
+         break;
+      default:
+         break;
+   }
+   if (!hw_be)
+      renderer = HW_R_SOFTWARE;
+   hw_active = 0;
+   return hw_be;
+}
+
+void HW_SetScale(int scale)
+{
+   hw_scale = scale < 1 ? 1 : scale > 16 ? 16 : scale;
+}
+
+void HW_Reset(void) { reset_pending = 1; }
+
+/* Doom's light: sixteen sector levels, each falling off with distance
+ * through the 32 colormaps */
+float HW_LightFactor(int light, float dist)
+{
+   float level;
+   if (dist < 1.0f)
+      dist = 1.0f;
+   level = (float)((15 - (light >> 4)) * 4) - 1280.0f / dist;
+   if (level < 0.0f)  level = 0.0f;
+   if (level > 31.0f) level = 31.0f;
+   return 1.0f - level * (1.0f / 32.0f);
+}
+
+hw_vertex_t *HW_Alloc(hw_ctx_t *c, unsigned texref, int state, int view,
+      unsigned nverts, float order)
+{
+   hw_prim_t *p;
+   hw_vertex_t *v;
+   if (c->vcount + nverts > c->vcap || c->nprims == c->pcap || nverts > 65535u)
+   {
+      c->spills++;
+      return NULL;
+   }
+   p = &c->prims[c->nprims++];
+   p->texref = texref;
+   p->first  = c->vbase + c->vcount;
+   p->count  = (unsigned short)nverts;
+   p->state  = (unsigned char)state;
+   p->view   = (unsigned char)view;
+   p->order  = order;
+   v = c->v + c->vcount;
+   c->vcount += nverts;
+   return v;
+}
+
+/* --- capacity: an event ------------------------------------------------ */
+
+static int hw_set_capacity(unsigned nv)
+{
+   unsigned ni = nv + nv / 2;
+   if (nv == cap_v && prim_store)
+      return 1;
+   if (!hw_be->set_capacity(nv, ni))
+      return 0;
+   cap_v = nv;
+   cap_i = ni;
+   free(prim_store);
+   free((void *)prim_sorted);
+   free(batches);
+   prim_cap    = nv / 3;
+   prim_store  = (hw_prim_t *)malloc(sizeof(hw_prim_t) * prim_cap);
+   prim_sorted = (const hw_prim_t **)malloc(sizeof(hw_prim_t *) * prim_cap);
+   batch_cap   = prim_cap;
+   batches     = (hw_batch_t *)malloc(sizeof(hw_batch_t) * batch_cap);
+   return prim_store && prim_sorted && batches;
+}
+
+static void hw_overlay_free(void)
+{
+   free(overlay_rgba);
+   overlay_rgba = NULL;
+   overlay_tex  = 0;
+   overlay_w = overlay_h = 0;
+}
+
+void HW_LevelLoaded(void)
+{
+   unsigned nv;
+   if (!hw_be)
+      return;
+   if (!context_up)
+   {
+      level_pending = 1;
+      return;
+   }
+   level_pending = 0;
+   HW_TexLevel();
+   /* HW_TexLevel may have dropped every texture */
+   overlay_tex = 0;
+   HW_SceneLevel();
+   nv = (unsigned)numsegs * 16u + (unsigned)numsubsectors * 12u + 131072u;
+   if (nv > 4u * 1024u * 1024u)
+      nv = 4u * 1024u * 1024u;
+   hw_set_capacity(nv);
+   reset_pending = 1;
+}
+
+void HW_ContextReset(void)
+{
+   if (!hw_be)
+      return;
+   hw_upscaler = NULL;
+   if (!hw_be->init())
+   {
+      hw_log("prboom: the %s renderer could not start\n", hw_be->name);
+      context_up = 0;
+      hw_active  = 0;
+      return;
+   }
+   context_up = 1;
+   hw_active  = 1;
+   hw_caps    = hw_be->caps | (hw_be->get_caps ? hw_be->get_caps() : 0);
+   cap_v = 0;
+   hw_overlay_free();
+   HW_TexInit();
+   hw_set_capacity(131072u);
+   if ((hw_caps & HW_CAP_UPSCALER) && hw_environ)
+   {
+      const struct retro_hw_render_upscaler_interface *up = NULL;
+      if (hw_environ(RETRO_ENVIRONMENT_GET_HW_RENDER_UPSCALER_INTERFACE, &up) && up
+            && up->interface_version >= 1)
+         hw_upscaler = up;
+   }
+   if (gamestate == GS_LEVEL && numsubsectors > 0)
+      HW_LevelLoaded();
+   reset_pending = 1;
+}
+
+void HW_ContextDestroy(void)
+{
+   if (hw_be && context_up)
+      hw_be->deinit();
+   context_up  = 0;
+   hw_upscaler = NULL;
+   hw_overlay_free();
+   cap_v = 0;
+   if (gamestate == GS_LEVEL)
+      level_pending = 1;
+}
+
+void HW_Shutdown(void)
+{
+   if (hw_be && (hw_tex_misses || hw_stream_spills))
+      hw_log("prboom: %s renderer: textures made on the draw path %u, stream spills %u\n",
+            hw_be->name, hw_tex_misses, hw_stream_spills);
+   else if (hw_be)
+      hw_log("prboom: %s renderer: textures made on the draw path 0, stream spills 0\n",
+            hw_be->name);
+   HW_ContextDestroy();
+   HW_SceneFree();
+   HW_TexFree();
+   free(prim_store);            prim_store = NULL;
+   free((void *)prim_sorted);   prim_sorted = NULL;
+   free(batches);               batches = NULL;
+   level_pending = 0;
+   hw_active = 0;
+}
+
+/* --- matrices, column-major -------------------------------------------- */
+
+static void mat_mul(float *out, const float *a, const float *b)
+{
+   float r[16];
+   int c, row, k;
+   for (c = 0; c < 4; c++)
+      for (row = 0; row < 4; row++)
+      {
+         float s = 0.0f;
+         for (k = 0; k < 4; k++)
+            s += a[k * 4 + row] * b[c * 4 + k];
+         r[c * 4 + row] = s;
+      }
+   memcpy(out, r, sizeof(r));
+}
+
+static int mat_invert(float *out, const float *m)
+{
+   double a[4][8];
+   int i, j, k;
+   for (i = 0; i < 4; i++)
+      for (j = 0; j < 4; j++)
+      {
+         a[i][j]     = m[j * 4 + i];
+         a[i][j + 4] = i == j ? 1.0 : 0.0;
+      }
+   for (i = 0; i < 4; i++)
+   {
+      int piv = i;
+      double d;
+      for (k = i + 1; k < 4; k++)
+         if (fabs(a[k][i]) > fabs(a[piv][i]))
+            piv = k;
+      if (fabs(a[piv][i]) < 1e-12)
+         return 0;
+      if (piv != i)
+         for (j = 0; j < 8; j++)
+         {
+            double t = a[i][j]; a[i][j] = a[piv][j]; a[piv][j] = t;
+         }
+      d = a[i][i];
+      for (j = 0; j < 8; j++)
+         a[i][j] /= d;
+      for (k = 0; k < 4; k++)
+         if (k != i)
+         {
+            double f = a[k][i];
+            for (j = 0; j < 8; j++)
+               a[k][j] -= f * a[i][j];
+         }
+   }
+   for (i = 0; i < 4; i++)
+      for (j = 0; j < 4; j++)
+         out[j * 4 + i] = (float)a[i][j + 4];
+   return 1;
+}
+
+/* world to clip, with a sub-pixel shift of (jx, jy) pixels */
+static void hw_view_matrix(float *m, float jx, float jy, float vw, float vh)
+{
+   const hw_view_t *v = &hw_view;
+   float cp = (float)cos(v->pitch), sp = (float)sin(v->pitch);
+   float cy = (float)cos(v->yaw),   sy = (float)sin(v->yaw);
+   float f[3], r[3], u[3], row[4][4];
+   float ysign = (hw_caps & HW_CAP_CLIP_Y_DOWN) ? -1.0f : 1.0f;
+   float a, b;
+   int i;
+
+   f[0] = cp * cy; f[1] = cp * sy; f[2] = sp;
+   r[0] = sy;      r[1] = -cy;     r[2] = 0.0f;
+   u[0] = -sp * cy; u[1] = -sp * sy; u[2] = cp;
+   if (hw_caps & HW_CAP_DEPTH_ZERO_ONE)
+   {
+      a = HW_FAR / (HW_FAR - HW_NEAR);
+      b = -HW_FAR * HW_NEAR / (HW_FAR - HW_NEAR);
+   }
+   else
+   {
+      a = (HW_FAR + HW_NEAR) / (HW_FAR - HW_NEAR);
+      b = -2.0f * HW_FAR * HW_NEAR / (HW_FAR - HW_NEAR);
+   }
+   for (i = 0; i < 3; i++)
+   {
+      row[0][i] = r[i] / v->tan_h;
+      row[1][i] = ysign * u[i] / v->tan_v;
+      row[2][i] = a * f[i];
+      row[3][i] = f[i];
+   }
+   row[0][3] = -(r[0] * v->x + r[1] * v->y + r[2] * v->z) / v->tan_h;
+   row[1][3] = -ysign * (u[0] * v->x + u[1] * v->y + u[2] * v->z) / v->tan_v;
+   row[3][3] = -(f[0] * v->x + f[1] * v->y + f[2] * v->z);
+   row[2][3] = a * row[3][3] + b;
+   /* the shift, in clip space: +y of the image is down */
+   for (i = 0; i < 4; i++)
+   {
+      row[0][i] += row[3][i] * (2.0f * jx / vw);
+      row[1][i] += row[3][i] * (-ysign * 2.0f * jy / vh);
+   }
+   for (i = 0; i < 4; i++)
+   {
+      m[i * 4 + 0] = row[0][i];
+      m[i * 4 + 1] = row[1][i];
+      m[i * 4 + 2] = row[2][i];
+      m[i * 4 + 3] = row[3][i];
+   }
+}
+
+static void hw_ortho(float *m, float w, float h)
+{
+   float ysign = (hw_caps & HW_CAP_CLIP_Y_DOWN) ? 1.0f : -1.0f;
+   memset(m, 0, sizeof(float) * 16);
+   m[0]  = 2.0f / w;
+   m[5]  = ysign * 2.0f / h;
+   m[10] = 0.0f;
+   m[12] = -1.0f;
+   m[13] = -ysign;
+   m[14] = 0.5f;
+   m[15] = 1.0f;
+}
+
+static float hw_halton(unsigned i, unsigned base)
+{
+   float f = 1.0f, r = 0.0f;
+   while (i)
+   {
+      f /= (float)base;
+      r += f * (float)(i % base);
+      i /= base;
+   }
+   return r;
+}
+
+/* --- the frame --------------------------------------------------------- */
+
+static void hw_frame_start(void)
+{
+   unsigned w = (unsigned)(SCREENWIDTH * hw_scale);
+   unsigned h = (unsigned)(SCREENHEIGHT * hw_scale);
+   unsigned i, slices, per;
+
+   if (frame_started)
+      return;
+   frame_started = 1;
+   frame_ok = 0;
+   memset(&frame, 0, sizeof(frame));
+   if (!context_up || !hw_be || !prim_store)
+      return;
+   if (level_pending && gamestate == GS_LEVEL)
+      HW_LevelLoaded();
+
+   if (hw_upscaler)
+   {
+      struct retro_hw_upscaler_request req;
+      memset(&req, 0, sizeof(req));
+      if (hw_upscaler->get_request(hw_upscaler->handle, &req)
+            && req.render_width && req.render_height)
+      {
+         w = req.render_width;
+         h = req.render_height;
+         frame.upscale = 1;
+      }
+   }
+   if (!hw_be->frame_begin(w, h, &frame_v, &frame_i))
+      return;
+   frame.width  = w;
+   frame.height = h;
+   frame_ok = 1;
+
+   /* the streams, shared out: a quarter to the main thread's things, sky
+    * and 2D, the rest to the slices that build walls and planes */
+   slices = (unsigned)R_GetRenderThreads();
+   if (slices < 1) slices = 1;
+   if (slices > HW_MAX_SLICES) slices = HW_MAX_SLICES;
+   ctx[0].v = frame_v;
+   ctx[0].vbase = 0;
+   ctx[0].vcap  = cap_v / 4;
+   ctx[0].prims = prim_store;
+   ctx[0].pcap  = prim_cap / 4;
+   per = (cap_v - ctx[0].vcap) / slices;
+   for (i = 1; i <= slices; i++)
+   {
+      ctx[i].vbase = ctx[0].vcap + (i - 1) * per;
+      ctx[i].v     = frame_v + ctx[i].vbase;
+      ctx[i].vcap  = per;
+      ctx[i].prims = prim_store + ctx[0].pcap + (i - 1) * ((prim_cap - ctx[0].pcap) / slices);
+      ctx[i].pcap  = (prim_cap - ctx[0].pcap) / slices;
+   }
+   for (i = 0; i <= HW_MAX_SLICES; i++)
+   {
+      ctx[i].vcount = 0;
+      ctx[i].nprims = 0;
+      ctx[i].spills = 0;
+      ctx[i].seq    = 0.0f;
+   }
+   scene_ready = 0;
+}
+
+typedef struct hw_job
+{
+   int index, count;
+} hw_job_t;
+
+static void hw_job_run(void *arg)
+{
+   const hw_job_t *job = (const hw_job_t *)arg;
+   HW_SceneSubsectors(&ctx[1 + job->index], job->index, hw_num_vis_subs, job->count);
+}
+
+void HW_RenderPlayerView(player_t *player)
+{
+   float sx, sy, jx = 0.0f, jy = 0.0f, unjit[16];
+   int y, slices, i;
+   hw_job_t jobs[HW_MAX_SLICES];
+
+   R_HWSetupFrame(player);
+
+   /* the view's pixels belong to the scene */
+   for (y = 0; y < viewheight; y++)
+   {
+      if (vid_pixelbytes == 2)
+      {
+         unsigned short *row = (unsigned short *)(screens[0].data + (size_t)y * SCREENPITCH);
+         int x;
+         for (x = 0; x < viewwidth; x++)
+            row[x] = HW_KEY16;
+      }
+      else
+      {
+         unsigned int *row = (unsigned int *)(screens[0].data + (size_t)y * SCREENPITCH);
+         int x;
+         for (x = 0; x < viewwidth; x++)
+            row[x] = HW_KEY32;
+      }
+   }
+
+   hw_frame_start();
+   if (!frame_ok || level_pending)
+      return;
+
+   hw_view.x = HW_F(viewx);
+   hw_view.y = HW_F(viewy);
+   hw_view.z = HW_F(viewz);
+   hw_view.yaw   = (float)((double)viewangle * (2.0 * M_PI / 4294967296.0));
+   hw_view.pitch = -(float)((double)(int)viewpitch * (2.0 * M_PI / 4294967296.0));
+   hw_view.tan_h = (float)centerx / HW_F(focallength);
+   hw_view.tan_v = ((float)viewheight * 0.5f) / HW_F(projectiony);
+   hw_view.fx = (float)cos(hw_view.yaw);
+   hw_view.fy = (float)sin(hw_view.yaw);
+   hw_view.fz = 0.0f;
+   hw_view.rx = (float)sin(hw_view.yaw);
+   hw_view.ry = -(float)cos(hw_view.yaw);
+   frame.lightplane[0] = hw_view.fx;
+   frame.lightplane[1] = hw_view.fy;
+   frame.lightplane[2] = 0.0f;
+   frame.lightplane[3] = -(hw_view.fx * hw_view.x + hw_view.fy * hw_view.y);
+   hw_view.extralight = extralight;
+   hw_view.fullbright = fixedcolormap != NULL;
+   hw_view.bake = (hw_caps & HW_CAP_VERTEX_LIGHT) != 0;
+   frame.invuln = (fixedcolormap && player->powers[pw_invulnerability] > 0
+         && (player->powers[pw_invulnerability] > 4 * 32
+            || (player->powers[pw_invulnerability] & 8))) ? 1.0f : 0.0f;
+
+   sx = (float)frame.width  / (float)SCREENWIDTH;
+   sy = (float)frame.height / (float)SCREENHEIGHT;
+   frame.vp_x = 0;
+   frame.vp_y = 0;
+   frame.vp_w = (int)((float)viewwidth * sx + 0.5f);
+   frame.vp_h = (int)((float)viewheight * sy + 0.5f);
+
+   if (frame.upscale)
+   {
+      unsigned n = frame_count % 16u + 1u;
+      jx = hw_halton(n, 2) - 0.5f;
+      jy = hw_halton(n, 3) - 0.5f;
+   }
+   hw_view_matrix(unjit, 0.0f, 0.0f, (float)frame.vp_w, (float)frame.vp_h);
+   hw_view_matrix(frame.mvp[HW_VIEW_3D], jx, jy, (float)frame.vp_w, (float)frame.vp_h);
+   frame.jitter_x = jx;
+   frame.jitter_y = jy;
+   {
+      /* a teleport is a cut: nothing of the last frame is where it was */
+      static float px, py, pz;
+      float dx = hw_view.x - px, dy = hw_view.y - py, dz = hw_view.z - pz;
+      if (dx * dx + dy * dy + dz * dz > 96.0f * 96.0f)
+         reset_pending = 1;
+      px = hw_view.x; py = hw_view.y; pz = hw_view.z;
+   }
+   if (frame.upscale)
+   {
+      float inv[16];
+      if (have_prev && !reset_pending && mat_invert(inv, unjit))
+         mat_mul(frame.reproj, prev_vp, inv);
+      else
+      {
+         memset(frame.reproj, 0, sizeof(frame.reproj));
+         frame.reproj[0] = frame.reproj[5] = frame.reproj[10] = frame.reproj[15] = 1.0f;
+         frame.upscale_reset = 1;
+      }
+   }
+   memcpy(prev_vp, unjit, sizeof(prev_vp));
+   have_prev = 1;
+   reset_pending = 0;
+
+   HW_SceneCollect();
+
+   slices = R_GetRenderThreads();
+   if (slices < 1) slices = 1;
+   if (slices > HW_MAX_SLICES) slices = HW_MAX_SLICES;
+   if (slices > 1 && hw_num_vis_subs < 64)
+      slices = 1;
+   for (i = 0; i < slices; i++)
+   {
+      jobs[i].index = i;
+      jobs[i].count = slices;
+   }
+   if (slices > 1 && R_RenderMTEnsure(slices - 1))
+   {
+      R_RenderMTRun(hw_job_run, jobs, sizeof(jobs[0]), slices - 1);
+      hw_job_run(&jobs[slices - 1]);
+      HW_SceneSky(&ctx[0], 0.0f, 0.0f, (float)frame.vp_w, (float)frame.vp_h);
+      HW_SceneThings(&ctx[0]);
+      R_RenderMTWait();
+   }
+   else
+   {
+      for (i = 0; i < slices; i++)
+         hw_job_run(&jobs[i]);
+      HW_SceneSky(&ctx[0], 0.0f, 0.0f, (float)frame.vp_w, (float)frame.vp_h);
+      HW_SceneThings(&ctx[0]);
+   }
+   ctx[0].seq = 1000.0f;
+   HW_ScenePSprites(&ctx[0], 0.0f, 0.0f, (float)frame.vp_w, (float)frame.vp_h);
+   scene_ready = 1;
+}
+
+static void hw_quad2d(unsigned texref, float x0, float y0, float x1, float y1,
+      const float *rgba)
+{
+   hw_ctx_t *c = &ctx[0];
+   hw_vertex_t *v = HW_Alloc(c, texref, HW_ST_2D, HW_VIEW_2D, 4, c->seq);
+   int i;
+   static const float uv[4][2] = { {0, 0}, {0, 1}, {1, 1}, {1, 0} };
+   if (!v)
+      return;
+   c->seq += 1.0f;
+   for (i = 0; i < 4; i++)
+   {
+      v[i].x = uv[i][0] != 0.0f ? x1 : x0;
+      v[i].y = uv[i][1] != 0.0f ? y1 : y0;
+      v[i].z = 0.0f;
+      v[i].u = uv[i][0];
+      v[i].v = uv[i][1];
+      v[i].r = (unsigned char)(rgba[0] * 255.0f);
+      v[i].g = (unsigned char)(rgba[1] * 255.0f);
+      v[i].b = (unsigned char)(rgba[2] * 255.0f);
+      v[i].a = (unsigned char)(rgba[3] * 255.0f);
+      v[i].light = 255; v[i].bright = 255; v[i].pad0 = v[i].pad1 = 0;
+   }
+}
+
+/* the software screen as a texture: the key becomes "see the scene" */
+static void hw_overlay_update(const void *screen, unsigned w, unsigned h, unsigned pitch)
+{
+   unsigned x, y;
+   if (!overlay_tex || overlay_w != w || overlay_h != h)
+   {
+      free(overlay_rgba);
+      overlay_rgba = (unsigned char *)calloc((size_t)w * h, 4);
+      overlay_w = w;
+      overlay_h = h;
+      overlay_tex = overlay_rgba ? hw_be->tex_create(w, h, overlay_rgba, 0) : 0;
+   }
+   if (!overlay_tex)
+      return;
+   for (y = 0; y < h; y++)
+   {
+      unsigned char *d = overlay_rgba + (size_t)y * w * 4;
+      if (vid_pixelbytes == 2)
+      {
+         const unsigned short *s = (const unsigned short *)((const unsigned char *)screen + (size_t)y * pitch);
+         for (x = 0; x < w; x++, d += 4)
+         {
+            unsigned p = s[x];
+            d[0] = (unsigned char)(((p >> 11) & 31) * 255 / 31);
+            d[1] = (unsigned char)(((p >> 5) & 63) * 255 / 63);
+            d[2] = (unsigned char)((p & 31) * 255 / 31);
+            d[3] = p == HW_KEY16 ? 0 : 255;
+         }
+      }
+      else
+      {
+         const unsigned int *s = (const unsigned int *)((const unsigned char *)screen + (size_t)y * pitch);
+         for (x = 0; x < w; x++, d += 4)
+         {
+            unsigned p = s[x] & 0x00ffffffu;
+            d[0] = (unsigned char)(p >> 16);
+            d[1] = (unsigned char)(p >> 8);
+            d[2] = (unsigned char)p;
+            d[3] = p == HW_KEY32 ? 0 : 255;
+         }
+      }
+   }
+   hw_be->tex_update(overlay_tex, overlay_rgba);
+}
+
+static int hw_prim_cmp(const void *pa, const void *pb)
+{
+   const hw_prim_t *a = *(const hw_prim_t * const *)pa;
+   const hw_prim_t *b = *(const hw_prim_t * const *)pb;
+   if (a->state != b->state)
+      return (int)a->state - (int)b->state;
+   switch (a->state)
+   {
+      case HW_ST_TRANS:
+      case HW_ST_ADD:
+         if (a->order != b->order)
+            return a->order > b->order ? -1 : 1;
+         break;
+      case HW_ST_2D:
+      case HW_ST_SKYBG:
+         if (a->order != b->order)
+            return a->order < b->order ? -1 : 1;
+         break;
+      default:
+         if (a->texref != b->texref)
+            return a->texref < b->texref ? -1 : 1;
+         break;
+   }
+   return a->first < b->first ? -1 : a->first > b->first ? 1 : 0;
+}
+
+int HW_FinishFrame(const void *screen, unsigned width, unsigned height,
+      unsigned pitch, unsigned *out_w, unsigned *out_h)
+{
+   unsigned i, n = 0, ni = 0, nb = 0, nv = 0, slices;
+   float white[4];
+   static unsigned last_tex;
+
+   hw_frame_start();
+   frame_started = 0;
+   if (!frame_ok)
+      return 0;
+
+   if (!scene_ready)
+   {
+      /* no view this frame: the software screen is the whole picture */
+      frame.vp_x = frame.vp_y = 0;
+      frame.vp_w = (int)frame.width;
+      frame.vp_h = (int)frame.height;
+      memset(frame.mvp[HW_VIEW_3D], 0, sizeof(frame.mvp[0]));
+      memset(frame.reproj, 0, sizeof(frame.reproj));
+      frame.reproj[0] = frame.reproj[5] = frame.reproj[10] = frame.reproj[15] = 1.0f;
+      frame.upscale_reset = 1;
+      reset_pending = 1;
+   }
+   else
+   {
+      float tint[4];
+      HW_TintForPalette(V_GetPaletteIndex(), tint);
+      ctx[0].seq = 2000.0f;
+      if (tint[3] > 0.0f)
+         hw_quad2d(HW_TEX_WHITE, 0.0f, 0.0f, (float)frame.vp_w, (float)frame.vp_h, tint);
+   }
+   hw_ortho(frame.mvp[HW_VIEW_2D], (float)frame.width, (float)frame.height);
+
+   hw_overlay_update(screen, width, height, pitch);
+   white[0] = white[1] = white[2] = white[3] = 1.0f;
+   ctx[0].seq = 3000.0f;
+   hw_quad2d(HW_TEX_OVERLAY, 0.0f, 0.0f, (float)frame.width, (float)frame.height, white);
+
+   /* one list, in the order it draws */
+   slices = HW_MAX_SLICES;
+   for (i = 0; i <= slices; i++)
+   {
+      unsigned k;
+      for (k = 0; k < ctx[i].nprims; k++)
+         prim_sorted[n++] = &ctx[i].prims[k];
+      hw_stream_spills += ctx[i].spills;
+      if (ctx[i].vcount)
+      {
+         frame.range_first[frame.num_ranges] = ctx[i].vbase;
+         frame.range_count[frame.num_ranges] = ctx[i].vcount;
+         frame.num_ranges++;
+         if (ctx[i].vbase + ctx[i].vcount > nv)
+            nv = ctx[i].vbase + ctx[i].vcount;
+      }
+   }
+   qsort((void *)prim_sorted, n, sizeof(prim_sorted[0]), hw_prim_cmp);
+
+   last_tex = 0;
+   for (i = 0; i < n; i++)
+   {
+      const hw_prim_t *p = prim_sorted[i];
+      hw_batch_t *b = nb ? &batches[nb - 1] : NULL;
+      unsigned t, cnt = ((unsigned)p->count - 2u) * 3u;
+
+      if (ni + cnt > cap_i)
+      {
+         hw_stream_spills++;
+         break;
+      }
+      if (!b || b->state != p->state || b->view != p->view
+            || prim_sorted[i - 1]->texref != p->texref)
+      {
+         if (nb == batch_cap)
+            break;
+         if (p->texref == HW_TEX_OVERLAY)
+            last_tex = overlay_tex;
+         else if (p->texref == HW_TEX_WHITE)
+            last_tex = HW_TexHandle(HW_TEXREF(HW_TK_SPECIAL, 0));
+         else
+            last_tex = HW_TexHandle(p->texref);
+         b = &batches[nb++];
+         b->tex   = last_tex;
+         b->state = p->state;
+         b->view  = p->view;
+         b->first_index = ni;
+         b->num_indices = 0;
+      }
+      for (t = 1; t + 1 < p->count; t++)
+      {
+         frame_i[ni++] = p->first;
+         frame_i[ni++] = p->first + t;
+         frame_i[ni++] = p->first + t + 1;
+      }
+      b->num_indices += cnt;
+   }
+
+   frame.batches      = batches;
+   frame.num_batches  = nb;
+   frame.num_vertices = nv;
+   frame.num_indices  = ni;
+   hw_be->frame_end(&frame);
+   frame_count++;
+   scene_ready = 0;
+   *out_w = frame.width;
+   *out_h = frame.height;
+   return 1;
+}

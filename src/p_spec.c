@@ -4112,3 +4112,16 @@ void P_AmbientSound(void)
     }
   } while (!done);
 }
+
+/* The hardware renderers make an animation's frames when a level loads:
+ * the i-th animation's first picture and how many it has.  0 past the
+ * last. */
+int P_HWAnimRange(int i, int *istexture, int *base, int *num)
+{
+  if (!anims || i < 0 || anims + i >= lastanim)
+    return 0;
+  *istexture = anims[i].istexture;
+  *base      = anims[i].basepic;
+  *num       = anims[i].numpics;
+  return 1;
+}

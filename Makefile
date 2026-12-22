@@ -86,6 +86,11 @@ ifeq ($(platform), unix)
    # which libretro-common's memmap.c (data_transfer's page machinery) uses.
    CFLAGS += -D_DEFAULT_SOURCE
    CFLAGS += -DHAVE_MMAP
+   # hardware renderers: OpenGL and Vulkan, both reached through the
+   # frontend, so neither adds a library or a system header
+   HAVE_HW_RENDER ?= 1
+   HAVE_HW_GL     ?= 1
+   HAVE_HW_VULKAN ?= 1
 else ifeq ($(platform), linux-portable)
 	EXT    ?= so
    TARGET := $(TARGET_NAME)_libretro.$(EXT)
@@ -678,6 +683,14 @@ else
    SHARED += -Wl,--version-script=libretro/link.T
    CFLAGS += -D__WIN32__ -Wno-missing-field-initializers -DHAVE_STRLWR
 LIBS =
+   # hardware renderers: all five.  The Direct3D ones take the frontend's
+   # device and carry their shaders as bytecode, so nothing is linked.
+   HAVE_HW_RENDER ?= 1
+   HAVE_HW_GL     ?= 1
+   HAVE_HW_VULKAN ?= 1
+   HAVE_HW_D3D9   ?= 1
+   HAVE_HW_D3D11  ?= 1
+   HAVE_HW_D3D12  ?= 1
 endif
 
 # webOS

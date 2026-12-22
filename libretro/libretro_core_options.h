@@ -79,6 +79,61 @@ struct retro_core_option_v2_definition option_defs_us[] = {
       },
       "OFF"
    },
+#ifdef HAVE_HW_RENDER
+   {
+      "prboom-renderer",
+      "Renderer (Restart Required)",
+      NULL,
+      "What draws the 3D view. 'Software' is the classic renderer. The others draw it on the GPU at the Hardware Internal Resolution: 'Auto' follows the frontend's video driver, the OpenGL entries pick how OpenGL is used, from 1.x fixed function to a persistently mapped stream.",
+      NULL,
+      NULL,
+      {
+         { "software", "Software" },
+         { "auto",     "Auto" },
+#ifdef HAVE_HW_GL
+#ifndef HAVE_OPENGLES
+         { "gl1",      "OpenGL 1.x (fixed function)" },
+         { "arb2",     "OpenGL ARB2" },
+         { "es2",      "ES2 (OpenGL 2.1)" },
+         { "es3",      "ES3 (OpenGL 3.3 Core)" },
+         { "es31",     "ES3.1 (OpenGL 4.3 Core)" },
+#else
+         { "es2",      "OpenGL ES 2.0" },
+         { "es3",      "OpenGL ES 3.0" },
+         { "es31",     "OpenGL ES 3.1" },
+#endif
+#endif
+#ifdef HAVE_HW_VULKAN
+         { "vulkan",   "Vulkan" },
+#endif
+#ifdef HAVE_HW_D3D9
+         { "d3d9",     "Direct3D 9" },
+#endif
+#ifdef HAVE_HW_D3D11
+         { "d3d11",    "Direct3D 11" },
+#endif
+#ifdef HAVE_HW_D3D12
+         { "d3d12",    "Direct3D 12" },
+#endif
+         { NULL, NULL },
+      },
+      "software"
+   },
+   {
+      "prboom-hw_scale",
+      "Hardware Internal Resolution (Restart Required)",
+      NULL,
+      "The size the hardware renderers draw the 3D view at, as a multiple of Internal Resolution. Ignored while the frontend's temporal upscaler sets the size.",
+      NULL,
+      NULL,
+      {
+         { "1", "1x" }, { "2", "2x" }, { "3", "3x" }, { "4", "4x" },
+         { "5", "5x" }, { "6", "6x" }, { "7", "7x" }, { "8", "8x" },
+         { NULL, NULL },
+      },
+      "1"
+   },
+#endif
    {
       "prboom-color_format",
       "Color Format (Restart Required)",

@@ -86,6 +86,7 @@
 #include "r_main.h"
 #include "hexen/p_mapinfo.h"
 #include "r_fps.h"
+#include "hw/hw_rhi.h"
 #include "d_main.h"
 #include "d_deh.h"  // Ty 04/08/98 - Externalizations
 #include "dsda_hacked.h"
@@ -355,7 +356,8 @@ void D_Display (void)
         (paused
          || (menuactive && !demoplayback && !netgame
              && players[consoleplayer].viewz != 1))
-        && !(automapmode & am_active);  /* the automap can still pan/zoom */
+        && !(automapmode & am_active)   /* the automap can still pan/zoom */
+        && !hw_active;                  /* a hardware scene is drawn, not copied */
 
       const size_t fb_bytes = (size_t)SCREENWIDTH * SCREENHEIGHT
                               * SURFACE_PIXEL_DEPTH;
@@ -373,7 +375,12 @@ void D_Display (void)
       else
       {
         if (viewactive && players[displayplayer].mo)
-          R_RenderPlayerView (&players[displayplayer]);
+        {
+          if (hw_active)
+            HW_RenderPlayerView (&players[displayplayer]);
+          else
+            R_RenderPlayerView (&players[displayplayer]);
+        }
         if (automapmode & am_active)
           AM_Drawer();
         ST_Drawer(

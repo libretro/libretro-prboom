@@ -1603,3 +1603,10 @@ void R_RenderPlayerView (player_t* player)
 
   R_RestoreInterpolations();
 }
+
+/* The hardware renderers take the view from the same place the software
+ * renderer does and build the scene themselves. */
+void R_HWSetupFrame(player_t *player)
+{
+  R_SetupFrame(player);
+}

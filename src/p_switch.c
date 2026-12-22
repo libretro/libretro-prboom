@@ -1457,3 +1457,12 @@ P_UseSpecialLine
   }
   return TRUE;
 }
+
+/* The hardware renderers make both faces of a switch when a level loads:
+ * the i-th entry of the switch table, -1 past its end. */
+int P_HWSwitchTexture(int i)
+{
+  if (!switchlist || i < 0 || i >= numswitches * 2)
+    return -1;
+  return switchlist[i];
+}

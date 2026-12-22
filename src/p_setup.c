@@ -53,6 +53,7 @@
 #include "r_sky.h"
 #include "p_maputl.h"
 #include "p_map.h"
+#include "hw/hw_rhi.h"
 #include "p_setup.h"
 #include "r_decal.h"
 #include "u_zanimdefs.h"
@@ -3464,6 +3465,10 @@ void P_SetupLevel(int episode, int map, int playermask, skill_t skill)
    // preload graphics
    if (precache)
       R_PrecacheLevel();
+
+   /* the hardware renderers make the level's textures and size their
+    * streams here, never at a draw */
+   HW_LevelLoaded();
 
    R_SmoothPlaying_Reset(NULL); // e6y
 }

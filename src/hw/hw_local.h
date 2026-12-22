@@ -18,6 +18,7 @@
 #define HW_TK_WALL    1u
 #define HW_TK_FLAT    2u
 #define HW_TK_LUMP    3u
+#define HW_TK_HANDLE  4u   /* the renderer's handle itself */
 #define HW_TEXREF(kind, num) (((kind) << 28) | (unsigned)(num))
 #define HW_TEXREF_KIND(r) ((r) >> 28)
 #define HW_TEXREF_NUM(r)  ((r) & 0x0fffffffu)
@@ -55,6 +56,7 @@ typedef struct hw_view
    int extralight;
    int fullbright;          /* light amplification */
    int bake;                /* HW_CAP_VERTEX_LIGHT */
+   unsigned char cm[3];     /* the view's Boom colormap, as a colour */
 } hw_view_t;
 
 extern hw_view_t hw_view;
@@ -77,6 +79,10 @@ void HW_TexLevel(void);
 void HW_TexFree(void);
 unsigned HW_TexHandle(unsigned texref);        /* main thread: makes on a miss */
 const hw_texinfo_t *HW_TexLump(int lump);      /* main thread: makes on a miss */
+struct mobj_s;
+const unsigned char *HW_ThingXlat(const struct mobj_s *mo);
+const hw_texinfo_t *HW_TexLumpXlat(int lump, const unsigned char *xlat);
+void HW_ColormapTint(const unsigned char *cm, unsigned char rgb[3]);
 void HW_TexSize(unsigned texref, float *w, float *h); /* any thread */
 void HW_TintForPalette(int pal, float rgba[4]);
 
@@ -93,6 +99,7 @@ extern int hw_num_vis_things;
 void HW_SceneSubsectors(hw_ctx_t *c, int first, int last, int step);
 /* main thread */
 void HW_SceneThings(hw_ctx_t *c);
+void HW_SceneDecals(hw_ctx_t *c);
 void HW_SceneSky(hw_ctx_t *c, float vx, float vy, float vw, float vh);
 void HW_ScenePSprites(hw_ctx_t *c, float vx, float vy, float vw, float vh);
 

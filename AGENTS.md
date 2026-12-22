@@ -69,11 +69,16 @@ list of batches; a renderer (`hw_gl.c`, `hw_vk.c`, `hw_d3d9.c`,
   in, and the delivery says so.
 
 What the hardware renderers do not draw yet, and software does: sector
-and line portals, 3D skyboxes, voxels, dynamic lights, decals,
-brightmaps, glowing flats, Boom colormaps (deep water tints), colour
-translations, the screen wipe and HDR output. Each is a renderer feature
-to add behind the same line, not a reason to fall back to software
-mid-frame.
+and line portals, 3D skyboxes, voxels, dynamic lights on walls and
+planes (a sprite takes its boost), brightmaps, glowing flats, the screen
+wipe and HDR output. A Boom colormap is drawn as the colour that best
+fits it, not through the map itself. Each is a renderer feature to add
+behind the same line, not a reason to fall back to software mid-frame.
+
+The temporal upscaler's motion vectors are previous position minus
+current, in pixels, unjittered, and the jitter sequence is Halton (2,3)
+of 8 * (output / render)^2 steps, 8 to 64: what parallel-dc hands the
+same frontend.
 
 ## libretro-common: RetroArch first
 

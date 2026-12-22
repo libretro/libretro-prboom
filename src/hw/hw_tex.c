@@ -20,6 +20,9 @@
 #include "../w_wad.h"
 #include "../v_video.h"
 #include "../p_spec.h"
+#include "../u_decaldef.h"
+#include "../u_decorate.h"
+#include "../r_draw.h"
 #include "../p_tick.h"
 #include "../p_mobj.h"
 #include "../lprintf.h"
@@ -44,6 +47,8 @@ static unsigned scratch_size;
 static unsigned long tex_bytes;
 static int in_level_load;
 static unsigned white_tex;
+static const char *making_kind = "texture";
+static int making_num;
 
 static unsigned char *hw_scratch(unsigned bytes)
 {
@@ -154,11 +159,16 @@ static unsigned hw_upload(unsigned w, unsigned h, unsigned flags)
    handle = hw_be->tex_create(w, h, src, flags);
    tex_bytes += (unsigned long)w * h * 4;
    if (!in_level_load)
+   {
+      /* said once each, so the load that should have made it can be found */
       hw_tex_misses++;
+      hw_log("prboom: texture made on the draw path: %s %d (%ux%u)\n",
+            making_kind, making_num, w, h);
+   }
    return handle;
 }
 
-static unsigned hw_from_rpatch(const rpatch_t *p, unsigned flags)
+static unsigned hw_from_rpatch(const rpatch_t *p, unsigned flags, const unsigned char *xlat)
 {
    int x, y, i;
    int w = p->width, h = p->height;
@@ -169,7 +179,7 @@ static unsigned hw_from_rpatch(const rpatch_t *p, unsigned flags)
       const rcolumn_t *col = &p->columns[x];
       for (y = 0; y < h; y++)
       {
-         const unsigned char *rgb = pal_rgb[col->pixels[y]];
+         const unsigned char *rgb = pal_rgb[xlat ? xlat[col->pixels[y]] : col->pixels[y]];
          unsigned char *d = out + ((size_t)y * w + x) * 4;
          d[0] = rgb[0]; d[1] = rgb[1]; d[2] = rgb[2]; d[3] = 0;
       }
@@ -209,10 +219,11 @@ static void hw_make_wall(int n)
          return;
    if (textures[n]->patchcount < 1 || textures[n]->width <= 0 || textures[n]->height <= 0)
       return;
+   making_kind = "wall texture"; making_num = n;
    p = R_CacheTextureCompositePatchNum(n);
    wall_tab[n].w = (short)p->width;
    wall_tab[n].h = (short)p->height;
-   wall_tab[n].handle = hw_from_rpatch(p, HW_TEX_REPEAT);
+   wall_tab[n].handle = hw_from_rpatch(p, HW_TEX_REPEAT, NULL);
    R_UnlockTextureCompositePatchNum(n);
 }
 
@@ -250,6 +261,7 @@ static void hw_make_flat(int n)
    }
    if (n < numflats)
       W_UnlockLumpNum(firstflat + n);
+   making_kind = "flat"; making_num = n;
    flat_tab[n].w = flat_tab[n].h = (short)dim;
    flat_tab[n].handle = hw_upload((unsigned)dim, (unsigned)dim, HW_TEX_REPEAT);
 }
@@ -264,13 +276,83 @@ const hw_texinfo_t *HW_TexLump(int lump)
    p = R_CachePatchNum(lump);
    if (!p || p->width <= 0 || p->height <= 0)
       return NULL;
+   making_kind = "patch lump"; making_num = lump;
    lump_tab[lump].w    = (short)p->width;
    lump_tab[lump].h    = (short)p->height;
    lump_tab[lump].left = (short)p->leftoffset;
    lump_tab[lump].top  = (short)p->topoffset;
-   lump_tab[lump].handle = hw_from_rpatch(p, 0);
+   lump_tab[lump].handle = hw_from_rpatch(p, 0, NULL);
    R_UnlockPatchNum(lump);
    return lump_tab[lump].handle ? &lump_tab[lump] : NULL;
+}
+
+/* --- translated sprites ------------------------------------------------
+ * A sprite drawn through a colour translation (a player's colour, a
+ * DECORATE Translation) is a texture of its own, kept by lump and table. */
+#define XLAT_SLOTS 2048
+static struct
+{
+   int lump;
+   const unsigned char *xlat;
+   hw_texinfo_t info;
+} xlat_tab[XLAT_SLOTS];
+
+const hw_texinfo_t *HW_TexLumpXlat(int lump, const unsigned char *xlat)
+{
+   unsigned h, i;
+   const rpatch_t *p;
+
+   if (!xlat)
+      return HW_TexLump(lump);
+   h = ((unsigned)lump * 2654435761u) ^ (unsigned)(((size_t)xlat >> 4) * 40503u);
+   for (i = 0; i < 16; i++)
+   {
+      unsigned k = (h + i) & (XLAT_SLOTS - 1);
+      if (xlat_tab[k].info.handle && xlat_tab[k].lump == lump && xlat_tab[k].xlat == xlat)
+         return &xlat_tab[k].info;
+      if (!xlat_tab[k].info.handle)
+      {
+         if (lump < 0 || lump >= lump_n)
+            return NULL;
+         p = R_CachePatchNum(lump);
+         if (!p || p->width <= 0 || p->height <= 0)
+            return NULL;
+         making_kind = "translated patch lump"; making_num = lump;
+         xlat_tab[k].lump = lump;
+         xlat_tab[k].xlat = xlat;
+         xlat_tab[k].info.w    = (short)p->width;
+         xlat_tab[k].info.h    = (short)p->height;
+         xlat_tab[k].info.left = (short)p->leftoffset;
+         xlat_tab[k].info.top  = (short)p->topoffset;
+         xlat_tab[k].info.handle = hw_from_rpatch(p, 0, xlat);
+         R_UnlockPatchNum(lump);
+         return xlat_tab[k].info.handle ? &xlat_tab[k].info : HW_TexLump(lump);
+      }
+   }
+   /* the table is crowded there: the untranslated sprite */
+   return HW_TexLump(lump);
+}
+
+/* A Boom colormap as a colour the scene is multiplied by: the line
+ * through the origin that best takes palette 0 to what the map makes of
+ * it, per channel. */
+void HW_ColormapTint(const unsigned char *cm, unsigned char rgb[3])
+{
+   int c, i;
+   for (c = 0; c < 3; c++)
+   {
+      double sxx = 0.0, sxy = 0.0, k;
+      for (i = 0; i < 256; i++)
+      {
+         double x = pal_rgb[i][c], y = pal_rgb[cm[i]][c];
+         sxx += x * x;
+         sxy += x * y;
+      }
+      k = sxx > 0.0 ? sxy / sxx : 1.0;
+      if (k > 1.0) k = 1.0;
+      if (k < 0.0) k = 0.0;
+      rgb[c] = (unsigned char)(k * 255.0 + 0.5);
+   }
 }
 
 unsigned HW_TexHandle(unsigned texref)
@@ -295,6 +377,8 @@ unsigned HW_TexHandle(unsigned texref)
          const hw_texinfo_t *t = HW_TexLump(n);
          return t ? t->handle : white_tex;
       }
+      case HW_TK_HANDLE:
+         return n ? (unsigned)n : white_tex;
       default:
          break;
    }
@@ -322,6 +406,16 @@ void HW_TexSize(unsigned texref, float *w, float *h)
    }
 }
 
+/* the table a thing's sprite is drawn through, as R_DrawVisSprite picks it */
+const unsigned char *HW_ThingXlat(const struct mobj_s *mo)
+{
+   if (mo->translation && U_DecorateTranslationOK(mo->translation))
+      return mo->translation;
+   if ((mo->flags & MF_TRANSLATION) && translationtables)
+      return translationtables - 256 + ((mo->flags & MF_TRANSLATION) >> (MF_TRANSSHIFT - 8));
+   return NULL;
+}
+
 static void hw_tables_free(void)
 {
    free(wall_tab); wall_tab = NULL; wall_n = 0;
@@ -346,6 +440,7 @@ void HW_TexInit(void)
    static const unsigned char white[4] = { 255, 255, 255, 255 };
    hw_load_palette();
    hw_tables_alloc();
+   memset(xlat_tab, 0, sizeof(xlat_tab));
    hw_be->tex_reset();
    white_tex = hw_be->tex_create(1, 1, white, HW_TEX_REPEAT);
 }
@@ -383,6 +478,12 @@ void HW_TexLevel(void)
    }
    hw_make_wall(skytexture);
    hw_make_wall(texturetranslation[skytexture]);
+   if (hexen)
+   {
+      /* the map's two skies: lightning swaps them */
+      hw_make_wall(Sky1Texture);
+      hw_make_wall(Sky2Texture);
+   }
    /* skies set by a transfer line */
    for (i = 0; i < numsectors; i++)
       if (sectors[i].sky & PL_SKYFLAT)
@@ -449,6 +550,38 @@ void HW_TexLevel(void)
             }
          }
       }
+   }
+   /* the frames of every translated actor the level starts with */
+   {
+      thinker_t *th;
+      for (th = thinkercap.next; th != &thinkercap; th = th->next)
+      {
+         const mobj_t *mo = (const mobj_t *)th;
+         const unsigned char *xl;
+         const spritedef_t *sd;
+         int f, r;
+         if (th->function.arg1 != (void (*)(void *))P_MobjThinker)
+            continue;
+         xl = HW_ThingXlat(mo);
+         if (!xl || (unsigned)mo->sprite >= (unsigned)numsprites)
+            continue;
+         sd = &sprites[mo->sprite];
+         for (f = 0; f < sd->numframes; f++)
+            for (r = 0; r < 8; r++)
+               if (sd->spriteframes[f].lump[r] >= 0)
+                  HW_TexLumpXlat(firstspritelump + sd->spriteframes[f].lump[r], xl);
+      }
+   }
+   /* what a decal is drawn with */
+   for (i = 0; i < U_DecalCount(); i++)
+   {
+      const decaldef_t *d = U_DecalDef(i);
+      if (!d || d->texnum < 0)
+         continue;
+      if (d->pic_is_patch)
+         HW_TexLump(d->texnum);
+      else
+         hw_make_wall(d->texnum);
    }
    in_level_load = 0;
 }

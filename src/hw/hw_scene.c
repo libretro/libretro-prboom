@@ -30,6 +30,9 @@
 #include "../p_pspr.h"
 #include "../d_player.h"
 #include "../info.h"
+#include "../r_decal.h"
+#include "../u_decaldef.h"
+#include "../r_dynlight.h"
 #include "../u_zanimdefs.h"
 
 extern fixed_t focallength;
@@ -55,7 +58,7 @@ int  hw_num_vis_things;
 static int vis_things_cap;
 /* the sky the view shows: 0 for the level's, or the PL_SKYFLAT transfer of
  * the nearest sky sector in view (a sky set by a 271/272 line) */
-static int sky_transfer;
+static int sky_transfer, sky_found;
 
 /* keeps the part of a convex polygon where d >= 0, d being the distance
  * to the line through (x,y) along (dx,dy), right side positive */
@@ -342,8 +345,11 @@ static void hw_visit(int num)
    {
       mobj_t *mo;
       sec_stamp[secnum] = stamp;
-      if (sky_transfer < 0 && sub->sector->ceilingpic == skyflatnum)
+      if (!sky_found && sub->sector->ceilingpic == skyflatnum)
+      {
+         sky_found    = 1;
          sky_transfer = (sub->sector->sky & PL_SKYFLAT) ? sub->sector->sky : 0;
+      }
       for (mo = sub->sector->thinglist; mo; mo = mo->snext)
          if (hw_num_vis_things < vis_things_cap)
             hw_vis_things[hw_num_vis_things++] = mo;
@@ -402,7 +408,8 @@ void HW_SceneCollect(void)
 
    hw_num_vis_subs   = 0;
    hw_num_vis_things = 0;
-   sky_transfer = -1;
+   sky_transfer = 0;
+   sky_found    = 0;
    clip_n = 0;
    if (!sub_first || !numsubsectors)
       return;
@@ -441,7 +448,9 @@ static void hw_put(hw_vertex_t *v, float x, float y, float z, float tu, float tv
    }
    v->x = x; v->y = y; v->z = z;
    v->u = tu; v->v = tv;
-   v->r = v->g = v->b = c;
+   v->r = (unsigned char)((c * hw_view.cm[0] + 127) / 255);
+   v->g = (unsigned char)((c * hw_view.cm[1] + 127) / 255);
+   v->b = (unsigned char)((c * hw_view.cm[2] + 127) / 255);
    v->a = (unsigned char)alpha;
    v->light  = (unsigned char)light;
    v->bright = (unsigned char)bright;
@@ -767,7 +776,7 @@ void HW_SceneThings(hw_ctx_t *c)
       }
       if (lump < 0)
          continue;
-      ti = HW_TexLump(lump + firstspritelump);
+      ti = HW_TexLumpXlat(lump + firstspritelump, HW_ThingXlat(thing));
       if (!ti)
          continue;
       if (thing->info && thing->info->spritescale > 0 && thing->info->spritescale != FRACUNIT)
@@ -783,6 +792,10 @@ void HW_SceneThings(hw_ctx_t *c)
       zb = zt - ti->h * scale;
 
       light  = thing->subsector->sector->lightlevel + (hw_view.extralight << 4);
+      /* a dynamic light reaching the thing raises the whole sprite */
+      if (R_DynLightsActive())
+         light += R_DynLightBoost(fx >> FRACBITS, fy >> FRACBITS,
+               (fz + (thing->height >> 1)) >> FRACBITS);
       bright = (thing->frame & FF_FULLBRIGHT) ? 255 : 0;
       if (raven && (thing->flags & (MF_SHADOW | MF_ALTSHADOW)))
       {
@@ -806,7 +819,7 @@ void HW_SceneThings(hw_ctx_t *c)
          state = HW_ST_TRANS; alpha = 168;
       }
 
-      v = HW_Alloc(c, HW_TEXREF(HW_TK_LUMP, lump + firstspritelump), state, HW_VIEW_3D, 4, dist);
+      v = HW_Alloc(c, HW_TEXREF(HW_TK_HANDLE, ti->handle), state, HW_VIEW_3D, 4, dist);
       if (!v)
          continue;
       hw_put(v + 0, x0, y0, zt, u0, 0.0f, light, bright, alpha);
@@ -816,6 +829,96 @@ void HW_SceneThings(hw_ctx_t *c)
       if (!shade)
          for (i = 0; i < 4; i++)
             v[i].r = v[i].g = v[i].b = 0;
+   }
+}
+
+/* --- wall decals -------------------------------------------------------- */
+
+void HW_SceneDecals(hw_ctx_t *c)
+{
+   int i, n;
+
+   if (!wall_decals_enabled)
+      return;
+   n = R_DecalListCount();
+   for (i = 0; i < n; i++)
+   {
+      const placed_decal_t *pd = R_DecalListEntry(i);
+      const decaldef_t *def;
+      const line_t *l;
+      const sector_t *sec;
+      float x1, y1, dx, dy, len, nx, ny, w, h, cx, cy, cz, dist;
+      float u0 = 0.0f, u1 = 1.0f, v0 = 0.0f, v1 = 1.0f, tw, th;
+      unsigned ref;
+      int state, alpha, light, bright, k;
+      hw_vertex_t *v;
+
+      if (!pd || pd->line < 0 || pd->line >= numlines)
+         continue;
+      def = U_DecalDef(pd->decal);
+      if (!def || def->texnum < 0)
+         continue;
+      l  = &lines[pd->line];
+      x1 = HW_F(l->v1->x); y1 = HW_F(l->v1->y);
+      dx = HW_F(l->dx);    dy = HW_F(l->dy);
+      len = (float)sqrt(dx * dx + dy * dy);
+      if (len < 1.0f)
+         continue;
+      dx /= len; dy /= len;
+      /* the side it is on faces its normal: front is the line's right */
+      nx = pd->side ? -dy : dy;
+      ny = pd->side ? dx : -dx;
+      cx = x1 + dx * HW_F(pd->offset);
+      cy = y1 + dy * HW_F(pd->offset);
+      cz = HW_F(pd->z);
+      if ((hw_view.x - cx) * nx + (hw_view.y - cy) * ny <= 0.0f)
+         continue;
+      dist = (cx - hw_view.x) * hw_view.fx + (cy - hw_view.y) * hw_view.fy;
+      if (dist < 1.0f)
+         continue;
+      if (def->pic_is_patch)
+      {
+         const hw_texinfo_t *ti = HW_TexLump(def->texnum);
+         if (!ti)
+            continue;
+         ref = HW_TEXREF(HW_TK_HANDLE, ti->handle);
+         tw = ti->w; th = ti->h;
+      }
+      else
+      {
+         ref = HW_TEXREF(HW_TK_WALL, def->texnum);
+         HW_TexSize(ref, &tw, &th);
+      }
+      w = tw * HW_F(def->xscale);
+      h = th * HW_F(def->yscale);
+      if (pd->flags & DECAL_FLIPX) { u0 = 1.0f; u1 = 0.0f; }
+      if (pd->flags & DECAL_FLIPY) { v0 = 1.0f; v1 = 0.0f; }
+      /* seen from its side a wall runs right to left along the line */
+      if (!pd->side) { float t = u0; u0 = u1; u1 = t; }
+      state = (pd->flags & DECAL_ADD) ? HW_ST_ADD : HW_ST_TRANS;
+      alpha = (int)(HW_F(def->alpha) * 255.0f);
+      if (alpha > 255) alpha = 255;
+      if (alpha < 0)   alpha = 0;
+      sec = pd->side && l->backsector ? l->backsector : l->frontsector;
+      light  = (sec ? sec->lightlevel : 255) + (hw_view.extralight << 4);
+      bright = (pd->flags & DECAL_FULLBRIGHT) ? 255 : 0;
+      /* a hair off the wall, towards the eye */
+      cx += nx * 0.2f;
+      cy += ny * 0.2f;
+      v = HW_Alloc(c, ref, state, HW_VIEW_3D, 4, dist);
+      if (!v)
+         return;
+      hw_put(v + 0, cx - dx * w * 0.5f, cy - dy * w * 0.5f, cz + h * 0.5f, u0, v0, light, bright, alpha);
+      hw_put(v + 1, cx - dx * w * 0.5f, cy - dy * w * 0.5f, cz - h * 0.5f, u0, v1, light, bright, alpha);
+      hw_put(v + 2, cx + dx * w * 0.5f, cy + dy * w * 0.5f, cz - h * 0.5f, u1, v1, light, bright, alpha);
+      hw_put(v + 3, cx + dx * w * 0.5f, cy + dy * w * 0.5f, cz + h * 0.5f, u1, v0, light, bright, alpha);
+      if (def->has_shade)
+         for (k = 0; k < 4; k++)
+         {
+            v[k].r = (unsigned char)(v[k].r * def->shade_r / 255);
+            v[k].g = (unsigned char)(v[k].g * def->shade_g / 255);
+            v[k].b = (unsigned char)(v[k].b * def->shade_b / 255);
+         }
    }
 }
 
@@ -833,7 +936,7 @@ void HW_SceneSky(hw_ctx_t *c, float vx, float vy, float vw, float vh)
    int i;
 
    mid = HW_F(skytexturemid);
-   if (sky_transfer > 0 && (sky_transfer & PL_SKYFLAT))
+   if (sky_transfer & PL_SKYFLAT)
    {
       /* a transferred sky: the line's upper texture, turned by its
        * offsets, mirrored unless the line is a 272 */
@@ -849,6 +952,8 @@ void HW_SceneSky(hw_ctx_t *c, float vx, float vy, float vw, float vh)
             dir = -1.0f;
       }
    }
+   else if (hexen)
+      aoff = (float)((double)(unsigned)Sky1ColumnOffset * (2.0 * M_PI / 4294967296.0));
    if (tex <= 0 || tex >= numtextures)
       return;
    ref = HW_TEXREF(HW_TK_WALL, tex);

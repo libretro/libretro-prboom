@@ -1,7 +1,8 @@
 #version 450
 /* mv.frag: motion vectors for the frontend's temporal upscaler, from the
  * depth the frame left and the two frames' view matrices: where the
- * surface at this pixel was a frame ago, in pixels, this minus that. */
+ * surface at this pixel was a frame ago, in pixels, that minus this (the
+ * way parallel-dc's motion pass and the upscalers have it). */
 layout(set = 0, binding = 0, std140) uniform Block
 {
    mat4 reproj;
@@ -20,5 +21,5 @@ void main()
    vec2 now = v_uv * u.ndc.xy + u.ndc.zw;
    vec4 was = u.reproj * vec4(now, d, 1.0);
    vec2 prev = was.xy / max(was.w, 0.0001);
-   o_mv = vec4((now - prev) / u.ndc.xy * u.size.xy, 0.0, 0.0);
+   o_mv = vec4((prev - now) / u.ndc.xy * u.size.xy, 0.0, 0.0);
 }

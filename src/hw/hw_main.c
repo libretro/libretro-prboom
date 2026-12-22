@@ -68,6 +68,7 @@ static unsigned char *overlay_rgba;
 static float prev_vp[16];
 static int have_prev, reset_pending = 1;
 static unsigned frame_count;
+static unsigned jitter_phase = 8;
 
 enum hw_renderer HW_Renderer(void) { return renderer; }
 
@@ -424,9 +425,15 @@ static void hw_frame_start(void)
       if (hw_upscaler->get_request(hw_upscaler->handle, &req)
             && req.render_width && req.render_height)
       {
+         float ratio = (float)req.output_width / (float)req.render_width;
          w = req.render_width;
          h = req.render_height;
          frame.upscale = 1;
+         /* a longer jitter sequence the further the output is from the
+          * render size, as parallel-dc does: 8 * ratio^2, 8 to 64 */
+         jitter_phase = (unsigned)ceil(8.0f * ratio * ratio);
+         if (jitter_phase < 8)  jitter_phase = 8;
+         if (jitter_phase > 64) jitter_phase = 64;
       }
    }
    if (!hw_be->frame_begin(w, h, &frame_v, &frame_i))
@@ -525,6 +532,10 @@ void HW_RenderPlayerView(player_t *player)
    hw_view.extralight = extralight;
    hw_view.fullbright = fixedcolormap != NULL;
    hw_view.bake = (hw_caps & HW_CAP_VERTEX_LIGHT) != 0;
+   /* a Boom colormap the view is in (deep water, a tinted sector) */
+   hw_view.cm[0] = hw_view.cm[1] = hw_view.cm[2] = 255;
+   if (!fixedcolormap && fullcolormap && colormaps && fullcolormap != colormaps[0])
+      HW_ColormapTint(fullcolormap, hw_view.cm);
    frame.invuln = (fixedcolormap && player->powers[pw_invulnerability] > 0
          && (player->powers[pw_invulnerability] > 4 * 32
             || (player->powers[pw_invulnerability] & 8))) ? 1.0f : 0.0f;
@@ -538,7 +549,7 @@ void HW_RenderPlayerView(player_t *player)
 
    if (frame.upscale)
    {
-      unsigned n = frame_count % 16u + 1u;
+      unsigned n = frame_count % jitter_phase;
       jx = hw_halton(n, 2) - 0.5f;
       jy = hw_halton(n, 3) - 0.5f;
    }
@@ -588,6 +599,7 @@ void HW_RenderPlayerView(player_t *player)
       hw_job_run(&jobs[slices - 1]);
       HW_SceneSky(&ctx[0], 0.0f, 0.0f, (float)frame.vp_w, (float)frame.vp_h);
       HW_SceneThings(&ctx[0]);
+      HW_SceneDecals(&ctx[0]);
       R_RenderMTWait();
    }
    else
@@ -596,6 +608,7 @@ void HW_RenderPlayerView(player_t *player)
          hw_job_run(&jobs[i]);
       HW_SceneSky(&ctx[0], 0.0f, 0.0f, (float)frame.vp_w, (float)frame.vp_h);
       HW_SceneThings(&ctx[0]);
+      HW_SceneDecals(&ctx[0]);
    }
    ctx[0].seq = 1000.0f;
    HW_ScenePSprites(&ctx[0], 0.0f, 0.0f, (float)frame.vp_w, (float)frame.vp_h);

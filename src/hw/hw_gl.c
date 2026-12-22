@@ -653,15 +653,18 @@ static unsigned gl_tex_create(unsigned w, unsigned h, const unsigned char *rgba,
    return ++gl.ntex;
 }
 
-static void gl_tex_update(unsigned tex, const unsigned char *rgba)
+static void gl_tex_update(unsigned tex, const unsigned char *rgba,
+      unsigned y0, unsigned rows)
 {
    gl_tex_t *t;
    if (!tex || tex > gl.ntex)
       return;
    t = &gl.tex[tex - 1];
+   if (y0 >= t->h || rows > t->h - y0)
+      return;
    qglBindTexture(GL_TEXTURE_2D, t->name);
    qglPixelStorei(GL_UNPACK_ALIGNMENT, 4);
-   qglTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, (GLsizei)t->w, (GLsizei)t->h,
+   qglTexSubImage2D(GL_TEXTURE_2D, 0, 0, (GLint)y0, (GLsizei)t->w, (GLsizei)rows,
          GL_RGBA, GL_UNSIGNED_BYTE, rgba);
 }
 

@@ -86,6 +86,7 @@ typedef struct dx12_copy
    unsigned tex;
    ID3D12Resource *src;
    UINT64 offset;
+   unsigned y0, rows;
 } dx12_copy_t;
 
 typedef struct dx12_grave
@@ -654,22 +655,28 @@ static void *dx12_stage_alloc(UINT64 size, ID3D12Resource **res, UINT64 *offset)
 }
 
 /* rows go up at the pitch the copy wants: a multiple of 256 bytes */
-static void dx12_queue_copy(unsigned tex, const unsigned char *rgba)
+static void dx12_queue_copy(unsigned tex, const unsigned char *rgba,
+      unsigned y0, unsigned rows)
 {
    dx12_tex_t *t = &dx.tex[tex - 1];
    UINT64 pitch = ((UINT64)t->w * 4 + 255) & ~(UINT64)255;
    ID3D12Resource *res;
    UINT64 off;
    unsigned y;
-   char *dst = (char *)dx12_stage_alloc(pitch * t->h, &res, &off);
+   char *dst;
+   if (y0 >= t->h || rows > t->h - y0)
+      return;
+   dst = (char *)dx12_stage_alloc(pitch * rows, &res, &off);
    if (!dst)
       return;
-   for (y = 0; y < t->h; y++)
+   for (y = 0; y < rows; y++)
       memcpy(dst + pitch * y, rgba + (size_t)y * t->w * 4, (size_t)t->w * 4);
    dx.copies = (dx12_copy_t *)dx12_grow(dx.copies, &dx.copy_cap, dx.num_copies + 1, sizeof(dx12_copy_t));
    dx.copies[dx.num_copies].tex    = tex;
    dx.copies[dx.num_copies].src    = res;
    dx.copies[dx.num_copies].offset = off;
+   dx.copies[dx.num_copies].y0     = y0;
+   dx.copies[dx.num_copies].rows   = rows;
    dx.num_copies++;
 }
 
@@ -733,14 +740,15 @@ static unsigned dx12_tex_create(unsigned w, unsigned h, const unsigned char *rgb
    t->flags = flags;
    dx.ntex++;
    if (rgba)
-      dx12_queue_copy(dx.ntex, rgba);
+      dx12_queue_copy(dx.ntex, rgba, 0, h);
    return dx.ntex;
 }
 
-static void dx12_tex_update(unsigned tex, const unsigned char *rgba)
+static void dx12_tex_update(unsigned tex, const unsigned char *rgba,
+      unsigned y0, unsigned rows)
 {
    if (tex && tex <= dx.ntex)
-      dx12_queue_copy(tex, rgba);
+      dx12_queue_copy(tex, rgba, y0, rows);
 }
 
 static int dx12_set_capacity(unsigned nv, unsigned ni)
@@ -847,10 +855,10 @@ static void dx12_frame_end(const hw_frame_t *f)
       src.PlacedFootprint.Offset = dx.copies[i].offset;
       src.PlacedFootprint.Footprint.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
       src.PlacedFootprint.Footprint.Width = t->w;
-      src.PlacedFootprint.Footprint.Height = t->h;
+      src.PlacedFootprint.Footprint.Height = dx.copies[i].rows;
       src.PlacedFootprint.Footprint.Depth = 1;
       src.PlacedFootprint.Footprint.RowPitch = (t->w * 4 + 255) & ~255u;
-      ID3D12GraphicsCommandList_CopyTextureRegion(list, &dst, 0, 0, 0, &src, NULL);
+      ID3D12GraphicsCommandList_CopyTextureRegion(list, &dst, 0, dx.copies[i].y0, 0, &src, NULL);
       dx12_transition(list, t->res, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
       t->uploaded = 1;
    }

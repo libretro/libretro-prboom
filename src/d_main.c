@@ -87,6 +87,11 @@
 #include "hexen/p_mapinfo.h"
 #include "r_fps.h"
 #include "hw/hw_rhi.h"
+
+/* this frame, and the last, drew nothing over the 3D view but through
+ * the V_ functions (see hw_rhi.h) */
+int hw_plain_frame;
+static int hw_plain_last;
 #include "d_main.h"
 #include "d_deh.h"  // Ty 04/08/98 - Externalizations
 #include "dsda_hacked.h"
@@ -295,6 +300,8 @@ void D_Display (void)
 
   if (!I_StartDisplay())
     return;
+  hw_plain_last  = hw_plain_frame;
+  hw_plain_frame = 0;
 
   if (gamestate != GS_LEVEL) { // Not a level
     switch (oldgamestate) {
@@ -376,6 +383,10 @@ void D_Display (void)
       {
         if (viewactive && players[displayplayer].mo)
         {
+          /* a frame only the status bar and the HUD draw over: those go
+           * through the V_ functions, which mark the rows they write */
+          hw_plain_frame = hw_active && !menuactive && !paused
+            && !(automapmode & am_active) && viewwidth == SCREENWIDTH;
           if (hw_active)
             HW_RenderPlayerView (&players[displayplayer]);
           else
@@ -383,10 +394,12 @@ void D_Display (void)
         }
         if (automapmode & am_active)
           AM_Drawer();
+        /* the screen a hardware renderer reads keeps its pixels from one
+         * frame to the next, so the bar redraws only what changed */
         ST_Drawer(
             ((viewheight != SCREENHEIGHT)
              || ((automapmode & am_active) && !(automapmode & am_overlay))),
-            TRUE,
+            !(hw_plain_frame && hw_plain_last),
             (menuactive == mnact_full));
         HU_Drawer();
 

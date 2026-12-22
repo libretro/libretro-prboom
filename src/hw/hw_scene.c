@@ -57,6 +57,7 @@ static int    sub_xy_n, sub_xy_cap;
 static unsigned *sec_stamp;
 static unsigned  stamp;
 
+int hw_scene_skybox;
 int *hw_vis_subs;
 int  hw_num_vis_subs;
 struct mobj_s **hw_vis_things;
@@ -814,19 +815,23 @@ static int hw_closed(const seg_t *seg)
    return 0;
 }
 
+/* a seg of a subsector in view: seen from its front and not hidden, its
+ * line goes on the automap, as a wall the software renderer draws does;
+ * shut, it hides what is behind it */
 static void hw_seg_clip(const seg_t *seg)
 {
    unsigned a1, a2;
    if (seg->miniseg || !seg->linedef)
-      return;
-   if (!hw_closed(seg))
       return;
    a1 = hw_angle(seg->v1->x, seg->v1->y);
    a2 = hw_angle(seg->v2->x, seg->v2->y);
    /* faces the view when v1 is to the left of v2 */
    if (a1 - a2 >= 0x80000000u)
       return;
-   clip_add(a2, a1);
+   if (!hw_scene_skybox && !(seg->linedef->flags & ML_MAPPED) && clip_visible(a2, a1))
+      seg->linedef->flags |= ML_MAPPED;
+   if (hw_closed(seg))
+      clip_add(a2, a1);
 }
 
 static void hw_visit(int num)
@@ -1564,6 +1569,7 @@ void HW_ScenePSprites(hw_ctx_t *c, float vx, float vy, float vw, float vh)
       float x0, y0, x1, y1, u0 = 0.0f, u1 = 1.0f;
       unsigned char shade;
       hw_vertex_t *v;
+      fixed_t psx, psy;
       int j;
 
       if (!psp->state)
@@ -1582,8 +1588,20 @@ void HW_ScenePSprites(hw_ctx_t *c, float vx, float vy, float vw, float vh)
       ti = HW_TexLump(lump + firstspritelump);
       if (!ti)
          continue;
-      x0 = vx + vw * 0.5f + (HW_F(psp->sx) - 160.0f - (float)ti->left) * sxs;
-      y0 = vy + vh * 0.5f + (HW_F(psp->sy) - 100.0f - (float)ti->top) * sys;
+      /* between the last tic's place and this one's, as software draws it */
+      psx = psp->sx;
+      psy = psp->sy;
+      if (movement_smooth)
+      {
+         const psp_inter_t *old = &psp_oldpos[pl - players][i];
+         if (old->state && old->state->sprite == psp->state->sprite)
+         {
+            psx = old->sx + FixedMul(tic_vars.frac, psp->sx - old->sx);
+            psy = old->sy + FixedMul(tic_vars.frac, psp->sy - old->sy);
+         }
+      }
+      x0 = vx + vw * 0.5f + (HW_F(psx) - 160.0f - (float)ti->left) * sxs;
+      y0 = vy + vh * 0.5f + (HW_F(psy) - 100.0f - (float)ti->top) * sys;
       x1 = x0 + ti->w * sxs;
       y1 = y0 + ti->h * sys;
       if (flip) { u0 = 1.0f; u1 = 0.0f; }

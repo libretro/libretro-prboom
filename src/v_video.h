@@ -174,6 +174,13 @@ void V_SetPaletteBlend(int pal1, int pal2, fixed_t t); /* frame-rate flash fades
 // V_PlotPixel
 extern void V_PlotPixel(int,int,int,uint8_t);
 
+/* Rows of screen 0 written since the hardware renderers last looked: they
+ * re-upload those and no others.  A writer that goes around the V_
+ * functions calls V_MarkAll. */
+extern unsigned char v_row_marks[];
+void V_MarkRows(int y0, int y1);
+void V_MarkAll(void);
+
 typedef struct
 {
   int x, y;

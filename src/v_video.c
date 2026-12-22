@@ -46,6 +46,7 @@
 #include "lprintf.h"
 #include "u_png.h"
 #include "vid_mode.h"
+#include "hw/hw_rhi.h"
 
 /* SIMD guards for the native-colour full-screen blit (V_DrawRGBAFullScreen).
  * Same guard shape as the renderer's column blenders. */
@@ -267,6 +268,27 @@ void V_InitColorTranslation(void)
 //
 // No return.
 //
+unsigned char v_row_marks[MAX_SCREENHEIGHT + 1];
+
+void V_MarkRows(int y0, int y1)
+{
+  if (!hw_active)
+    return;
+  if (y0 < 0)
+    y0 = 0;
+  if (y1 >= SCREENHEIGHT)
+    y1 = SCREENHEIGHT - 1;
+  if (y1 >= MAX_SCREENHEIGHT)
+    y1 = MAX_SCREENHEIGHT - 1;
+  if (y0 <= y1)
+    memset(v_row_marks + y0, 1, (size_t)(y1 - y0 + 1));
+}
+
+void V_MarkAll(void)
+{
+  V_MarkRows(0, SCREENHEIGHT - 1);
+}
+
 void V_CopyRect(int srcx, int srcy, int srcscrn, int width,
                 int height, int destx, int desty, int destscrn,
                 enum patch_translation_e flags)
@@ -286,6 +308,8 @@ void V_CopyRect(int srcx, int srcy, int srcscrn, int width,
 
   src = screens[srcscrn].data + SURFACE_BYTE_PITCH * srcy + srcx * SURFACE_PIXEL_DEPTH;
   dest = screens[destscrn].data + SURFACE_BYTE_PITCH * desty + destx * SURFACE_PIXEL_DEPTH;
+  if (destscrn == 0)
+    V_MarkRows(desty, desty + height - 1);
 
   for ( ; height>0 ; height--)
     {
@@ -357,6 +381,7 @@ void V_DrawBackground(const char* flatname, int scrn)
   /* A missing flat (e.g. a Doom-only menu flat requested under another
    * game) yields flatnum -1; firstflat-1 then caches a bogus lump and the
    * tiling loop dereferences a NULL source. Skip drawing instead. */
+  V_MarkAll();
   if (flatnum < 0)
     return;
 
@@ -687,6 +712,8 @@ static void V_DrawMemPatch(int x, int y, int scrn, const rpatch_t *patch,
    top    = ( y * DY ) >> FRACBITS;
    right  = ( (x + patch->width) * DX ) >> FRACBITS;
    bottom = ( (y + patch->height) * DY ) >> FRACBITS;
+   if (scrn == 0)
+      V_MarkRows(top - 1, bottom + 1);
 
    dcvars.texheight     = patch->height;
    dcvars.iscale        = DYI;
@@ -873,6 +900,7 @@ static void V_DrawRGBAFullScreenTC(int scrn, const unsigned *argb,
   const int deep   = (vid_mode == VID_MODEHDR10);
   int oy;
 
+  V_MarkAll();
   for (oy = 0; oy < SCREENHEIGHT; oy++)
   {
     int srcy = (oy * sy_step) >> 16;
@@ -1100,6 +1128,7 @@ void V_DrawNumPatchFullScreenCached(int scrn, int lump, int cm)
   static int             fs_h      = -1;
   const  size_t          surf_bytes = (size_t)SURFACE_BYTE_PITCH * SCREENHEIGHT;
 
+  V_MarkAll();
   if (lump < 0)
     return;
 
@@ -1609,6 +1638,7 @@ void V_SetPalette(int pal)
 void V_FillRect(int x, int y, int width, int height, uint8_t colour)
 {
   int i;
+  V_MarkRows(y, y + height - 1);
   if (VID_TRUECOLOR)
   {
     /* Palette index -> V_PaletteTC directly: full channel width, no 565
@@ -1680,6 +1710,8 @@ void V_FreeScreens(void) {
 
 void V_PlotPixel(int scrn, int x, int y, uint8_t color)
 {
+   if (scrn == 0)
+      V_MarkRows(y, y);
    if (VID_TRUECOLOR)
    {
       ((uint32_t*)screens[scrn].data)[x + SURFACE_SHORT_PITCH *y] = VID_PALTC(color, VID_COLORWEIGHTMASK);
@@ -1709,6 +1741,8 @@ void V_DrawLine(fline_t* fl, int color)
 
   int x  = fl->a.x;
   int y  = fl->a.y;
+
+  V_MarkRows(fl->a.y < fl->b.y ? fl->a.y : fl->b.y, fl->a.y < fl->b.y ? fl->b.y : fl->a.y);
 
   if (ax > ay)
   {
@@ -1755,6 +1789,7 @@ void V_DrawBox(fline_t* fl, int color)
 {
   int x, y, ax, ay, bx, by;
 
+  V_MarkAll();
   if (fl->a.x > fl->b.x) {
     ax = fl->b.x;
     bx = fl->a.x;

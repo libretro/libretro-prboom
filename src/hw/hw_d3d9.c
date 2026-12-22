@@ -146,13 +146,21 @@ static void dx9_deinit(void)
 }
 
 /* pixels go up as B,G,R,A */
-static void dx9_fill(dx9_tex_t *t, const unsigned char *rgba)
+static void dx9_fill(dx9_tex_t *t, const unsigned char *rgba,
+      unsigned y0, unsigned rows)
 {
    D3DLOCKED_RECT lr;
+   RECT rc;
    unsigned x, y;
-   if (FAILED(IDirect3DTexture9_LockRect(t->tex, 0, &lr, NULL, D3DLOCK_DISCARD)))
+   int whole = y0 == 0 && rows == t->h;
+   if (y0 >= t->h || rows > t->h - y0)
       return;
-   for (y = 0; y < t->h; y++)
+   rc.left = 0;        rc.right  = (LONG)t->w;
+   rc.top  = (LONG)y0; rc.bottom = (LONG)(y0 + rows);
+   if (FAILED(IDirect3DTexture9_LockRect(t->tex, 0, &lr, whole ? NULL : &rc,
+               whole ? D3DLOCK_DISCARD : 0)))
+      return;
+   for (y = 0; y < rows; y++)
    {
       unsigned char *d = (unsigned char *)lr.pBits + (size_t)y * (size_t)lr.Pitch;
       const unsigned char *s = rgba + (size_t)y * t->w * 4;
@@ -186,19 +194,20 @@ static unsigned dx9_tex_create(unsigned w, unsigned h, const unsigned char *rgba
    hr = IDirect3DDevice9_CreateTexture(dx.dev, w, h, 1, D3DUSAGE_DYNAMIC, D3DFMT_A8R8G8B8,
          D3DPOOL_DEFAULT, &t->tex, NULL);
    if (SUCCEEDED(hr) && rgba)
-      dx9_fill(t, rgba);
+      dx9_fill(t, rgba, 0, t->h);
    DX9_UNLOCK();
    if (FAILED(hr))
       return 0;
    return ++dx.ntex;
 }
 
-static void dx9_tex_update(unsigned tex, const unsigned char *rgba)
+static void dx9_tex_update(unsigned tex, const unsigned char *rgba,
+      unsigned y0, unsigned rows)
 {
    if (!tex || tex > dx.ntex)
       return;
    DX9_LOCK();
-   dx9_fill(&dx.tex[tex - 1], rgba);
+   dx9_fill(&dx.tex[tex - 1], rgba, y0, rows);
    DX9_UNLOCK();
 }
 

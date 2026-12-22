@@ -93,6 +93,9 @@ void HW_TintForPalette(int pal, float rgba[4]);
 void HW_SceneLevel(void);
 void HW_SceneFree(void);
 /* main thread: what is in view */
+/* set while the skybox's own view is collected: what it sees is not the
+ * player's, and stays off the automap */
+extern int hw_scene_skybox;
 void HW_SceneCollect(void);
 extern int *hw_vis_subs;
 extern int hw_num_vis_subs;

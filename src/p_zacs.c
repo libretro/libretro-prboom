@@ -2098,6 +2098,7 @@ static void zacs_fon2_blit(const zacs_fon2_t *f, int gi, int dx, int dy,
     return;
   gp = f->pix + f->goff[gi];
   surf = (uint8_t *)screens[0].data;
+  V_MarkAll();   /* written directly: the hardware renderers re-read it all */
   sx_step = (gw << 16) / dw;
   sy_step = (f->height << 16) / dh;
   x0 = dx < 0 ? 0 : dx;
@@ -2908,6 +2909,7 @@ static void zacs_blit_scaled_indexed(int lump, int dx, int dy, int dw, int dh,
     return;
   }
   surf = (uint8_t *)screens[0].data;
+  V_MarkAll();   /* written directly: the hardware renderers re-read it all */
   sx_step = (sw << 16) / dw;
   sy_step = (sh << 16) / dh;
   x0 = dx < 0 ? 0 : dx;
@@ -2996,6 +2998,7 @@ static void zacs_blit_glyph_scaled(int lump, int dx, int dy, int dw, int dh,
     return;
   }
   surf = (uint8_t *)screens[0].data;
+  V_MarkAll();   /* written directly: the hardware renderers re-read it all */
   sx_step = (sw << 16) / dw;
   sy_step = (sh << 16) / dh;
   x0 = dx < 0 ? 0 : dx;
@@ -3247,7 +3250,7 @@ static void zacs_composite_tail(uint16_t *row, const unsigned *srow,
 static void zacs_composite_scaled(const zacs_scaled_t *sc, int dx, int dy,
                                   int alpha)
 {
-  uint8_t *surf = (uint8_t *)screens[0].data;
+  uint8_t *surf = (V_MarkAll(), (uint8_t *)screens[0].data);
   const int tc = VID_TRUECOLOR;
   int oy, y0, y1;
   if (sc->empty || alpha <= 0)
@@ -3408,6 +3411,7 @@ static void zacs_blit_scaled(int lump, int dx, int dy, int dw, int dh,
   int ox, oy, x0, x1, y0, y1;
   int sx_step, sy_step, sx_start;
   surf    = (uint8_t *)screens[0].data;
+  V_MarkAll();
   sx_step = (aw << 16) / dw;
   sy_step = (ah << 16) / dh;
   x0 = dx < 0 ? 0 : dx;

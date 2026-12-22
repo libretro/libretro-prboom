@@ -95,6 +95,7 @@ typedef struct vk_copy
    unsigned tex;
    VkBuffer src;
    VkDeviceSize offset;
+   unsigned y0, rows;
 } vk_copy_t;
 
 typedef struct vk_grave
@@ -847,19 +848,25 @@ static void *vk_stage_alloc(VkDeviceSize size, VkBuffer *buf, VkDeviceSize *offs
    return (char *)st->b.map + *offset;
 }
 
-static void vk_queue_copy(unsigned tex, const unsigned char *rgba)
+static void vk_queue_copy(unsigned tex, const unsigned char *rgba,
+      unsigned y0, unsigned rows)
 {
    vk_tex_t *t = &vk.tex[tex - 1];
    VkBuffer buf;
    VkDeviceSize off;
-   void *dst = vk_stage_alloc((VkDeviceSize)t->w * t->h * 4, &buf, &off);
+   void *dst;
+   if (y0 >= t->h || rows > t->h - y0)
+      return;
+   dst = vk_stage_alloc((VkDeviceSize)t->w * rows * 4, &buf, &off);
    if (!dst)
       return;
-   memcpy(dst, rgba, (size_t)t->w * t->h * 4);
+   memcpy(dst, rgba, (size_t)t->w * rows * 4);
    vk.copies = (vk_copy_t *)vk_grow(vk.copies, &vk.copy_cap, vk.num_copies + 1, sizeof(vk_copy_t));
    vk.copies[vk.num_copies].tex    = tex;
    vk.copies[vk.num_copies].src    = buf;
    vk.copies[vk.num_copies].offset = off;
+   vk.copies[vk.num_copies].y0     = y0;
+   vk.copies[vk.num_copies].rows   = rows;
    vk.num_copies++;
 }
 
@@ -947,14 +954,15 @@ static unsigned vk_tex_create(unsigned w, unsigned h, const unsigned char *rgba,
          VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
    vk.ntex++;
    if (rgba)
-      vk_queue_copy(vk.ntex, rgba);
+      vk_queue_copy(vk.ntex, rgba, 0, h);
    return vk.ntex;
 }
 
-static void vk_tex_update(unsigned tex, const unsigned char *rgba)
+static void vk_tex_update(unsigned tex, const unsigned char *rgba,
+      unsigned y0, unsigned rows)
 {
    if (tex && tex <= vk.ntex)
-      vk_queue_copy(tex, rgba);
+      vk_queue_copy(tex, rgba, y0, rows);
 }
 
 static int vk_set_capacity(unsigned nv, unsigned ni)
@@ -1074,7 +1082,8 @@ static void vk_frame_end(const hw_frame_t *f)
       region.bufferOffset = vk.copies[i].offset;
       region.imageSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
       region.imageSubresource.layerCount = 1;
-      region.imageExtent.width = t->w; region.imageExtent.height = t->h; region.imageExtent.depth = 1;
+      region.imageOffset.y = (int32_t)vk.copies[i].y0;
+      region.imageExtent.width = t->w; region.imageExtent.height = vk.copies[i].rows; region.imageExtent.depth = 1;
       qvkCmdCopyBufferToImage(cmd, vk.copies[i].src, t->image,
             VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
       vk_barrier(cmd, t->image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,

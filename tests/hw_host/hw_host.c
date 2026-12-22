@@ -11,6 +11,7 @@
  *   hw_host <core> <content> [frames=N] [dump=a,b,c] [out=prefix]
  *           [misses=N] [upscale=WxH] [press=id@frame[+held],...]
  *           [against=prefix] [bar=N] [far=N] [holes=N] [driver=vulkan]
+ *           [rows=N]
  *           [option=value ...]
  *
  * Exits 3 when the core reports more textures made on the draw path, or
@@ -61,6 +62,9 @@ static int driver_vulkan;
 static unsigned dumps[32], num_dumps;
 static const char *out_prefix = "frame";
 static unsigned reported_misses, reported_spills;
+/* rows=N: the most rows of the 2D layer the core may send per frame, on
+ * average, before the run fails */
+static unsigned rows_sent, rows_frames, rows_allowed = ~0u;
 static int saw_report;
 static unsigned up_w, up_h;
 
@@ -100,6 +104,8 @@ static void core_log(enum retro_log_level level, const char *fmt, ...)
       sscanf(p, "textures made on the draw path %u, stream spills %u",
             &reported_misses, &reported_spills);
    }
+   if ((p = strstr(buf, "2D layer: ")) != NULL)
+      sscanf(p, "2D layer: %u rows sent in %u frames", &rows_sent, &rows_frames);
    if (level >= RETRO_LOG_WARN || strstr(buf, "prboom:") || getenv("HOST_VERBOSE"))
       fputs(buf, stderr);
 }
@@ -522,6 +528,8 @@ int main(int argc, char **argv)
          out_prefix = argv[i] + 4;
       else if (!strncmp(argv[i], "misses=", 7))
          misses_allowed = (unsigned)atoi(argv[i] + 7);
+      else if (!strncmp(argv[i], "rows=", 5))
+         rows_allowed = (unsigned)strtoul(argv[i] + 5, NULL, 10);
       else if (!strcmp(argv[i], "driver=vulkan"))
          driver_vulkan = 1;
       else if (!strncmp(argv[i], "against=", 8))
@@ -623,6 +631,13 @@ int main(int argc, char **argv)
    if (have_hw && hw.context_type == RETRO_HW_CONTEXT_VULKAN && !host_vk_stop())
       rc = 3;
 #endif
+   if (have_hw && rows_allowed != ~0u
+         && (!rows_frames || rows_sent / rows_frames > rows_allowed))
+   {
+      fprintf(stderr, "hw_host: %u rows of the 2D layer sent in %u frames (allowed %u a frame)\n",
+            rows_sent, rows_frames, rows_allowed);
+      rc = 3;
+   }
    if (measure_failed)
    {
       fprintf(stderr, "hw_host: a frame measured past its limit\n");

@@ -15,7 +15,9 @@
 # is held up against it frame for frame: the status bar must match to the
 # pixel (a renderer that disturbs the game sends the demo another way),
 # no part of the view may be missing, and no background may show through
-# between polygons.
+# between polygons, and the 2D layer may send only a few rows a frame, not
+# the whole screen.  A scripted run then opens and shuts the menu and the
+# automap and is compared the same way.
 #
 #   make -C tests/hw_host check IWAD=/abs/path/to/freedoom1.wad
 #
@@ -37,6 +39,12 @@ LVP    ?= /usr/share/vulkan/icd.d/lvp_icd.json
 # and lifts to have moved, at a wide view
 LONG      ?= 2032
 LONG_DUMP ?= 1260,1400,1540,1890,2030
+# a new game, then the menu opened and shut and the automap opened and
+# shut: the 2D layer must follow, and the automap must have the lines the
+# view saw
+UI_FRAMES ?= 610
+UI_DUMP   ?= 430,470,530,600
+UI_PRESS  ?= 3@100,8@140,8@180,8@220,8@260,3@400,3@440,2@500,2@560
 SAME      := "prboom-color_format=24bits (truecolor)" prboom-resolution=640x400
 
 all: hw_host
@@ -81,9 +89,17 @@ check: all
 	for r in gl1 arb2 es2 es3 es31 vulkan; do \
 	   VK_ICD_FILENAMES=$(LVP) ./hw_host $(CORE) $(IWAD) frames=$(LONG) dump=$(LONG_DUMP) out=check_cmp \
 	      $(SAME) prboom-renderer=$$r prboom-render_threads=4 misses=0 \
-	      against=check_sw bar=0 far=5 holes=6 2>check.log >check_cmp.txt \
+	      against=check_sw bar=0 far=5 holes=6 rows=40 2>check.log >check_cmp.txt \
 	      || { grep '^against' check_cmp.txt; cat check.log; echo "FAILED: $$r against the software renderer"; exit 1; }; \
 	   grep -c '^against' check_cmp.txt | grep -q '^5$$' || { echo "FAILED: $$r compared too few frames"; exit 1; }; \
+	done; \
+	./hw_host $(CORE) $(IWAD) frames=$(UI_FRAMES) dump=$(UI_DUMP) out=check_uisw $(SAME) press=$(UI_PRESS) \
+	   prboom-renderer=software >/dev/null 2>check.log \
+	   || { cat check.log; echo "FAILED: software reference for the menu and automap"; exit 1; }; \
+	for r in gl1 es3 vulkan; do \
+	   VK_ICD_FILENAMES=$(LVP) ./hw_host $(CORE) $(IWAD) frames=$(UI_FRAMES) dump=$(UI_DUMP) out=check_ui \
+	      $(SAME) press=$(UI_PRESS) prboom-renderer=$$r misses=0 against=check_uisw far=4 2>check.log >check_ui.txt \
+	      || { grep '^against' check_ui.txt; cat check.log; echo "FAILED: $$r with the menu and the automap"; exit 1; }; \
 	done; \
 	echo "hw_host: all renderers passed"
 

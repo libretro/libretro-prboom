@@ -15,6 +15,7 @@
 #include "libretro.h"
 
 #include "hw_local.h"
+
 #include "../doomstat.h"
 #include "../r_main.h"
 #include "../r_state.h"
@@ -69,7 +70,11 @@ static unsigned *frame_i;
 static int frame_started, frame_ok;
 static hw_frame_t frame;
 static unsigned overlay_tex, overlay_w, overlay_h;
-static unsigned char *overlay_rgba;
+static unsigned char *overlay_rgba, *overlay_row;
+/* reported at unload: tests/hw_host holds plain play to a few rows a frame */
+static unsigned overlay_rows_sent, overlay_frames;
+/* view rows the 2D layer drew on since they were last set to the key */
+static unsigned char overlay_unkeyed[MAX_SCREENHEIGHT + 1];
 static float prev_vp[16];
 static int have_prev, reset_pending = 1;
 static unsigned frame_count;
@@ -266,6 +271,8 @@ void HW_Shutdown(void)
    else if (hw_be)
       hw_log("prboom: %s renderer: textures made on the draw path 0, stream spills 0\n",
             hw_be->name);
+   if (hw_be)
+      hw_log("prboom: 2D layer: %u rows sent in %u frames\n", overlay_rows_sent, overlay_frames);
    HW_ContextDestroy();
    HW_SceneFree();
    HW_TexFree();
@@ -514,20 +521,24 @@ void HW_RenderPlayerView(player_t *player)
 
    R_HWSetupFrame(player);
 
-   /* the view's pixels belong to the scene */
-   for (y = 0; y < viewheight; y++)
+   /* the view's pixels belong to the scene: rows something was drawn on
+    * since they were last cleared go back to the key */
+   for (y = 0; y < viewheight && y < MAX_SCREENHEIGHT; y++)
    {
+      int x;
+      if (!overlay_unkeyed[y])
+         continue;
+      overlay_unkeyed[y] = 0;
+      v_row_marks[y]     = 1;
       if (vid_pixelbytes == 2)
       {
          unsigned short *row = (unsigned short *)(screens[0].data + (size_t)y * SCREENPITCH);
-         int x;
          for (x = 0; x < viewwidth; x++)
             row[x] = HW_KEY16;
       }
       else
       {
          unsigned int *row = (unsigned int *)(screens[0].data + (size_t)y * SCREENPITCH);
-         int x;
          for (x = 0; x < viewwidth; x++)
             row[x] = HW_KEY32;
       }
@@ -675,7 +686,9 @@ void HW_RenderPlayerView(player_t *player)
       frame.lightplane[HW_VIEW_SKY][1] = hw_view.fy;
       frame.lightplane[HW_VIEW_SKY][2] = 0.0f;
       frame.lightplane[HW_VIEW_SKY][3] = -(hw_view.fx * hw_view.x + hw_view.fy * hw_view.y);
+      hw_scene_skybox = 1;
       HW_SceneCollect();
+      hw_scene_skybox = 0;
       ctx[0].view = HW_VIEW_SKY;
       HW_SceneSubsectors(&ctx[0], 0, hw_num_vis_subs, 1);
       HW_SceneThings(&ctx[0]);
@@ -716,48 +729,99 @@ static void hw_quad2d(unsigned texref, float x0, float y0, float x1, float y1,
 }
 
 /* the software screen as a texture: the key becomes "see the scene" */
+/* one row of the software screen as R,G,B,A, the key made "see the
+ * scene"; returns whether anything but the key is on it */
+static int hw_overlay_row(unsigned char *d, const void *src, unsigned w)
+{
+   unsigned x, drawn = 0;
+   if (vid_pixelbytes == 2)
+   {
+      const unsigned short *s = (const unsigned short *)src;
+      for (x = 0; x < w; x++, d += 4)
+      {
+         unsigned p = s[x];
+         unsigned a = p == HW_KEY16 ? 0 : 255;
+         d[0] = (unsigned char)(((p >> 11) & 31) * 255 / 31);
+         d[1] = (unsigned char)(((p >> 5) & 63) * 255 / 63);
+         d[2] = (unsigned char)((p & 31) * 255 / 31);
+         d[3] = (unsigned char)a;
+         drawn |= a;
+      }
+   }
+   else
+   {
+      const unsigned int *s = (const unsigned int *)src;
+      for (x = 0; x < w; x++, d += 4)
+      {
+         unsigned p = s[x] & 0x00ffffffu;
+         unsigned a = p == HW_KEY32 ? 0 : 255;
+         d[0] = (unsigned char)(p >> 16);
+         d[1] = (unsigned char)(p >> 8);
+         d[2] = (unsigned char)p;
+         d[3] = (unsigned char)a;
+         drawn |= a;
+      }
+   }
+   return drawn != 0;
+}
+
+/* The software screen as a texture.  Only the rows written since the last
+ * frame are looked at (v_row_marks), and of those only the ones whose
+ * pixels came out different are sent to the renderer; a frame of plain
+ * play touches a few rows of status bar or none at all. */
 static void hw_overlay_update(const void *screen, unsigned w, unsigned h, unsigned pitch)
 {
-   unsigned x, y;
+   unsigned y, run0 = 0, run = 0;
    if (!overlay_tex || overlay_w != w || overlay_h != h)
    {
       free(overlay_rgba);
+      free(overlay_row);
       overlay_rgba = (unsigned char *)calloc((size_t)w * h, 4);
+      overlay_row  = (unsigned char *)malloc((size_t)w * 4);
       overlay_w = w;
       overlay_h = h;
-      overlay_tex = overlay_rgba ? hw_be->tex_create(w, h, overlay_rgba, 0) : 0;
+      overlay_tex = (overlay_rgba && overlay_row) ? hw_be->tex_create(w, h, overlay_rgba, 0) : 0;
+      memset(overlay_unkeyed, 1, sizeof(overlay_unkeyed));
+      V_MarkAll();
    }
    if (!overlay_tex)
       return;
-   for (y = 0; y < h; y++)
+   if (!hw_plain_frame)
+      V_MarkAll();
+   for (y = 0; y < h && y < MAX_SCREENHEIGHT; y++)
    {
       unsigned char *d = overlay_rgba + (size_t)y * w * 4;
-      if (vid_pixelbytes == 2)
+      int changed = 0;
+      if (v_row_marks[y])
       {
-         const unsigned short *s = (const unsigned short *)((const unsigned char *)screen + (size_t)y * pitch);
-         for (x = 0; x < w; x++, d += 4)
+         v_row_marks[y]     = 0;
+         overlay_unkeyed[y] = (unsigned char)hw_overlay_row(overlay_row,
+               (const unsigned char *)screen + (size_t)y * pitch, w);
+         if (memcmp(d, overlay_row, (size_t)w * 4))
          {
-            unsigned p = s[x];
-            d[0] = (unsigned char)(((p >> 11) & 31) * 255 / 31);
-            d[1] = (unsigned char)(((p >> 5) & 63) * 255 / 63);
-            d[2] = (unsigned char)((p & 31) * 255 / 31);
-            d[3] = p == HW_KEY16 ? 0 : 255;
+            memcpy(d, overlay_row, (size_t)w * 4);
+            changed = 1;
          }
       }
-      else
+      if (changed)
       {
-         const unsigned int *s = (const unsigned int *)((const unsigned char *)screen + (size_t)y * pitch);
-         for (x = 0; x < w; x++, d += 4)
-         {
-            unsigned p = s[x] & 0x00ffffffu;
-            d[0] = (unsigned char)(p >> 16);
-            d[1] = (unsigned char)(p >> 8);
-            d[2] = (unsigned char)p;
-            d[3] = p == HW_KEY32 ? 0 : 255;
-         }
+         if (!run)
+            run0 = y;
+         run++;
+      }
+      else if (run)
+      {
+         hw_be->tex_update(overlay_tex, overlay_rgba + (size_t)run0 * w * 4, run0, run);
+         overlay_rows_sent += run;
+         run = 0;
       }
    }
-   hw_be->tex_update(overlay_tex, overlay_rgba);
+   if (run)
+   {
+      hw_be->tex_update(overlay_tex, overlay_rgba + (size_t)run0 * w * 4, run0, run);
+      overlay_rows_sent += run;
+   }
+   overlay_frames++;
 }
 
 static int hw_prim_cmp(const void *pa, const void *pb)

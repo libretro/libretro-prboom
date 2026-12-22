@@ -325,13 +325,20 @@ static unsigned dx11_tex_create(unsigned w, unsigned h, const unsigned char *rgb
 }
 
 /* called inside the frame, with the context held */
-static void dx11_tex_update(unsigned tex, const unsigned char *rgba)
+static void dx11_tex_update(unsigned tex, const unsigned char *rgba,
+      unsigned y0, unsigned rows)
 {
    dx11_tex_t *t;
+   D3D11_BOX box;
    if (!tex || tex > dx.ntex)
       return;
    t = &dx.tex[tex - 1];
-   ID3D11DeviceContext_UpdateSubresource(dx.ctx, (ID3D11Resource *)t->tex, 0, NULL, rgba, t->w * 4, 0);
+   if (y0 >= t->h || rows > t->h - y0)
+      return;
+   box.left = 0;  box.right  = t->w;
+   box.top  = y0; box.bottom = y0 + rows;
+   box.front = 0; box.back   = 1;
+   ID3D11DeviceContext_UpdateSubresource(dx.ctx, (ID3D11Resource *)t->tex, 0, &box, rgba, t->w * 4, 0);
 }
 
 static int dx11_frame_begin(unsigned width, unsigned height,

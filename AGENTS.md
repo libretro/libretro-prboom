@@ -66,6 +66,16 @@ list of batches; a renderer (`hw_gl.c`, `hw_vk.c`, `hw_d3d9.c`,
   software renderer's setup does; `R_HWFinishFrame` gives the game its
   own back on every way out of `HW_RenderPlayerView`. A frame that keeps
   them slows every door and lift and sends demos another way.
+- **The 2D layer costs what changed.** The software screen is the 2D
+  layer's texture; only rows written since the last frame are converted,
+  and only those whose pixels differ are uploaded. The `V_` functions mark
+  the rows they write (`V_MarkRows`); a frame `D_Display` does not flag as
+  plain play (`hw_plain_frame`: no menu, pause or automap) is taken to
+  have changed every row. Anything that writes `screens[0]` directly
+  during plain play must call `V_MarkAll`, or its pixels never reach the
+  screen. The status bar is drawn by its delta path on plain frames.
+- **What the view sees goes on the automap.** `hw_seg_clip` sets
+  `ML_MAPPED` as the software renderer's wall drawing does.
 - **The floor is one mesh.** A subsector's polygon comes from the BSP's
   partitions, but walls stand on the map's vertices, which a node
   builder rounds, and a WAD's node boxes hold the segs alone.

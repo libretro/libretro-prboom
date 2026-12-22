@@ -99,8 +99,10 @@ typedef struct hw_backend
     * miss.  0 on failure. */
    unsigned (*tex_create)(unsigned w, unsigned h, const unsigned char *rgba,
          unsigned flags);
-   /* replace the pixels of a texture of the same size */
-   void (*tex_update)(unsigned tex, const unsigned char *rgba);
+   /* replace rows y0 .. y0 + rows - 1 of a texture; rgba is the first of
+    * them, the texture's width to a row */
+   void (*tex_update)(unsigned tex, const unsigned char *rgba,
+         unsigned y0, unsigned rows);
    /* drop every texture: a new level */
    void (*tex_reset)(void);
    /* size the streams; an event, never a frame */
@@ -162,6 +164,10 @@ struct player_s;
 #else
 /* 1 while a hardware renderer draws the game */
 extern int hw_active;
+/* set by D_Display: this frame's 2D was drawn through the V_ functions
+ * alone, so v_row_marks says which rows of the screen changed.  Any other
+ * frame is taken to have changed all of it. */
+extern int hw_plain_frame;
 enum hw_renderer HW_Renderer(void);
 const hw_backend_t *HW_Select(enum hw_renderer r);
 void HW_ContextReset(void);

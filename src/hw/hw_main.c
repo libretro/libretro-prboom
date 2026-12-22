@@ -209,6 +209,8 @@ void HW_LevelLoaded(void)
    /* HW_TexLevel may have dropped every texture */
    overlay_tex = 0;
    HW_SceneLevel();
+   if (hw_mesh_open)
+      hw_log("prboom: floor mesh: %d open edges\n", hw_mesh_open);
    nv = (unsigned)numsegs * 16u + (unsigned)numsubsectors * 12u + 131072u;
    if (nv > 4u * 1024u * 1024u)
       nv = 4u * 1024u * 1024u;

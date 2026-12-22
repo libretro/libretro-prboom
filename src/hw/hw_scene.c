@@ -50,9 +50,29 @@ extern fixed_t focallength;
 #define WELD_MAP   0.75   /* reach of a map vertex */
 #define WELD_OWN   0.05   /* reach of another polygon's corner */
 #define SNAP_SEG   2.0    /* reach of the end of one of a leaf's own segs */
+#define ADOPT_END  3.0    /* a leaf corner this near a seg end it lacks is that end */
 
 static float *sub_xy;
 static int   *sub_first, *sub_count;
+/* more fans a subsector draws: the slivers the node builder left between
+ * leaves, closed (sub_fill) */
+static int   *sub_extra;                    /* first of a subsector's, or -1 */
+static int   *xf_first, *xf_count, *xf_next;
+static int    xf_n, xf_cap;
+/* the floor mesh's corners that lie along a seg, v1 to v2: the wall is
+ * drawn through them so wall and floor share every vertex */
+static int   *seg_split_first;
+static unsigned char *seg_split_count;
+static float *split_xy;
+static int    split_n, split_cap;
+/* edges the mesh could not close, for the log and tests/hw_host */
+int hw_mesh_open;
+/* segs of polyobjects: they move, and are no part of the mesh */
+static unsigned char *seg_po;
+/* the sectors that meet at each map vertex: a wall is given a vertex at
+ * every height one of them has there, so the walls around a vertex
+ * share their vertical edges piece for piece */
+static int *vs_first, *vs_sec;
 static int    sub_xy_n, sub_xy_cap;
 static unsigned *sec_stamp;
 static unsigned  stamp;
@@ -317,12 +337,524 @@ static int ring_join(const weld_t *w, int n)
    return m > 65000 ? 65000 : m;
 }
 
+/* whether a point is inside the map: a ray from it crosses the map's
+ * one-sided lines an odd number of times */
+static int map_inside(double x, double y)
+{
+   int i, n = 0;
+   for (i = 0; i < numlines; i++)
+   {
+      const line_t *l = &lines[i];
+      double x1, y1, x2, y2;
+      if (l->backsector && l->frontsector)
+         continue;
+      x1 = l->v1->x / 65536.0; y1 = l->v1->y / 65536.0;
+      x2 = l->v2->x / 65536.0; y2 = l->v2->y / 65536.0;
+      if ((y1 > y) == (y2 > y))
+         continue;
+      if (x1 + (y - y1) * (x2 - x1) / (y2 - y1) > x)
+         n++;
+   }
+   return n & 1;
+}
+
+/* a fan around the middle of ring[0..m), for subsector num */
+static void sub_fill(const weld_t *w, int num, const int *ring, int m)
+{
+   double cx = 0.0, cy = 0.0;
+   int i;
+   if (xf_n == xf_cap)
+   {
+      xf_cap   = xf_cap * 2 + 64;
+      xf_first = (int *)realloc(xf_first, sizeof(int) * (size_t)xf_cap);
+      xf_count = (int *)realloc(xf_count, sizeof(int) * (size_t)xf_cap);
+      xf_next  = (int *)realloc(xf_next,  sizeof(int) * (size_t)xf_cap);
+   }
+   if (sub_xy_n + (m + 2) * 2 > sub_xy_cap)
+   {
+      sub_xy_cap = (sub_xy_n + (m + 2) * 2) * 2 + 4096;
+      sub_xy = (float *)realloc(sub_xy, sizeof(float) * (size_t)sub_xy_cap);
+   }
+   for (i = 0; i < m; i++)
+   {
+      cx += w->x[ring[i]];
+      cy += w->y[ring[i]];
+   }
+   xf_first[xf_n] = sub_xy_n / 2;
+   xf_count[xf_n] = m + 2;
+   xf_next[xf_n]  = sub_extra[num];
+   sub_extra[num] = xf_n++;
+   sub_xy[sub_xy_n++] = (float)(cx / m);
+   sub_xy[sub_xy_n++] = (float)(cy / m);
+   for (i = 0; i <= m; i++)
+   {
+      sub_xy[sub_xy_n++] = (float)w->x[ring[i % m]];
+      sub_xy[sub_xy_n++] = (float)w->y[ring[i % m]];
+   }
+}
+
+#define MESH_ROUNDS 6    /* passes at zipping the mesh up */
+#define ZIP_REACH  4.0   /* two ends of a crack this near are one corner */
+#define ZIP_SEG    32.0  /* a corner on a seg's line this near its loose end is that end */
+#define GAP_MAX   48     /* corners in one gap */
+#define POCKET_MAX 384.0 /* how far apart the two sides of a pocket may be */
+#define GAP_WIDE  4.0    /* a gap is a sliver: its area over its length */
+
+/* The mesh, checked and closed.  Every edge of every ring must be
+ * answered by the same edge of a neighbour, run the other way, or lie
+ * along a one-sided wall.
+ *  - a seg takes the corners the ring has between its ends (seg_split):
+ *    the wall is drawn through them;
+ *  - edges nothing answers bound the slivers a node builder's rounding
+ *    leaves between leaves; each sliver is closed with a fan of its own.
+ * What is still unanswered after that is counted (hw_mesh_open). */
+static int sub_close(weld_t *w, const int *vid, const int *fr,
+      const int *fr_first, const int *fr_count, int may_zip)
+{
+   int zipped = 0;
+   unsigned esize = 1024, emask, ssize = 1024, smask;
+   int *ea, *eb, *ewall, *sa, *sb;
+   int *oa, *ob, *osub, *onext, *ohead;
+   char *oused;
+   int total = 0, no = 0, num, i, k, pass;
+
+   for (num = 0; num < numsubsectors; num++)
+      total += fr_count[num];
+   while (esize < (unsigned)(total + 1) * 4u)
+      esize <<= 1;
+   emask = esize - 1;
+   ea    = (int *)malloc(sizeof(int) * esize);
+   eb    = (int *)malloc(sizeof(int) * esize);
+   ewall = (int *)calloc(esize, sizeof(int));
+   oa    = (int *)malloc(sizeof(int) * (size_t)(total + 1));
+   ob    = (int *)malloc(sizeof(int) * (size_t)(total + 1));
+   osub  = (int *)malloc(sizeof(int) * (size_t)(total + 1));
+   onext = (int *)malloc(sizeof(int) * (size_t)(total + 1));
+   ohead = (int *)malloc(sizeof(int) * esize);
+   oused = (char *)calloc((size_t)total + 1, 1);
+   for (i = 0; i < (int)esize; i++)
+      ea[i] = ohead[i] = -1;
+   while (ssize < (unsigned)(numsegs + 1) * 4u)
+      ssize <<= 1;
+   smask = ssize - 1;
+   sa = (int *)malloc(sizeof(int) * ssize);
+   sb = (int *)malloc(sizeof(int) * ssize);
+   for (i = 0; i < (int)ssize; i++)
+      sa[i] = -1;
+   for (k = 0; k < numsegs; k++)
+      if (!segs[k].miniseg && segs[k].linedef && !seg_po[k])
+      {
+         int a = vid[segs[k].v1 - vertexes], b = vid[segs[k].v2 - vertexes];
+         unsigned h = edge_slot(sa, sb, smask, a, b);
+         sa[h] = a; sb[h] = b;
+         h = edge_slot(sa, sb, smask, b, a);
+         sa[h] = b; sb[h] = a;
+      }
+
+   for (num = 0; num < numsubsectors; num++)
+      for (i = 0; i < fr_count[num]; i++)
+      {
+         int a = fr[fr_first[num] + i], b = fr[fr_first[num] + (i + 1) % fr_count[num]];
+         unsigned h = edge_slot(ea, eb, emask, a, b);
+         ea[h] = a; eb[h] = b;
+      }
+
+   /* The segs along the mesh.  Every corner the mesh has on a seg's line
+    * between its ends is found (fin_edge); a ring edge joining two of
+    * them, or one and an end, runs along the wall and is walled; and the
+    * wall is drawn through each corner that such an edge ends at or that
+    * sits right on the line, so wall and floor share every vertex. */
+   split_n = 0;
+   fin_room(2048);
+   for (k = 0; k < numsegs; k++)
+   {
+      const seg_t *seg = &segs[k];
+      int a, b, n, j, steps = 0;
+      double x1, y1, ex, ey, el;
+      seg_split_first[k] = split_n;
+      seg_split_count[k] = 0;
+      if (seg->miniseg || !seg->linedef || seg_po[k])
+         continue;
+      a = vid[seg->v1 - vertexes];
+      b = vid[seg->v2 - vertexes];
+      if (a == b)
+         continue;
+      x1 = w->x[a]; y1 = w->y[a];
+      ex = w->x[b] - x1; ey = w->y[b] - y1;
+      el = sqrt(ex * ex + ey * ey);
+      if (el <= 0.0)
+         continue;
+      n = fin_edge(w, a, b, 250);
+      /* fin_out borrowed: the line's corners, the ends included, and
+       * whether a walled edge touches each */
+      fin_out[0] = a;
+      for (i = 0; i < n; i++)
+         fin_out[i + 1] = fin_cand[i];
+      fin_out[n + 1] = b;
+      for (i = 0; i < n + 2; i++)
+         fin_ring[i] = 0;
+      for (i = 0; i < n + 2; i++)
+         for (j = i + 1; j < n + 2; j++)
+         {
+            unsigned h1 = edge_slot(ea, eb, emask, fin_out[i], fin_out[j]);
+            unsigned h2 = edge_slot(ea, eb, emask, fin_out[j], fin_out[i]);
+            if (ea[h1] >= 0)
+               ewall[h1] |= seg->backsector ? 2 : 1;
+            if (ea[h2] >= 0)
+               ewall[h2] |= seg->backsector ? 2 : 1;
+            if (ea[h1] >= 0 || ea[h2] >= 0)
+               fin_ring[i] = fin_ring[j] = 1;
+         }
+      if (split_n + n * 2 > split_cap)
+      {
+         split_cap = (split_n + n * 2) * 2 + 1024;
+         split_xy  = (float *)realloc(split_xy, sizeof(float) * (size_t)split_cap);
+      }
+      for (i = 1; i <= n && steps < 250; i++)
+      {
+         int q = fin_out[i];
+         double px = w->x[q] - x1, py = w->y[q] - y1;
+         if (!fin_ring[i] && fabs(px * ey - py * ex) / el > WELD_OWN)
+            continue;
+         split_xy[split_n++] = (float)w->x[q];
+         split_xy[split_n++] = (float)w->y[q];
+         steps++;
+      }
+      seg_split_count[k] = (unsigned char)steps;
+   }
+
+   /* edges nothing answers */
+   for (num = 0; num < numsubsectors; num++)
+      for (i = 0; i < fr_count[num]; i++)
+      {
+         int a = fr[fr_first[num] + i], b = fr[fr_first[num] + (i + 1) % fr_count[num]];
+         unsigned h;
+         if (ea[edge_slot(ea, eb, emask, b, a)] >= 0)
+            continue;
+         if (ewall[edge_slot(ea, eb, emask, a, b)] & 1)
+            continue;
+         oa[no] = a; ob[no] = b; osub[no] = num;
+         h = ((unsigned)b * 2654435761u) & emask;
+         onext[no] = ohead[h];
+         ohead[h]  = no++;
+      }
+
+   /* the slivers they bound, each closed with a fan: walked against the
+    * edges' own direction, a gap's boundary comes out as a loop */
+   for (pass = 0; pass < no; pass++)
+   {
+      int loop[GAP_MAX + 2], n = 0, cur, closed = 0;
+      double area = 0.0, len = 0.0;
+      if (oused[pass])
+         continue;
+      oused[pass] = 1;
+      loop[n++] = ob[pass];
+      loop[n++] = oa[pass];
+      cur = oa[pass];
+      while (n < GAP_MAX)
+      {
+         int e, pick = -1;
+         for (e = ohead[((unsigned)cur * 2654435761u) & emask]; e >= 0; e = onext[e])
+            if (!oused[e] && ob[e] == cur)
+            {
+               pick = e;
+               if (oa[e] == loop[0])
+                  break;
+            }
+         if (pick < 0)
+            break;
+         oused[pick] = 1;
+         cur = oa[pick];
+         if (cur == loop[0])
+         {
+            closed = 1;
+            break;
+         }
+         loop[n++] = cur;
+      }
+      /* and the other way from where it began */
+      while (!closed && n < GAP_MAX)
+      {
+         int e, pick = -1;
+         for (e = 0; e < no; e++)
+            if (!oused[e] && oa[e] == loop[0])
+            {
+               pick = e;
+               break;
+            }
+         if (pick < 0)
+            break;
+         oused[pick] = 1;
+         if (ob[pick] == loop[n - 1])
+         {
+            closed = 1;
+            break;
+         }
+         memmove(loop + 1, loop, sizeof(int) * (size_t)n);
+         loop[0] = ob[pick];
+         n++;
+      }
+      /* a run of edges that ends on the two ends of a wall is closed by it */
+      if (!closed && n >= 3
+            && sa[edge_slot(sa, sb, smask, loop[n - 1], loop[0])] >= 0)
+         closed = 1;
+      if (n < 3)
+      {
+         oused[pass] = 2;        /* alone: stays open */
+         continue;
+      }
+      for (i = 0; i < n; i++)
+      {
+         int p = loop[i], q = loop[(i + 1) % n];
+         double dx = w->x[q] - w->x[p], dy = w->y[q] - w->y[p];
+         area += w->x[p] * w->y[q] - w->x[q] * w->y[p];
+         len  += sqrt(dx * dx + dy * dy);
+      }
+      if (len <= 0.0 || (!closed && fabs(area) * 0.5 > GAP_WIDE * len))
+      {
+         /* an open run of edges that is no sliver: left, and counted */
+         oused[pass] = 2;
+         continue;
+      }
+      {
+         /* a leaf the BSP gave no polygon: it belongs where its middle is */
+         int owner = osub[pass];
+         if (closed && fabs(area) * 0.5 > GAP_WIDE * len)
+         {
+            double cx = 0.0, cy = 0.0;
+            for (i = 0; i < n; i++)
+            {
+               cx += w->x[loop[i]];
+               cy += w->y[loop[i]];
+            }
+            owner = (int)(R_PointInSubsector((fixed_t)(cx / n * 65536.0),
+                     (fixed_t)(cy / n * 65536.0)) - subsectors);
+         }
+         sub_fill(w, owner, loop, n);
+      }
+      /* the fan's own edges answer the ones around the gap */
+      for (i = 0; i < n; i++)
+      {
+         unsigned h = edge_slot(ea, eb, emask, loop[i], loop[(i + 1) % n]);
+         if (ea[h] < 0)
+         {
+            ea[h] = loop[i];
+            eb[h] = loop[(i + 1) % n];
+         }
+      }
+   }
+
+   /* An edge still unanswered with a leaf across it that got no polygon:
+    * the leaf was lost to the clipping (its partitions meet in a point, or
+    * its own segs cut it away).  It is given the hull of its segs' ends
+    * and the edge's. */
+   for (i = 0; i < no; i++)
+   {
+      const float *xy;
+      double mx, my, nx, ny, nl;
+      int q, np = 0, nh = 0, pts[GAP_MAX], hull[GAP_MAX], start, cur, j;
+      if (ea[edge_slot(ea, eb, emask, ob[i], oa[i])] >= 0 || sub_count[osub[i]] < 3)
+         continue;
+      xy = sub_xy + sub_first[osub[i]] * 2;
+      mx = (w->x[oa[i]] + w->x[ob[i]]) * 0.5; my = (w->y[oa[i]] + w->y[ob[i]]) * 0.5;
+      nx = -(w->y[ob[i]] - w->y[oa[i]]);      ny = w->x[ob[i]] - w->x[oa[i]];
+      nl = sqrt(nx * nx + ny * ny);
+      if (nl <= 0.0)
+         continue;
+      nx /= nl; ny /= nl;
+      if ((xy[0] - mx) * nx + (xy[1] - my) * ny > 0.0)
+      {
+         nx = -nx; ny = -ny;
+      }
+      q = (int)(R_PointInSubsector((fixed_t)((mx + nx * 0.75) * 65536.0),
+               (fixed_t)((my + ny * 0.75) * 65536.0)) - subsectors);
+      if (q < 0 || q >= numsubsectors || fr_count[q] >= 3 || sub_extra[q] >= 0)
+         continue;
+      pts[np++] = oa[i];
+      pts[np++] = ob[i];
+      for (k = 0; k < subsectors[q].numlines && np + 2 <= GAP_MAX; k++)
+      {
+         int si = subsectors[q].firstline + k;
+         if (segs[si].miniseg || !segs[si].linedef || seg_po[si])
+            continue;
+         pts[np++] = vid[segs[si].v1 - vertexes];
+         pts[np++] = vid[segs[si].v2 - vertexes];
+      }
+      /* the hull, by wrapping */
+      start = 0;
+      for (j = 1; j < np; j++)
+         if (w->x[pts[j]] < w->x[pts[start]]
+               || (w->x[pts[j]] == w->x[pts[start]] && w->y[pts[j]] < w->y[pts[start]]))
+            start = j;
+      cur = start;
+      do
+      {
+         int next = -1;
+         hull[nh++] = pts[cur];
+         for (j = 0; j < np; j++)
+         {
+            double cx, cy, ax2, ay2, cr;
+            if (pts[j] == pts[cur])
+               continue;
+            if (next < 0)
+            {
+               next = j;
+               continue;
+            }
+            ax2 = w->x[pts[next]] - w->x[pts[cur]]; ay2 = w->y[pts[next]] - w->y[pts[cur]];
+            cx  = w->x[pts[j]] - w->x[pts[cur]];    cy  = w->y[pts[j]] - w->y[pts[cur]];
+            cr  = ax2 * cy - ay2 * cx;
+            if (cr < 0.0 || (cr == 0.0 && cx * cx + cy * cy > ax2 * ax2 + ay2 * ay2))
+               next = j;
+         }
+         if (next < 0)
+            break;
+         cur = next;
+      } while (pts[cur] != pts[start] && nh < GAP_MAX);
+      if (nh < 3)
+         continue;
+      sub_fill(w, q, hull, nh);
+      for (j = 0; j < nh; j++)
+      {
+         unsigned h = edge_slot(ea, eb, emask, hull[j], hull[(j + 1) % nh]);
+         if (ea[h] < 0)
+         {
+            ea[h] = hull[j];
+            eb[h] = hull[(j + 1) % nh];
+         }
+         /* either way round answers */
+         h = edge_slot(ea, eb, emask, hull[(j + 1) % nh], hull[j]);
+         if (ea[h] < 0)
+         {
+            ea[h] = hull[(j + 1) % nh];
+            eb[h] = hull[j];
+         }
+      }
+   }
+
+   /* Two unanswered edges facing each other across a pocket of the map
+    * (a door jamb, a step's end) that no leaf's polygon reached: the
+    * pocket between them is closed with a fan. */
+   for (i = 0; i < no; i++)
+   {
+      int j, best = -1, quad[4];
+      double bd = POCKET_MAX * POCKET_MAX;
+      if (ea[edge_slot(ea, eb, emask, ob[i], oa[i])] >= 0)
+         continue;
+      for (j = i + 1; j < no; j++)
+      {
+         double d1x, d1y, d2x, d2y, d, ux, uy, vx, vy;
+         if (ea[edge_slot(ea, eb, emask, ob[j], oa[j])] >= 0)
+            continue;
+         /* run opposite ways, ends across from each other */
+         ux = w->x[ob[i]] - w->x[oa[i]]; uy = w->y[ob[i]] - w->y[oa[i]];
+         vx = w->x[ob[j]] - w->x[oa[j]]; vy = w->y[ob[j]] - w->y[oa[j]];
+         if (ux * vx + uy * vy >= 0.0)
+            continue;
+         d1x = w->x[oa[i]] - w->x[ob[j]]; d1y = w->y[oa[i]] - w->y[ob[j]];
+         d2x = w->x[ob[i]] - w->x[oa[j]]; d2y = w->y[ob[i]] - w->y[oa[j]];
+         d = d1x * d1x + d1y * d1y;
+         if (d2x * d2x + d2y * d2y > d)
+            d = d2x * d2x + d2y * d2y;
+         if (d < bd)
+         {
+            bd = d;
+            best = j;
+         }
+      }
+      if (best < 0)
+         continue;
+      quad[0] = ob[i]; quad[1] = oa[i]; quad[2] = ob[best]; quad[3] = oa[best];
+      {
+         double cx = (w->x[quad[0]] + w->x[quad[1]] + w->x[quad[2]] + w->x[quad[3]]) * 0.25;
+         double cy = (w->y[quad[0]] + w->y[quad[1]] + w->y[quad[2]] + w->y[quad[3]]) * 0.25;
+         int owner;
+         if (!map_inside(cx, cy))
+            continue;
+         owner = (int)(R_PointInSubsector((fixed_t)(cx * 65536.0), (fixed_t)(cy * 65536.0)) - subsectors);
+         sub_fill(w, owner, quad, 4);
+      }
+      for (k = 0; k < 4; k++)
+      {
+         unsigned h = edge_slot(ea, eb, emask, quad[k], quad[(k + 1) % 4]);
+         if (ea[h] < 0)
+         {
+            ea[h] = quad[k];
+            eb[h] = quad[(k + 1) % 4];
+         }
+      }
+   }
+
+   /* still unanswered: two of their ends a step apart are one corner */
+   if (may_zip)
+      for (i = 0; i < no; i++)
+      {
+         int j, e1, e2;
+         if (ea[edge_slot(ea, eb, emask, ob[i], oa[i])] >= 0)
+            continue;
+         for (j = 0; j < no; j++)
+         {
+            if (j == i || ea[edge_slot(ea, eb, emask, ob[j], oa[j])] >= 0)
+               continue;
+            for (e1 = 0; e1 < 2; e1++)
+               for (e2 = 0; e2 < 2; e2++)
+               {
+                  int p = e1 ? ob[i] : oa[i], q = e2 ? ob[j] : oa[j];
+                  double dx, dy;
+                  while (w->rep[p] != p) p = w->rep[p];
+                  while (w->rep[q] != q) q = w->rep[q];
+                  if (p == q || (p < w->n_map && q < w->n_map))
+                     continue;
+                  dx = w->x[p] - w->x[q]; dy = w->y[p] - w->y[q];
+                  if (dx * dx + dy * dy > ZIP_REACH * ZIP_REACH)
+                     continue;
+                  /* the map's vertex stays; of two corners, the first */
+                  if (p >= w->n_map && (q < w->n_map || q < p))
+                     w->rep[p] = q;
+                  else
+                     w->rep[q] = p;
+                  zipped++;
+               }
+         }
+      }
+
+   /* what is left: an edge with the map on its far side is a hole; one
+    * with the void there is where a leaf runs on past the map's walls,
+    * which no partition stops it doing, and shows nothing */
+   hw_mesh_open = 0;
+   for (i = 0; i < no; i++)
+      if (ea[edge_slot(ea, eb, emask, ob[i], oa[i])] < 0)
+      {
+         const float *xy = sub_xy + sub_first[osub[i]] * 2;
+         double mx = (w->x[oa[i]] + w->x[ob[i]]) * 0.5, my = (w->y[oa[i]] + w->y[ob[i]]) * 0.5;
+         double nx = -(w->y[ob[i]] - w->y[oa[i]]), ny = w->x[ob[i]] - w->x[oa[i]];
+         double nl = sqrt(nx * nx + ny * ny);
+         if (nl <= 0.0 || sub_count[osub[i]] < 3)
+            continue;
+         nx /= nl; ny /= nl;
+         /* away from the polygon's own middle */
+         if ((xy[0] - mx) * nx + (xy[1] - my) * ny > 0.0)
+         {
+            nx = -nx; ny = -ny;
+         }
+         if (!map_inside(mx + nx * 0.75, my + ny * 0.75))
+            continue;
+         hw_mesh_open++;
+      }
+
+   free(ea); free(eb); free(ewall); free(sa); free(sb);
+   free(oa); free(ob); free(osub); free(onext); free(ohead); free(oused);
+   return zipped;
+}
+
 static void sub_finish(void)
 {
    weld_t w;
    int total = raw_n / 2, cap = total + numvertexes + 1;
    int *pt_id, *vid, *rg = NULL, *ea, *eb;
-   int rg_n = 0, rg_cap = 0;
+   int *fr = NULL, *fr_first, *fr_count, *rg_first, *rg_count;
+   int round;
+   int rg_n = 0, rg_cap = 0, fr_n = 0, fr_cap = 0;
    unsigned size = 1024, esize = 1024, emask;
    int i, num;
    char *used;
@@ -404,6 +936,50 @@ static void sub_finish(void)
       rg_n += m;
    }
 
+   /* A seg end its own leaf has no corner at: the node builder took the
+    * end to lie on a partition it is only close to, so the leaf's corner
+    * there is where the lines really cross, a step away.  That corner is
+    * the seg's end. */
+   for (num = 0; num < numsubsectors; num++)
+   {
+      const subsector_t *sub = &subsectors[num];
+      const int *ring = rg + sub_first[num];
+      int m = sub_count[num], k, e;
+      for (k = 0; k < sub->numlines && m >= 3; k++)
+      {
+         const seg_t *seg = &segs[sub->firstline + k];
+         if (seg->miniseg || !seg->linedef || seg_po[sub->firstline + k])
+            continue;
+         for (e = 0; e < 2; e++)
+         {
+            int end = vid[(e ? seg->v2 : seg->v1) - vertexes], best = -1;
+            double bd = ADOPT_END * ADOPT_END;
+            for (i = 0; i < m; i++)
+            {
+               int c = ring[i];
+               double dx, dy, d;
+               while (w.rep[c] != c) c = w.rep[c];
+               if (c == end)
+               {
+                  best = -1;
+                  break;
+               }
+               if (c < w.n_map)
+                  continue;
+               dx = w.x[c] - w.x[end]; dy = w.y[c] - w.y[end];
+               d  = dx * dx + dy * dy;
+               if (d < bd)
+               {
+                  bd = d;
+                  best = c;
+               }
+            }
+            if (best >= 0)
+               w.rep[best] = end;
+         }
+      }
+   }
+
    /* a short edge nothing answers is node builder slop: two places a
     * step apart for what is one corner.  Fold it into one. */
    while (esize < (unsigned)(rg_n + numsegs * 2 + 1) * 2u)
@@ -457,15 +1033,30 @@ static void sub_finish(void)
    }
    free(ea); free(eb);
 
-   /* second pass: the rings as they now stand, stored as fans */
+   /* second pass: the rings as they now stand, stored as fans; then the
+    * mesh is checked, and where a crack can be zipped up by taking two
+    * corners for one, that is done and the pass run again */
+   fr_first = (int *)calloc((size_t)numsubsectors + 1, sizeof(int));
+   fr_count = (int *)calloc((size_t)numsubsectors + 1, sizeof(int));
+   rg_first = (int *)malloc(sizeof(int) * ((size_t)numsubsectors + 1));
+   rg_count = (int *)malloc(sizeof(int) * ((size_t)numsubsectors + 1));
+   memcpy(rg_first, sub_first, sizeof(int) * (size_t)numsubsectors);
+   memcpy(rg_count, sub_count, sizeof(int) * (size_t)numsubsectors);
+   for (round = 0; round < MESH_ROUNDS; round++)
+   {
    sub_xy_n = 0;
+   fr_n     = 0;
+   xf_n     = 0;
    for (num = 0; num < numsubsectors; num++)
    {
-      int n, m, first = sub_first[num], count = sub_count[num];
+      int n, m, first = rg_first[num], count = rg_count[num];
       double cx = 0.0, cy = 0.0;
 
       sub_first[num] = sub_xy_n / 2;
       sub_count[num] = 0;
+      sub_extra[num] = -1;
+      fr_first[num]  = fr_n;
+      fr_count[num]  = 0;
       if (count < 3)
          continue;
       fin_room(count + 8);
@@ -473,6 +1064,14 @@ static void sub_finish(void)
       if (n < 3)
          continue;
       m = ring_join(&w, n);
+      if (fr_n + m > fr_cap)
+      {
+         fr_cap = (fr_n + m) * 2 + 4096;
+         fr = (int *)realloc(fr, sizeof(int) * (size_t)fr_cap);
+      }
+      memcpy(fr + fr_n, fin_out, sizeof(int) * (size_t)m);
+      fr_count[num] = m;
+      fr_n += m;
       for (i = 0; i < m; i++)
       {
          cx += w.x[fin_out[i]];
@@ -493,6 +1092,16 @@ static void sub_finish(void)
       }
       sub_count[num] = m + 2;
    }
+   if (!sub_close(&w, vid, fr, fr_first, fr_count, round + 1 < MESH_ROUNDS))
+      break;
+   for (i = 0; i < w.n; i++)
+   {
+      int r = i;
+      while (w.rep[r] != r) r = w.rep[r];
+      w.rep[i] = r;
+   }
+   }
+   free(fr); free(fr_first); free(fr_count); free(rg_first); free(rg_count);
 
    free(w.x); free(w.y); free(w.rep); free(w.next_fine); free(w.next_edge);
    free(w.head_fine); free(w.head_edge); free(pt_id); free(vid); free(used); free(rg);
@@ -574,7 +1183,7 @@ static void sub_leaf(int num, const double *poly, int n)
       double dx = seg->v2->x / 65536.0 - x, dy = seg->v2->y / 65536.0 - y;
       double len = sqrt(dx * dx + dy * dy);
       int m;
-      if (len < 1.0 / 64.0)
+      if (len < 1.0 / 64.0 || seg_po[sub->firstline + i])
          continue;
       /* a little slack, so a seg lying on the leaf's edge cuts nothing */
       m = poly_clip(cur, n, x + dy / len * 0.01, y - dx / len * 0.01, dx, dy, 1, dst);
@@ -607,7 +1216,7 @@ static void sub_leaf(int num, const double *poly, int n)
             double x2 = seg->v2->x / 65536.0, y2 = seg->v2->y / 65536.0;
             double dx = x2 - x1, dy = y2 - y1, len = sqrt(dx * dx + dy * dy);
             double d1, d2;
-            if (len < 1.0 / 64.0)
+            if (len < 1.0 / 64.0 || seg_po[sub->firstline + i])
                continue;
             if (fabs((p[k * 2] - x1) * dy - (p[k * 2 + 1] - y1) * dx) / len > WELD_MAP)
                continue;
@@ -660,6 +1269,16 @@ void HW_SceneFree(void)
    free(sub_xy);       sub_xy = NULL; sub_xy_n = sub_xy_cap = 0;
    free(node_box);     node_box = NULL;
    free(sub_first);    sub_first = NULL;
+   free(sub_extra);    sub_extra = NULL;
+   free(xf_first);     xf_first = NULL;
+   free(xf_count);     xf_count = NULL;
+   free(xf_next);      xf_next = NULL;  xf_n = xf_cap = 0;
+   free(seg_split_first); seg_split_first = NULL;
+   free(seg_split_count); seg_split_count = NULL;
+   free(seg_po);       seg_po = NULL;
+   free(vs_first);     vs_first = NULL;
+   free(vs_sec);       vs_sec = NULL;
+   free(split_xy);     split_xy = NULL; split_n = split_cap = 0;
    free(sub_count);    sub_count = NULL;
    free(sec_stamp);    sec_stamp = NULL;
    free(hw_vis_subs);  hw_vis_subs = NULL;
@@ -677,6 +1296,19 @@ void HW_SceneLevel(void)
    HW_SceneFree();
    sub_first   = (int *)calloc((size_t)numsubsectors + 1, sizeof(int));
    sub_count   = (int *)calloc((size_t)numsubsectors + 1, sizeof(int));
+   sub_extra   = (int *)malloc(sizeof(int) * ((size_t)numsubsectors + 1));
+   seg_split_first = (int *)calloc((size_t)numsegs + 1, sizeof(int));
+   seg_split_count = (unsigned char *)calloc((size_t)numsegs + 1, 1);
+   seg_po          = (unsigned char *)calloc((size_t)numsegs + 1, 1);
+   for (i = 0; polyobjs && i < po_NumPolyobjs; i++)
+   {
+      int k;
+      for (k = 0; k < polyobjs[i].numsegs; k++)
+         if (polyobjs[i].segs[k] >= segs && polyobjs[i].segs[k] < segs + numsegs)
+            seg_po[polyobjs[i].segs[k] - segs] = 1;
+   }
+   for (i = 0; i <= numsubsectors; i++)
+      sub_extra[i] = -1;
    sec_stamp   = (unsigned *)calloc((size_t)numsectors + 1, sizeof(unsigned));
    hw_vis_subs = (int *)malloc(sizeof(int) * ((size_t)numsubsectors + 1));
    stamp = 0;
@@ -697,6 +1329,52 @@ void HW_SceneLevel(void)
    else if (numsubsectors > 0)
       sub_leaf(0, box, 4);
    sub_finish();
+   /* the sectors around each vertex */
+   {
+      int k, pass, *fill;
+      vs_first = (int *)calloc((size_t)numvertexes + 2, sizeof(int));
+      fill     = (int *)calloc((size_t)numvertexes + 2, sizeof(int));
+      vs_sec   = NULL;
+      for (pass = 0; pass < 2; pass++)
+      {
+         for (k = 0; k < numsegs; k++)
+         {
+            int e;
+            if (segs[k].miniseg || !segs[k].linedef || seg_po[k])
+               continue;
+            for (e = 0; e < 4; e++)
+            {
+               const sector_t *sec = (e & 1) ? segs[k].backsector : segs[k].frontsector;
+               int v = (int)(((e & 2) ? segs[k].v2 : segs[k].v1) - vertexes);
+               if (!sec || v < 0 || v >= numvertexes)
+                  continue;
+               if (!pass)
+                  vs_first[v + 1]++;
+               else
+               {
+                  int q, id = (int)(sec - sectors), have = 0;
+                  for (q = vs_first[v]; q < fill[v]; q++)
+                     if (vs_sec[q] == id)
+                        have = 1;
+                  if (!have)
+                     vs_sec[fill[v]++] = id;
+               }
+            }
+         }
+         if (!pass)
+         {
+            for (k = 0; k < numvertexes; k++)
+               vs_first[k + 1] += vs_first[k];
+            vs_sec = (int *)malloc(sizeof(int) * (size_t)(vs_first[numvertexes] + 1));
+            memcpy(fill, vs_first, sizeof(int) * (size_t)(numvertexes + 1));
+         }
+      }
+      /* fill[v] is where vertex v's list ends: fewer than was counted */
+      for (k = 0; k < numvertexes; k++)
+         for (i = fill[k]; i < vs_first[k + 1]; i++)
+            vs_sec[i] = -1;
+      free(fill);
+   }
    if (numnodes > 0)
    {
       fixed_t all[4];
@@ -984,17 +1662,118 @@ typedef struct hw_wallpos
    float x1, y1, x2, y2;
    float u1, u2;      /* texels along the wall */
    float dist;
+   const float *split; /* the floor mesh's corners along it, v1 to v2 */
+   int   nsplit;
+   int   v1, v2;      /* its ends' map vertices, or -1 */
 } hw_wallpos_t;
 
-/* a wall piece between two heights at each end; anchor is the height
- * the texture's first row sits at */
+#define WALL_H 24
+
+/* the heights the sectors at a map vertex have there, strictly between
+ * zb and zt, rising; returns how many */
+static int hw_heights(int v, float x, float y, float zb, float zt, float *out)
+{
+   int i, j, n = 0;
+   fixed_t fx, fy;
+   if (v < 0 || !vs_first || zt - zb < 1.0f / 16.0f)
+      return 0;
+   fx = (fixed_t)(x * 65536.0f);
+   fy = (fixed_t)(y * 65536.0f);
+   for (i = vs_first[v]; i < vs_first[v + 1]; i++)
+   {
+      sector_t tempsec;
+      const sector_t *sec, *f;
+      float z[6];
+      int nz = 0, k;
+      if (vs_sec[i] < 0)
+         continue;
+      sec = &sectors[vs_sec[i]];
+      if (sec->heightsec == -1 && !sec->floor_slope && !sec->ceiling_slope)
+      {
+         /* a plain sector: its two heights, and nothing to work out */
+         z[nz++] = HW_F(sec->floorheight);
+         z[nz++] = HW_F(sec->ceilingheight);
+      }
+      else
+      {
+         z[nz++] = HW_F(P_FloorZAtPoint(sec, fx, fy));
+         z[nz++] = HW_F(P_CeilingZAtPoint(sec, fx, fy));
+         f = R_FakeFlat((sector_t *)sec, &tempsec, NULL, NULL, FALSE);
+         z[nz++] = HW_F(P_FloorZAtPoint(f, fx, fy));
+         z[nz++] = HW_F(P_CeilingZAtPoint(f, fx, fy));
+         f = R_FakeFlat((sector_t *)sec, &tempsec, NULL, NULL, TRUE);
+         z[nz++] = HW_F(P_FloorZAtPoint(f, fx, fy));
+         z[nz++] = HW_F(P_CeilingZAtPoint(f, fx, fy));
+      }
+      for (k = 0; k < nz && n < WALL_H; k++)
+      {
+         if (z[k] <= zb + 1.0f / 64.0f || z[k] >= zt - 1.0f / 64.0f)
+            continue;
+         for (j = 0; j < n; j++)
+            if (out[j] == z[k])
+               break;
+         if (j < n)
+            continue;
+         for (j = n; j > 0 && out[j - 1] > z[k]; j--)
+            out[j] = out[j - 1];
+         out[j] = z[k];
+         n++;
+      }
+   }
+   return n;
+}
+
+/* One stretch of wall between two places along its seg, as a fan around
+ * its middle when it has more than its four corners.  hl and hr are the
+ * extra heights on its left and right edges, rising. */
+static void hw_wall_piece(hw_ctx_t *c, unsigned ref, int state, float dist,
+      float xa, float ya, float xb, float yb, float ua, float ub,
+      float zta, float zba, float ztb, float zbb,
+      const float *hl, int nl, const float *hr, int nr,
+      float anchor, float th, int light, int bright, int alpha)
+{
+   hw_vertex_t *v;
+   int i, n = 0;
+   if (zta < zba) zta = zba;
+   if (ztb < zbb) ztb = zbb;
+   if (!nl && !nr)
+   {
+      v = HW_Alloc(c, ref, state, c->view, 4, dist);
+      if (!v)
+         return;
+      hw_put(v + 0, xa, ya, zta, ua, (anchor - zta) / th, light, bright, alpha);
+      hw_put(v + 1, xa, ya, zba, ua, (anchor - zba) / th, light, bright, alpha);
+      hw_put(v + 2, xb, yb, zbb, ub, (anchor - zbb) / th, light, bright, alpha);
+      hw_put(v + 3, xb, yb, ztb, ub, (anchor - ztb) / th, light, bright, alpha);
+      return;
+   }
+   v = HW_Alloc(c, ref, state, c->view, (unsigned)(nl + nr + 6), dist);
+   if (!v)
+      return;
+   hw_put(v + n++, (xa + xb) * 0.5f, (ya + yb) * 0.5f, (zta + zba + ztb + zbb) * 0.25f,
+         (ua + ub) * 0.5f, (anchor - (zta + zba + ztb + zbb) * 0.25f) / th, light, bright, alpha);
+   hw_put(v + n++, xa, ya, zta, ua, (anchor - zta) / th, light, bright, alpha);
+   for (i = nl - 1; i >= 0; i--)
+      hw_put(v + n++, xa, ya, hl[i], ua, (anchor - hl[i]) / th, light, bright, alpha);
+   hw_put(v + n++, xa, ya, zba, ua, (anchor - zba) / th, light, bright, alpha);
+   hw_put(v + n++, xb, yb, zbb, ub, (anchor - zbb) / th, light, bright, alpha);
+   for (i = 0; i < nr; i++)
+      hw_put(v + n++, xb, yb, hr[i], ub, (anchor - hr[i]) / th, light, bright, alpha);
+   hw_put(v + n++, xb, yb, ztb, ub, (anchor - ztb) / th, light, bright, alpha);
+   v[n] = v[1];
+}
+
+/* A wall, drawn so that it shares every vertex with what it touches: it
+ * runs through the floor mesh's corners along its seg, and at its two
+ * ends has a vertex at each height the sectors meeting there have. */
 static void hw_wall(hw_ctx_t *c, const hw_wallpos_t *w, int tex, int state,
       float zt1, float zb1, float zt2, float zb2, float anchor,
       int light, int alpha)
 {
    unsigned ref;
-   float tw, th;
-   hw_vertex_t *v;
+   float tw, th, hl[WALL_H], hr[WALL_H];
+   float dx = w->x2 - w->x1, dy = w->y2 - w->y1, len2 = dx * dx + dy * dy;
+   int layer, layers = 1, bright_tex = 0;
 
    if (tex <= 0 || tex >= numtextures)
       return;
@@ -1004,24 +1783,48 @@ static void hw_wall(hw_ctx_t *c, const hw_wallpos_t *w, int tex, int state,
    if (zt2 < zb2) zt2 = zb2;
    ref = HW_TEXREF(HW_TK_WALL, tex);
    HW_TexSize(ref, &tw, &th);
-   v = HW_Alloc(c, ref, state, c->view, 4, w->dist);
-   if (!v)
-      return;
-   hw_put(v + 0, w->x1, w->y1, zt1, w->u1 / tw, (anchor - zt1) / th, light, 0, alpha);
-   hw_put(v + 1, w->x1, w->y1, zb1, w->u1 / tw, (anchor - zb1) / th, light, 0, alpha);
-   hw_put(v + 2, w->x2, w->y2, zb2, w->u2 / tw, (anchor - zb2) / th, light, 0, alpha);
-   hw_put(v + 3, w->x2, w->y2, zt2, w->u2 / tw, (anchor - zt2) / th, light, 0, alpha);
    /* brightmapped texels again, on top, at full brightness */
    if ((state == HW_ST_OPAQUE || state == HW_ST_MASKED) && U_BrightmaskForTexture(tex))
    {
-      v = HW_Alloc(c, HW_TEXREF(HW_TK_WALLBRIGHT, tex), HW_ST_TRANS, c->view, 4, w->dist);
-      if (!v)
-         return;
-      hw_put(v + 0, w->x1, w->y1, zt1, w->u1 / tw, (anchor - zt1) / th, 255, 255, 255);
-      hw_put(v + 1, w->x1, w->y1, zb1, w->u1 / tw, (anchor - zb1) / th, 255, 255, 255);
-      hw_put(v + 2, w->x2, w->y2, zb2, w->u2 / tw, (anchor - zb2) / th, 255, 255, 255);
-      hw_put(v + 3, w->x2, w->y2, zt2, w->u2 / tw, (anchor - zt2) / th, 255, 255, 255);
+      layers = 2;
+      bright_tex = 1;
    }
+   for (layer = 0; layer < layers; layer++)
+   {
+      unsigned r = layer ? HW_TEXREF(HW_TK_WALLBRIGHT, tex) : ref;
+      int st = layer ? HW_ST_TRANS : state;
+      int li = layer ? 255 : light, br = layer ? 255 : 0, al = layer ? 255 : alpha;
+      float xa = w->x1, ya = w->y1, ta = 0.0f;
+      int i;
+      for (i = 0; i <= w->nsplit; i++)
+      {
+         float xb, yb, tb, zta, zba, ztb, zbb;
+         int nl = 0, nr = 0;
+         if (i < w->nsplit)
+         {
+            xb = w->split[i * 2];
+            yb = w->split[i * 2 + 1];
+            tb = len2 > 0.0f ? ((xb - w->x1) * dx + (yb - w->y1) * dy) / len2 : 1.0f;
+            if (tb <= ta || tb >= 1.0f)
+               continue;
+         }
+         else
+         {
+            xb = w->x2; yb = w->y2; tb = 1.0f;
+         }
+         zta = zt1 + (zt2 - zt1) * ta; zba = zb1 + (zb2 - zb1) * ta;
+         ztb = zt1 + (zt2 - zt1) * tb; zbb = zb1 + (zb2 - zb1) * tb;
+         if (ta == 0.0f)
+            nl = hw_heights(w->v1, xa, ya, zba, zta, hl);
+         if (tb == 1.0f)
+            nr = hw_heights(w->v2, xb, yb, zbb, ztb, hr);
+         hw_wall_piece(c, r, st, w->dist, xa, ya, xb, yb,
+               (w->u1 + (w->u2 - w->u1) * ta) / tw, (w->u1 + (w->u2 - w->u1) * tb) / tw,
+               zta, zba, ztb, zbb, hl, nl, hr, nr, anchor, th, li, br, al);
+         xa = xb; ya = yb; ta = tb;
+      }
+   }
+   (void)bright_tex;
 }
 
 static float hw_min(float a, float b) { return a < b ? a : b; }
@@ -1053,6 +1856,18 @@ static void hw_seg(hw_ctx_t *c, const seg_t *seg, const sector_t *front)
    mx = (w.x1 + w.x2) * 0.5f - hw_view.x;
    my = (w.y1 + w.y2) * 0.5f - hw_view.y;
    w.dist = mx * hw_view.fx + my * hw_view.fy;
+   w.split  = NULL;
+   w.nsplit = 0;
+   w.v1 = w.v2 = -1;
+   if (seg >= segs && seg < segs + numsegs && !seg_po[seg - segs])
+   {
+      w.split  = split_xy + seg_split_first[seg - segs];
+      w.nsplit = seg_split_count[seg - segs];
+      w.v1 = (int)(seg->v1 - vertexes);
+      w.v2 = (int)(seg->v2 - vertexes);
+      if (w.v1 < 0 || w.v1 >= numvertexes) w.v1 = -1;
+      if (w.v2 < 0 || w.v2 >= numvertexes) w.v2 = -1;
+   }
    rowoff = HW_F(side->rowoffset);
 
    light = front->lightlevel + (hw_view.extralight << 4);
@@ -1171,11 +1986,10 @@ static void hw_seg(hw_ctx_t *c, const seg_t *seg, const sector_t *front)
 }
 
 /* a subsector's polygon at a plane's height */
-static void hw_plane(hw_ctx_t *c, int num, const sector_t *sec, int ceiling,
+static void hw_plane_fan(hw_ctx_t *c, const float *xy, int n, const sector_t *sec, int ceiling,
       int pic, int light, fixed_t xoffs, fixed_t yoffs, int state, int alpha)
 {
-   int n = sub_count[num], i;
-   const float *xy = sub_xy + sub_first[num] * 2;
+   int i;
    const secplane_t *slope = ceiling ? sec->ceiling_slope : sec->floor_slope;
    float h = HW_F(ceiling ? sec->ceilingheight : sec->floorheight);
    float tw, th, ox = HW_F(xoffs), oy = HW_F(yoffs);
@@ -1217,6 +2031,19 @@ static void hw_plane(hw_ctx_t *c, int num, const sector_t *sec, int ceiling,
          b[i].r = hw_view.cm[0]; b[i].g = hw_view.cm[1]; b[i].b = hw_view.cm[2];
       }
    }
+}
+
+/* a subsector's floor or ceiling: its polygon, and the slivers closed
+ * beside it */
+static void hw_plane(hw_ctx_t *c, int num, const sector_t *sec, int ceiling,
+      int pic, int light, fixed_t xoffs, fixed_t yoffs, int state, int alpha)
+{
+   int f;
+   hw_plane_fan(c, sub_xy + sub_first[num] * 2, sub_count[num], sec, ceiling,
+         pic, light, xoffs, yoffs, state, alpha);
+   for (f = sub_extra[num]; f >= 0; f = xf_next[f])
+      hw_plane_fan(c, sub_xy + xf_first[f] * 2, xf_count[f], sec, ceiling,
+            pic, light, xoffs, yoffs, state, alpha);
 }
 
 void HW_SceneSubsectors(hw_ctx_t *c, int first, int last, int step)

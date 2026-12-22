@@ -76,14 +76,21 @@ list of batches; a renderer (`hw_gl.c`, `hw_vk.c`, `hw_d3d9.c`,
   screen. The status bar is drawn by its delta path on plain frames.
 - **What the view sees goes on the automap.** `hw_seg_clip` sets
   `ML_MAPPED` as the software renderer's wall drawing does.
-- **The floor is one mesh.** A subsector's polygon comes from the BSP's
-  partitions, but walls stand on the map's vertices, which a node
-  builder rounds, and a WAD's node boxes hold the segs alone.
-  `sub_finish` welds the polygons' corners, pulls them onto the map's
-  vertices, gives an edge every corner that lies on it and stores each
-  polygon as a fan around its middle; the walk tests boxes made from the
-  polygons (`node_box`), never `node->bbox`. A polygon drawn from raw
-  partition corners leaves pinholes the background shows through.
+- **The floor is one mesh, and the walls stand on it.** A subsector's
+  polygon comes from the BSP's partitions, but walls stand on the map's
+  vertices, which a node builder rounds, and a WAD's node boxes hold the
+  segs alone. `sub_finish` welds the polygons' corners, pulls them onto
+  the map's vertices, gives an edge every corner that lies on it and
+  stores each polygon as a fan around its middle; `sub_close` then checks
+  that every edge is answered by a neighbour's or lies along a one-sided
+  wall, zips up what is not (two corners a step apart taken for one) and
+  closes what is left with fans of its own. A wall is drawn through the
+  mesh's corners along its seg (`seg_split`) and has a vertex at every
+  height the sectors at its ends have (`hw_heights`), so no surface has a
+  vertex in the middle of another's edge. The walk tests boxes made from
+  the polygons (`node_box`), never `node->bbox`. A level whose mesh still
+  has an open edge is logged (`floor mesh: N open edges`) and fails
+  `tests/hw_host`.
 - **The gate.** Any change under `src/hw`, or to the glue in
   `libretro/libretro.c`: `make -C tests/hw_host check IWAD=...` on Mesa's
   software drivers (it also plays the demos on every renderer beside the

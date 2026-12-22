@@ -66,6 +66,8 @@ static unsigned reported_misses, reported_spills;
  * average, before the run fails */
 static unsigned rows_sent, rows_frames, rows_allowed = ~0u;
 static int saw_report;
+/* a level whose floor mesh did not close: fails a run given misses= */
+static int saw_open_mesh;
 static unsigned up_w, up_h;
 
 /* GL */
@@ -104,6 +106,8 @@ static void core_log(enum retro_log_level level, const char *fmt, ...)
       sscanf(p, "textures made on the draw path %u, stream spills %u",
             &reported_misses, &reported_spills);
    }
+   if (strstr(buf, "floor mesh: "))
+      saw_open_mesh = 1;
    if ((p = strstr(buf, "2D layer: ")) != NULL)
       sscanf(p, "2D layer: %u rows sent in %u frames", &rows_sent, &rows_frames);
    if (level >= RETRO_LOG_WARN || strstr(buf, "prboom:") || getenv("HOST_VERBOSE"))
@@ -636,6 +640,11 @@ int main(int argc, char **argv)
    {
       fprintf(stderr, "hw_host: %u rows of the 2D layer sent in %u frames (allowed %u a frame)\n",
             rows_sent, rows_frames, rows_allowed);
+      rc = 3;
+   }
+   if (have_hw && misses_allowed != ~0u && saw_open_mesh)
+   {
+      fprintf(stderr, "hw_host: a level's floor mesh has open edges\n");
       rc = 3;
    }
    if (measure_failed)

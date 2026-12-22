@@ -96,6 +96,9 @@ void HW_SceneFree(void);
 /* set while the skybox's own view is collected: what it sees is not the
  * player's, and stays off the automap */
 extern int hw_scene_skybox;
+/* edges of the floor mesh nothing answers, with the map and not the void
+ * beyond them, after a level's mesh is made: 0 is a closed mesh */
+extern int hw_mesh_open;
 void HW_SceneCollect(void);
 extern int *hw_vis_subs;
 extern int hw_num_vis_subs;

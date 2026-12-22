@@ -8,7 +8,8 @@
 # spills its streams; the three GLSL modes must draw the same frame, and
 # so must two runs of one mode.  The Vulkan run also stands in for the
 # frontend's temporal upscaler and fails on a frame handed over without
-# its depth and motion vectors.  A WAD with no patch names (Hexen's
+# its depth and motion vectors.  Auto must pick Vulkan on a frontend
+# whose driver is Vulkan and that will not change drivers.  A WAD with no patch names (Hexen's
 # Deathkings loaded without its base game) must be refused, not crash.
 # Last, every renderer plays the demos beside the software renderer and
 # is held up against it frame for frame: the status bar must match to the
@@ -68,6 +69,9 @@ check: all
 	   || { cat check.log; echo "FAILED: vulkan under the upscaler"; exit 1; }; \
 	grep -q '^upscaler: $(FRAMES) frames with inputs, 0 ' check_up.txt \
 	   || { echo "FAILED: frames reached the upscaler without their inputs"; exit 1; }; \
+	VK_ICD_FILENAMES=$(LVP) ./hw_host $(CORE) $(IWAD) frames=$(FRAMES) driver=vulkan misses=0 \
+	   2>&1 | grep -q 'prboom: Vulkan renderer:' \
+	   || { echo "FAILED: Auto on a Vulkan frontend that will not change drivers did not draw with Vulkan"; exit 1; }; \
 	./hw_host mkwad=check_nopnames.wad; \
 	rc=0; ./hw_host $(CORE) check_nopnames.wad frames=2 2>check.log >/dev/null || rc=$$?; \
 	[ $$rc = 2 ] || { cat check.log; echo "FAILED: a WAD with no PNAMES must fail to load, not crash (exit $$rc)"; exit 1; }; \

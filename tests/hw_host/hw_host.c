@@ -10,7 +10,7 @@
  *
  *   hw_host <core> <content> [frames=N] [dump=a,b,c] [out=prefix]
  *           [misses=N] [upscale=WxH] [press=id@frame[+held],...]
- *           [against=prefix] [bar=N] [far=N] [holes=N]
+ *           [against=prefix] [bar=N] [far=N] [holes=N] [driver=vulkan]
  *           [option=value ...]
  *
  * Exits 3 when the core reports more textures made on the draw path, or
@@ -57,6 +57,7 @@ static struct retro_hw_render_callback hw;
 static int have_hw;
 static enum retro_pixel_format pixfmt = RETRO_PIXEL_FORMAT_0RGB1555;
 static unsigned frame_no, frames = 600;
+static int driver_vulkan;
 static unsigned dumps[32], num_dumps;
 static const char *out_prefix = "frame";
 static unsigned reported_misses, reported_spills;
@@ -153,6 +154,8 @@ static bool environment(unsigned cmd, void *data)
             return true;
          }
 #endif
+         if (driver_vulkan)
+            return false;
          if (cb->context_type != RETRO_HW_CONTEXT_OPENGL
                && cb->context_type != RETRO_HW_CONTEXT_OPENGL_CORE
                && cb->context_type != RETRO_HW_CONTEXT_OPENGLES2
@@ -166,8 +169,10 @@ static bool environment(unsigned cmd, void *data)
          return true;
       }
       case RETRO_ENVIRONMENT_GET_PREFERRED_HW_RENDER:
-         *(unsigned *)data = RETRO_HW_CONTEXT_OPENGL_CORE;
-         return true;
+         /* driver=vulkan: RetroArch on its Vulkan driver with driver
+          * switching off, which names the driver and returns false */
+         *(unsigned *)data = driver_vulkan ? RETRO_HW_CONTEXT_VULKAN : RETRO_HW_CONTEXT_OPENGL_CORE;
+         return !driver_vulkan;
 #ifdef HOST_VULKAN
       case RETRO_ENVIRONMENT_GET_HW_RENDER_INTERFACE:
          if (have_hw && hw.context_type == RETRO_HW_CONTEXT_VULKAN)
@@ -517,6 +522,8 @@ int main(int argc, char **argv)
          out_prefix = argv[i] + 4;
       else if (!strncmp(argv[i], "misses=", 7))
          misses_allowed = (unsigned)atoi(argv[i] + 7);
+      else if (!strcmp(argv[i], "driver=vulkan"))
+         driver_vulkan = 1;
       else if (!strncmp(argv[i], "against=", 8))
          against = argv[i] + 8;
       else if (!strncmp(argv[i], "bar=", 4))

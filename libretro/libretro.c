@@ -1644,9 +1644,12 @@ static void hw_negotiate(void)
    {
       /* the one that matches the frontend's video driver; asking for any
        * other could make the frontend change drivers.  A frontend that
-       * names none is offered OpenGL, newest first. */
-      unsigned pref = RETRO_HW_CONTEXT_NONE;
-      if (!environ_cb(RETRO_ENVIRONMENT_GET_PREFERRED_HW_RENDER, &pref))
+       * does not answer at all is offered OpenGL, newest first. */
+      unsigned pref = RETRO_HW_CONTEXT_DUMMY;
+      /* the answer counts whatever the call returns: a frontend that
+       * will not change drivers names its driver and returns false */
+      environ_cb(RETRO_ENVIRONMENT_GET_PREFERRED_HW_RENDER, &pref);
+      if (pref == RETRO_HW_CONTEXT_DUMMY)
          pref = RETRO_HW_CONTEXT_OPENGL_CORE;
       switch (pref)
       {

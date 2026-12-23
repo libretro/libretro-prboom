@@ -563,6 +563,36 @@ int main(int argc, char **argv)
       fclose(f);
       return 0;
    }
+   /* mkglow=<path>: writes a PWAD whose GLDEFS makes common floors,
+    * ceilings and wall textures of the first episode glow, for the run
+    * with glowing flats and walls */
+   if (argc == 2 && !strncmp(argv[1], "mkglow=", 7))
+   {
+      static const char text[] =
+         "glow\n{\n"
+         "  flats { FLOOR4_8 FLAT19 NUKAGE1 }\n"
+         "  walls { STARTAN2 BROWN96 DOORSTOP }\n"
+         "  texture \"FLOOR5_2\", \"ff6020\", 96\n"
+         "  texture \"CEIL5_1\", \"2040ff\", 48\n"
+         "}\n";
+      uint32_t len = (uint32_t)(sizeof(text) - 1);
+      unsigned char dir[16];
+      uint32_t v;
+      FILE *f = fopen(argv[1] + 7, "wb");
+      if (!f)
+         return 2;
+      fwrite("PWAD", 1, 4, f);
+      v = 1;          fwrite(&v, 4, 1, f);
+      v = 12 + len;   fwrite(&v, 4, 1, f);
+      fwrite(text, 1, len, f);
+      memset(dir, 0, sizeof(dir));
+      v = 12;         memcpy(dir, &v, 4);
+      memcpy(dir + 4, &len, 4);
+      memcpy(dir + 8, "GLDEFS", 6);
+      fwrite(dir, 1, sizeof(dir), f);
+      fclose(f);
+      return 0;
+   }
    if (argc < 3)
    {
       fprintf(stderr, "usage: hw_host <core> <content> [frames=N] [dump=a,b] [out=prefix] [option=value]\n");

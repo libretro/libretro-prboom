@@ -43,6 +43,12 @@ LONG_DUMP ?= 1260,1400,1540,1890,2030
 # lights drawn the frames are 105 and 155 per mille away from software's,
 # with them 69 at most, and that is a monster's sprite seen close
 LIGHT_FAR ?= 85
+# with floors, ceilings and wall textures that glow: without the glow
+# drawn the first frame is 85 per mille away from software's, with it 3
+# at most.  A pool on a ledge seen edge-on is a row of bright pixels
+# software's spans leave out, which the count of holes takes for cracks.
+GLOW_FAR   ?= 10
+GLOW_HOLES ?= 24
 # a new game, then the menu opened and shut and the automap opened and
 # shut: the 2D layer must follow, and the automap must have the lines the
 # view saw
@@ -119,6 +125,18 @@ check: all
 	      || { grep '^against' check_cmp.txt; cat check.log; echo "FAILED: $$r against the software renderer, dynamic lights"; exit 1; }; \
 	   grep -c '^against' check_cmp.txt | grep -q '^5$$' || { echo "FAILED: $$r compared too few frames"; exit 1; }; \
 	done; \
+	./hw_host mkglow=check_glow.wad; \
+	printf '%s\n%s\n' "$(abspath $(IWAD))" check_glow.wad > check_glow.m3u; \
+	./hw_host $(CORE) check_glow.m3u frames=$(LONG) dump=$(LONG_DUMP) out=check_gsw $(SAME) \
+	   prboom-renderer=software >/dev/null 2>check.log \
+	   || { cat check.log; echo "FAILED: software reference, glowing flats and walls"; exit 1; }; \
+	for r in gl1 arb2 es2 es3 es31 vulkan; do \
+	   VK_ICD_FILENAMES=$(LVP) ./hw_host $(CORE) check_glow.m3u frames=$(LONG) dump=$(LONG_DUMP) out=check_gcmp \
+	      $(SAME) prboom-renderer=$$r prboom-render_threads=4 misses=0 \
+	      against=check_gsw bar=0 far=$(GLOW_FAR) holes=$(GLOW_HOLES) 2>check.log >check_cmp.txt \
+	      || { grep '^against' check_cmp.txt; cat check.log; echo "FAILED: $$r against the software renderer, glowing flats and walls"; exit 1; }; \
+	   grep -c '^against' check_cmp.txt | grep -q '^5$$' || { echo "FAILED: $$r compared too few frames"; exit 1; }; \
+	done; \
 	./hw_host $(CORE) $(IWAD) frames=$(UI_FRAMES) dump=$(UI_DUMP) out=check_uisw $(SAME) press=$(UI_PRESS) \
 	   prboom-renderer=software >/dev/null 2>check.log \
 	   || { cat check.log; echo "FAILED: software reference for the menu and automap"; exit 1; }; \
@@ -131,7 +149,7 @@ check: all
 
 clean:
 	rm -f hw_host check_*.ppm check_*.txt check.log check_nopnames.wad \
-	   check_lights.wad check_lights.m3u
-	rm -rf check_nopnames check_lights
+	   check_lights.wad check_lights.m3u check_glow.wad check_glow.m3u
+	rm -rf check_nopnames check_lights check_glow
 
 .PHONY: all check clean

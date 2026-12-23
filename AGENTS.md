@@ -127,8 +127,17 @@ falloff. No renderer knows of it. A sprite takes the boost and the hue
 through its own texture, which is paler than the flat colour software
 adds.
 
+GLDEFS glow goes the same way (`hw_glow_wall`, `hw_glow_plane`): a
+glowing flat's fade up the walls of its sector and a glowing wall's
+pool on the planes beside it are fans of added light, and the glowing
+surface itself is drawn at full brightness. The glow tables are made
+in `HW_SceneLevel` and only read while drawing, from any thread
+(`R_GlowLinesAt`, `R_GlowLineGet`). What glow adds is scaled to the
+output's channels (`VID_CMAX_*`) in software, so 16-bit, 24-bit and
+the hardware renderers show the same strength.
+
 What the hardware renderers do not draw yet, and software does: sector
-and line portals, voxels, glowing flats, the screen wipe and HDR output
+and line portals, voxels, the screen wipe and HDR output
 (Color Format's HDR entry gives way to 24-bit while a hardware renderer
 draws). A Boom colormap is drawn as the colour that best
 fits it, not through the map itself. Each is a renderer feature to add

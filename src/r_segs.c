@@ -754,9 +754,10 @@ static void R_GlowBandBoost(int wz, int *ll, int *tr, int *tg, int *tb)
       {
          int w = ((seg_glow_fh - dz) << 8) / seg_glow_fh;   /* 0..256 */
          *ll += (176 * w) >> 8;
-         *tr += (seg_glow_fr * w) >> 1;   /* w/256 * col * 128, tint units */
-         *tg += (seg_glow_fg * w) >> 1;
-         *tb += (seg_glow_fb * w) >> 1;
+         /* half the colour at the flat, in the output's channels */
+         *tr += (seg_glow_fr * w * VID_CMAX_R / 255) >> 1;
+         *tg += (seg_glow_fg * w * VID_CMAX_G / 255) >> 1;
+         *tb += (seg_glow_fb * w * VID_CMAX_B / 255) >> 1;
       }
    }
    if (seg_glow_c)
@@ -766,9 +767,9 @@ static void R_GlowBandBoost(int wz, int *ll, int *tr, int *tg, int *tb)
       {
          int w = ((seg_glow_ch - dz) << 8) / seg_glow_ch;
          *ll += (176 * w) >> 8;
-         *tr += (seg_glow_cr * w) >> 1;
-         *tg += (seg_glow_cg * w) >> 1;
-         *tb += (seg_glow_cb * w) >> 1;
+         *tr += (seg_glow_cr * w * VID_CMAX_R / 255) >> 1;
+         *tg += (seg_glow_cg * w * VID_CMAX_G / 255) >> 1;
+         *tb += (seg_glow_cb * w * VID_CMAX_B / 255) >> 1;
       }
    }
 }

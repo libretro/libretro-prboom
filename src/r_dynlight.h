@@ -46,6 +46,13 @@ int R_PlaneRowBoost(int wx, int wy);
  * collection by plane height, per-row conservative filter, per-chunk
  * point-to-segment boost.  Call GlowRowBoost after RowBoost (tint zeroing). */
 int R_SectorWallGlow(int secnum);
+/* the same lines for a renderer that draws the pools as geometry: built
+ * once a level (R_GlowLinesBuild), then only read, from any thread */
+void R_GlowLinesBuild(void);
+int  R_GlowLinesAt(int planez, int *first);
+void R_GlowLineGet(int at, float *seg, float *reach, float *strength,
+                   float *rgb);
+int  R_GlowSector(int secnum);
 int R_PlaneGlowPrepare(int planez);
 int R_PlaneGlowRowPrepare(int ax, int ay, int bx, int by);
 int R_PlaneGlowRowBoost(int wx, int wy);

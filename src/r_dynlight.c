@@ -431,7 +431,7 @@ typedef struct
   int x1, y1, x2, y2;         /* map units */
   int fz, cz;                 /* facing sector's floor/ceiling z */
   int h;                      /* glow pool distance (def height) */
-  int cr, cg, cb;             /* chroma, 565 channel units */
+  int cr, cg, cb;             /* hue, each channel of 255 */
 } glow_line_t;
 
 #define GLOW_LINE_STRENGTH 176
@@ -494,9 +494,10 @@ static void glow_line_add(const line_t *ln, const sector_t *sec,
   g->fz = sec->floorheight   >> FRACBITS;
   g->cz = sec->ceilingheight >> FRACBITS;
   g->h  = U_GlowHeight(gd);
-  g->cr = ((r - mn) * 31 + 127) / 255;
-  g->cg = ((gg - mn) * 63 + 127) / 255;
-  g->cb = ((b - mn) * 31 + 127) / 255;
+  /* the hue, of 255: scaled to the output's channels where it is added */
+  g->cr = r - mn;
+  g->cg = gg - mn;
+  g->cb = b - mn;
 }
 
 static void glow_lines_build(void)
@@ -549,6 +550,52 @@ static void glow_lines_build(void)
   }
   if (num_glow_zindex > 1)
     qsort(glow_zindex, num_glow_zindex, sizeof(*glow_zindex), glow_zent_cmp);
+}
+
+/* For a renderer that draws the pools itself, from any thread: the list
+ * is made here, once a level, and only read after. */
+void R_GlowLinesBuild(void)
+{
+  if (U_GlowWallsPresent())
+    glow_lines_build();
+  else
+    num_glow_lines = num_glow_zindex = 0;
+}
+
+/* the glowing lines that pool at this height: how many, and the first */
+int R_GlowLinesAt(int planez, int *first)
+{
+  int lo = 0, hi = num_glow_zindex, n = 0;
+  while (lo < hi)
+  {
+    int mid = (lo + hi) >> 1;
+    if (glow_zindex[mid].z < planez) lo = mid + 1; else hi = mid;
+  }
+  *first = lo;
+  while (lo + n < num_glow_zindex && glow_zindex[lo + n].z == planez)
+    n++;
+  return n;
+}
+
+/* one of them: its ends, how far it reaches, the light level it adds at
+ * the line and its hue, each channel 0 to 1 */
+void R_GlowLineGet(int at, float *seg, float *reach, float *strength,
+                   float *rgb)
+{
+  const glow_line_t *g = &glow_lines[glow_zindex[at].idx];
+  seg[0] = (float) g->x1; seg[1] = (float) g->y1;
+  seg[2] = (float) g->x2; seg[3] = (float) g->y2;
+  *reach    = (float) g->h;
+  *strength = (float) GLOW_LINE_STRENGTH;
+  rgb[0] = (float) g->cr * (1.0f / 255.0f);
+  rgb[1] = (float) g->cg * (1.0f / 255.0f);
+  rgb[2] = (float) g->cb * (1.0f / 255.0f);
+}
+
+int R_GlowSector(int secnum)
+{
+  return (unsigned) secnum < (unsigned) glow_sector_n
+      && num_glow_lines && glow_sector_flag[secnum];
 }
 
 /* Per-plane subset: glow lines whose facing sector's floor or ceiling sits
@@ -657,9 +704,9 @@ int R_PlaneGlowRowBoost(int wx, int wy)
     boost += b;
     if (g->cr | g->cg | g->cb)
     {
-      dl_tint_r += b * g->cr;
-      dl_tint_g += b * g->cg;
-      dl_tint_b += b * g->cb;
+      dl_tint_r += b * (g->cr * VID_CMAX_R / 255);
+      dl_tint_g += b * (g->cg * VID_CMAX_G / 255);
+      dl_tint_b += b * (g->cb * VID_CMAX_B / 255);
     }
   }
   return boost;

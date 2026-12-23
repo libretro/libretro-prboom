@@ -36,6 +36,7 @@
 #include "../r_dynlight.h"
 #include "../vid_mode.h"
 #include "../u_brightmap.h"
+#include "../u_dynlight.h"
 #include "../p_skybox.h"
 #include "../u_zanimdefs.h"
 
@@ -1628,6 +1629,9 @@ void HW_SceneLevel(void)
    thinker_t *th;
 
    HW_SceneFree();
+   /* the glow tables, made here and only read while drawing */
+   (void)U_GlowForFlat(0);
+   R_GlowLinesBuild();
    sub_first   = (int *)calloc((size_t)numsubsectors + 1, sizeof(int));
    sub_count   = (int *)calloc((size_t)numsubsectors + 1, sizeof(int));
    sub_extra   = (int *)malloc(sizeof(int) * ((size_t)numsubsectors + 1));
@@ -2051,8 +2055,6 @@ static int light_clip(const hw_lvert_t *in, int n, int axis, float at,
    return m;
 }
 
-/* A flat, convex polygon that has just been drawn, x y z u v a corner,
- * and the unit normal on the side it is seen from. */
 /* how dark a light level leaves a point that far ahead of the view,
  * 0 (full brightness) to 31: HW_LightFactor's, with the level not yet
  * cut into its sixteen steps, so that a light's edge is not either */
@@ -2067,6 +2069,60 @@ static float light_dark(float level, float dist)
    return dark < 0.0f ? 0.0f : dark > 31.0f ? 31.0f : dark;
 }
 
+/* One fan of added light over a surface: at each corner the light
+ * level `f` adds to the `light` the surface was drawn with, and with a
+ * `tint` its hue, a channel's whole range at 256 levels.  0 when the
+ * frame has no more room for it. */
+static int hw_light_fan(hw_ctx_t *c, unsigned ref, const hw_lvert_t *b, int m,
+      const float *f, const float *tint, float nx, float ny, float nz,
+      float order, int light)
+{
+   hw_vertex_t *v, *t = NULL;
+   int j;
+   /* never at the cost of the scene itself: the last quarter of the
+    * frame's room is left to it */
+   if (c->vcount + (unsigned)m * 2u > c->vcap - c->vcap / 4
+         || c->nprims + 2u > c->pcap - c->pcap / 4)
+      return 0;
+   v = HW_Alloc(c, ref, HW_ST_ADD, c->view, (unsigned)m, order);
+   if (tint)
+      t = HW_Alloc(c, HW_TEX_WHITE, HW_ST_ADD, c->view, (unsigned)m,
+            LIGHT_ORDER);
+   if (!v || (tint && !t))
+      return 0;
+   for (j = 0; j < m; j++)
+   {
+      int   ch;
+      float g, ahead;
+      /* the brightness the raised light level is worth here, over what
+       * the surface was drawn with */
+      ahead = (b[j].x - hw_view.x) * hw_view.fx
+            + (b[j].y - hw_view.y) * hw_view.fy;
+      g = (light_dark((float)light, ahead)
+            - light_dark((float)light + f[j], ahead)) * (1.0f / 32.0f);
+      hw_put(v + j, b[j].x + nx * LIGHT_LIFT, b[j].y + ny * LIGHT_LIFT,
+            b[j].z + nz * LIGHT_LIFT, b[j].u, b[j].v, 255, 255, 255);
+      v[j].r = (unsigned char)(g * (float)hw_view.cm[0] + 0.5f);
+      v[j].g = (unsigned char)(g * (float)hw_view.cm[1] + 0.5f);
+      v[j].b = (unsigned char)(g * (float)hw_view.cm[2] + 0.5f);
+      if (!t)
+         continue;
+      hw_put(t + j, b[j].x + nx * LIGHT_LIFT, b[j].y + ny * LIGHT_LIFT,
+            b[j].z + nz * LIGHT_LIFT, 0.0f, 0.0f, 255, 255, 255);
+      for (ch = 0; ch < 3; ch++)
+      {
+         unsigned char *to = ch == 0 ? &t[j].r : ch == 1 ? &t[j].g : &t[j].b;
+         g = f[j] * tint[ch] * (1.0f / 256.0f);
+         if (g > 1.0f)
+            g = 1.0f;
+         *to = (unsigned char)(g * (float)hw_view.cm[ch] + 0.5f);
+      }
+   }
+   return 1;
+}
+
+/* A flat, convex polygon that has just been drawn, x y z u v a corner,
+ * and the unit normal on the side it is seen from. */
 static void hw_light_poly(hw_ctx_t *c, unsigned ref, const float *xyzuv,
       int n, float nx, float ny, float nz, float order, int light)
 {
@@ -2141,7 +2197,7 @@ static void hw_light_poly(hw_ctx_t *c, unsigned ref, const float *xyzuv,
          {
             float q0 = fq - reff + cell * (float)cj, q1 = q0 + cell;
             float nq = fq < q0 ? q0 - fq : (fq > q1 ? fq - q1 : 0.0f);
-            hw_vertex_t *v, *t = NULL;
+            float f[LIGHT_POLY];
             int m, j;
 
             if (q1 <= qmin || q0 >= qmax || np * np + nq * nq >= reff * reff)
@@ -2152,49 +2208,154 @@ static void hw_light_poly(hw_ctx_t *c, unsigned ref, const float *xyzuv,
             m = light_clip(a, m, 1, q1, 0, b);
             if (m < 3)
                continue;
-            /* never at the cost of the scene itself: the last quarter
-             * of the frame's room is left to it */
-            if (c->vcount + (unsigned)m * 2u > c->vcap - c->vcap / 4
-                  || c->nprims + 2u > c->pcap - c->pcap / 4)
-               return;
-            v = HW_Alloc(c, ref, HW_ST_ADD, c->view, (unsigned)m, order);
-            if (hued)
-               t = HW_Alloc(c, HW_TEX_WHITE, HW_ST_ADD, c->view, (unsigned)m,
-                     LIGHT_ORDER);
-            if (!v || (hued && !t))
-               return;
             for (j = 0; j < m; j++)
             {
                float lx = b[j].x - pos[0], ly = b[j].y - pos[1], lz = b[j].z - pos[2];
-               float f  = 1.0f - (lx * lx + ly * ly + lz * lz) / (radius * radius);
-               int   ch;
-               float g, ahead;
-               f = f > 0.0f ? f * strength : 0.0f;
-               /* the brightness the raised light level is worth here,
-                * over what the surface was drawn with */
-               ahead = (b[j].x - hw_view.x) * hw_view.fx
-                     + (b[j].y - hw_view.y) * hw_view.fy;
-               g = (light_dark((float)light, ahead)
-                     - light_dark((float)light + f, ahead)) * (1.0f / 32.0f);
-               hw_put(v + j, b[j].x + nx * LIGHT_LIFT, b[j].y + ny * LIGHT_LIFT,
-                     b[j].z + nz * LIGHT_LIFT, b[j].u, b[j].v, 255, 255, 255);
-               v[j].r = (unsigned char)(g * (float)hw_view.cm[0] + 0.5f);
-               v[j].g = (unsigned char)(g * (float)hw_view.cm[1] + 0.5f);
-               v[j].b = (unsigned char)(g * (float)hw_view.cm[2] + 0.5f);
-               if (!t)
-                  continue;
-               /* the hue: 256 levels of it are a channel's whole range */
-               hw_put(t + j, b[j].x + nx * LIGHT_LIFT, b[j].y + ny * LIGHT_LIFT,
-                     b[j].z + nz * LIGHT_LIFT, 0.0f, 0.0f, 255, 255, 255);
-               for (ch = 0; ch < 3; ch++)
-               {
-                  unsigned char *to = ch == 0 ? &t[j].r : ch == 1 ? &t[j].g : &t[j].b;
-                  g = f * tint[ch] * (1.0f / 256.0f);
-                  if (g > 1.0f)
-                     g = 1.0f;
-                  *to = (unsigned char)(g * (float)hw_view.cm[ch] + 0.5f);
-               }
+               f[j] = 1.0f - (lx * lx + ly * ly + lz * lz) / (radius * radius);
+               f[j] = f[j] > 0.0f ? f[j] * strength : 0.0f;
             }
+            if (!hw_light_fan(c, ref, b, m, f, hued ? tint : NULL, nx, ny, nz,
+                     order, light))
+               return;
+         }
+      }
+   }
+}
+
+/* GLDEFS glow.  A glowing flat lights the walls of its sector up to the
+ * definition's height: the wall piece's part inside that band, cut in
+ * two so the brightness follows the fade.  q is the piece, four corners
+ * of x y z u v with the wall's line vertical. */
+static void hw_glow_wall(hw_ctx_t *c, unsigned ref, const float *q,
+      float nx, float ny, float order, int light, const sector_t *sec)
+{
+   int side, cut, i, j, m;
+   if (!u_glow_present || !sec || hw_view.fullbright)
+      return;
+   for (side = 0; side < 2; side++)
+   {
+      const void *gd = U_GlowForFlat(side ? sec->ceilingpic : sec->floorpic);
+      float base, reach, tint[3];
+      int   col;
+      if (!gd)
+         continue;
+      base  = HW_F(side ? sec->ceilingheight : sec->floorheight);
+      reach = (float)U_GlowHeight(gd);
+      if (reach < 1.0f)
+         continue;
+      col = U_GlowColor(gd);
+      /* software adds half the colour at the flat, with 176 light levels */
+      tint[0] = (float)((col >> 16) & 0xff) * (128.0f / 255.0f / 176.0f);
+      tint[1] = (float)((col >> 8) & 0xff) * (128.0f / 255.0f / 176.0f);
+      tint[2] = (float)(col & 0xff) * (128.0f / 255.0f / 176.0f);
+      for (cut = 0; cut < 2; cut++)
+      {
+         hw_lvert_t in[LIGHT_POLY], a[LIGHT_POLY], b[LIGHT_POLY];
+         float f[LIGHT_POLY];
+         float d0 = reach * 0.5f * (float)cut, d1 = d0 + reach * 0.5f;
+         for (i = 0; i < 4; i++)
+         {
+            const float *s = q + i * 5;
+            /* how far from the flat, into the room */
+            in[i].p = side ? base - s[2] : s[2] - base;
+            in[i].q = 0.0f;
+            in[i].x = s[0]; in[i].y = s[1]; in[i].z = s[2];
+            in[i].u = s[3]; in[i].v = s[4];
+         }
+         m = light_clip(in, 4, 0, d0, 1, a);
+         m = light_clip(a, m, 0, d1, 0, b);
+         if (m < 3)
+            continue;
+         for (j = 0; j < m; j++)
+         {
+            float w = 1.0f - b[j].p / reach;
+            f[j] = w > 0.0f ? (w < 1.0f ? w : 1.0f) * 176.0f : 0.0f;
+         }
+         if (!hw_light_fan(c, ref, b, m, f, tint, nx, ny, 0.0f, order, light))
+            return;
+      }
+   }
+}
+
+/* A glowing wall texture pools onto the floor and the ceiling beside
+ * its line, fading with the distance from it.  The pool is cut into
+ * strips along the line, and a cap past each end. */
+#define GLOW_STRIPS 4
+static void hw_glow_plane(hw_ctx_t *c, unsigned ref, const float *xyzuv,
+      int n, float nz, float order, int light, int planez)
+{
+   int first, count, k, i;
+   float xmin = 1e30f, xmax = -1e30f, ymin = 1e30f, ymax = -1e30f;
+   if (n < 3 || n > LIGHT_IN || hw_view.fullbright)
+      return;
+   count = R_GlowLinesAt(planez, &first);
+   if (!count)
+      return;
+   for (i = 0; i < n; i++)
+   {
+      const float *s = xyzuv + i * 5;
+      if (s[0] < xmin) xmin = s[0];
+      if (s[0] > xmax) xmax = s[0];
+      if (s[1] < ymin) ymin = s[1];
+      if (s[1] > ymax) ymax = s[1];
+   }
+   for (k = 0; k < count; k++)
+   {
+      hw_lvert_t poly[LIGHT_POLY], a[LIGHT_POLY], b[LIGHT_POLY];
+      float seg[4], reach, strength, rgb[3], dx, dy, len, pcut[4];
+      int   hued, pi, qi;
+      R_GlowLineGet(first + k, seg, &reach, &strength, rgb);
+      if (reach < 1.0f)
+         continue;
+      if ((seg[0] < seg[2] ? seg[0] : seg[2]) - reach >= xmax
+            || (seg[0] > seg[2] ? seg[0] : seg[2]) + reach <= xmin
+            || (seg[1] < seg[3] ? seg[1] : seg[3]) - reach >= ymax
+            || (seg[1] > seg[3] ? seg[1] : seg[3]) + reach <= ymin)
+         continue;
+      dx  = seg[2] - seg[0];
+      dy  = seg[3] - seg[1];
+      len = (float)sqrt(dx * dx + dy * dy);
+      if (len < 0.001f)
+         continue;
+      dx /= len; dy /= len;
+      hued = rgb[0] + rgb[1] + rgb[2] > 0.01f;
+      /* along the line and across it */
+      for (i = 0; i < n; i++)
+      {
+         const float *s = xyzuv + i * 5;
+         poly[i].p = (s[0] - seg[0]) * dx + (s[1] - seg[1]) * dy;
+         poly[i].q = (s[1] - seg[1]) * dx - (s[0] - seg[0]) * dy;
+         poly[i].x = s[0]; poly[i].y = s[1]; poly[i].z = s[2];
+         poly[i].u = s[3]; poly[i].v = s[4];
+      }
+      pcut[0] = -reach; pcut[1] = 0.0f; pcut[2] = len; pcut[3] = len + reach;
+      for (pi = 0; pi < 3; pi++)
+      {
+         int m0 = light_clip(poly, n, 0, pcut[pi], 1, a);
+         m0 = light_clip(a, m0, 0, pcut[pi + 1], 0, b);
+         if (m0 < 3)
+            continue;
+         for (qi = 0; qi < GLOW_STRIPS; qi++)
+         {
+            hw_lvert_t s1[LIGHT_POLY], s2[LIGHT_POLY];
+            float f[LIGHT_POLY];
+            float q0 = -reach + reach * 2.0f / (float)GLOW_STRIPS * (float)qi;
+            float q1 = q0 + reach * 2.0f / (float)GLOW_STRIPS;
+            int   m, j;
+            m = light_clip(b, m0, 1, q0, 1, s1);
+            m = light_clip(s1, m, 1, q1, 0, s2);
+            if (m < 3)
+               continue;
+            for (j = 0; j < m; j++)
+            {
+               float along = s2[j].p < 0.0f ? -s2[j].p
+                           : (s2[j].p > len ? s2[j].p - len : 0.0f);
+               float d = (float)sqrt(along * along + s2[j].q * s2[j].q);
+               f[j] = d < reach ? strength * (reach - d) / reach : 0.0f;
+            }
+            if (!hw_light_fan(c, ref, s2, m, f, hued ? rgb : NULL,
+                     0.0f, 0.0f, nz, order, light))
+               return;
          }
       }
    }
@@ -2208,6 +2369,7 @@ typedef struct hw_wallpos
    const float *split; /* the floor mesh's corners along it, v1 to v2 */
    int   nsplit;
    int   v1, v2;      /* its ends' map vertices, or -1 */
+   const sector_t *front; /* the sector the wall stands in */
 } hw_wallpos_t;
 
 #define WALL_H 24
@@ -2273,7 +2435,8 @@ static void hw_wall_piece(hw_ctx_t *c, unsigned ref, int state, float dist,
       float xa, float ya, float xb, float yb, float ua, float ub,
       float zta, float zba, float ztb, float zbb,
       const float *hl, int nl, const float *hr, int nr,
-      float anchor, float th, int light, int bright, int alpha)
+      float anchor, float th, int light, int bright, int alpha,
+      const sector_t *front)
 {
    hw_vertex_t *v;
    int i, n = 0;
@@ -2281,7 +2444,7 @@ static void hw_wall_piece(hw_ctx_t *c, unsigned ref, int state, float dist,
    if (ztb < zbb) ztb = zbb;
    /* what the lights add goes over an opaque or a masked wall */
    if ((state == HW_ST_OPAQUE || state == HW_ST_MASKED) && !bright
-         && R_DynLightsActive())
+         && (R_DynLightsActive() || u_glow_present))
    {
       float q[20], wx = yb - ya, wy = xa - xb;
       float wl = (float)sqrt(wx * wx + wy * wy);
@@ -2297,8 +2460,11 @@ static void hw_wall_piece(hw_ctx_t *c, unsigned ref, int state, float dist,
          q[5]  = xb; q[6]  = yb; q[7]  = ztb; q[8]  = ub; q[9]  = (anchor - ztb) / th;
          q[10] = xb; q[11] = yb; q[12] = zbb; q[13] = ub; q[14] = (anchor - zbb) / th;
          q[15] = xa; q[16] = ya; q[17] = zba; q[18] = ua; q[19] = (anchor - zba) / th;
-         hw_light_poly(c, ref, q, 4, wx, wy, 0.0f,
-               LIGHT_ORDER - 1.0f - (float)(ref & 0xffffu), light);
+         if (R_DynLightsActive())
+            hw_light_poly(c, ref, q, 4, wx, wy, 0.0f,
+                  LIGHT_ORDER - 1.0f - (float)(ref & 0xffffu), light);
+         hw_glow_wall(c, ref, q, wx, wy,
+               LIGHT_ORDER - 1.0f - (float)(ref & 0xffffu), light, front);
       }
    }
    if (!nl && !nr)
@@ -2338,7 +2504,7 @@ static void hw_wall(hw_ctx_t *c, const hw_wallpos_t *w, int tex, int state,
    unsigned ref;
    float tw, th, hl[WALL_H], hr[WALL_H];
    float dx = w->x2 - w->x1, dy = w->y2 - w->y1, len2 = dx * dx + dy * dy;
-   int layer, layers = 1, bright_tex = 0;
+   int layer, layers = 1, bright_tex = 0, glows;
 
    if (tex <= 0 || tex >= numtextures)
       return;
@@ -2348,6 +2514,8 @@ static void hw_wall(hw_ctx_t *c, const hw_wallpos_t *w, int tex, int state,
    if (zt2 < zb2) zt2 = zb2;
    ref = HW_TEXREF(HW_TK_WALL, tex);
    HW_TexSize(ref, &tw, &th);
+   /* a glowing texture is drawn at full brightness */
+   glows = u_glow_walls_present && U_GlowForWallTexture(tex) != NULL;
    /* brightmapped texels again, on top, at full brightness */
    if ((state == HW_ST_OPAQUE || state == HW_ST_MASKED) && U_BrightmaskForTexture(tex))
    {
@@ -2358,7 +2526,7 @@ static void hw_wall(hw_ctx_t *c, const hw_wallpos_t *w, int tex, int state,
    {
       unsigned r = layer ? HW_TEXREF(HW_TK_WALLBRIGHT, tex) : ref;
       int st = layer ? HW_ST_TRANS : state;
-      int li = layer ? 255 : light, br = layer ? 255 : 0, al = layer ? 255 : alpha;
+      int li = layer ? 255 : light, br = (layer || glows) ? 255 : 0, al = layer ? 255 : alpha;
       float xa = w->x1, ya = w->y1, ta = 0.0f;
       int i;
       for (i = 0; i <= w->nsplit; i++)
@@ -2385,7 +2553,8 @@ static void hw_wall(hw_ctx_t *c, const hw_wallpos_t *w, int tex, int state,
             nr = hw_heights(w->v2, xb, yb, zbb, ztb, hr);
          hw_wall_piece(c, r, st, w->dist, xa, ya, xb, yb,
                (w->u1 + (w->u2 - w->u1) * ta) / tw, (w->u1 + (w->u2 - w->u1) * tb) / tw,
-               zta, zba, ztb, zbb, hl, nl, hr, nr, anchor, th, li, br, al);
+               zta, zba, ztb, zbb, hl, nl, hr, nr, anchor, th, li, br, al,
+               w->front);
          xa = xb; ya = yb; ta = tb;
       }
    }
@@ -2424,6 +2593,7 @@ static void hw_seg(hw_ctx_t *c, const seg_t *seg, const sector_t *front)
    w.split  = NULL;
    w.nsplit = 0;
    w.v1 = w.v2 = -1;
+   w.front = front;
    if (seg >= segs && seg < segs + numsegs && !seg_po[seg - segs])
    {
       w.split  = split_xy + seg_split_first[seg - segs];
@@ -2558,9 +2728,10 @@ static void hw_seg(hw_ctx_t *c, const seg_t *seg, const sector_t *front)
 
 /* a subsector's polygon at a plane's height */
 static void hw_plane_fan(hw_ctx_t *c, const float *xy, int n, const sector_t *sec, int ceiling,
-      int pic, int light, fixed_t xoffs, fixed_t yoffs, int state, int alpha)
+      int pic, int light, fixed_t xoffs, fixed_t yoffs, int state, int alpha,
+      int pooled)
 {
-   int i;
+   int i, glows;
    const secplane_t *slope = ceiling ? sec->ceiling_slope : sec->floor_slope;
    float h = HW_F(ceiling ? sec->ceilingheight : sec->floorheight);
    float tw, th, ox = HW_F(xoffs), oy = HW_F(yoffs);
@@ -2574,6 +2745,8 @@ static void hw_plane_fan(hw_ctx_t *c, const float *xy, int n, const sector_t *se
       if (ceiling ? hw_view.z >= h : hw_view.z <= h)
          return;
    }
+   /* a glowing flat is drawn at full brightness */
+   glows = u_glow_present && U_GlowForFlat(pic) != NULL;
    pic = flattranslation[pic];
    ref = HW_TEXREF(HW_TK_FLAT, pic);
    HW_TexSize(ref, &tw, &th);
@@ -2586,11 +2759,11 @@ static void hw_plane_fan(hw_ctx_t *c, const float *xy, int n, const sector_t *se
       float x = xy[i * 2], y = xy[i * 2 + 1], z = h;
       if (slope)
          z = HW_F(P_PlaneZatPoint(slope, (fixed_t)(x * 65536.0f), (fixed_t)(y * 65536.0f)));
-      hw_put(v + i, x, y, z, (x + ox) / tw, (-y + oy) / th, light, 0, alpha);
+      hw_put(v + i, x, y, z, (x + ox) / tw, (-y + oy) / th, light, glows ? 255 : 0, alpha);
    }
    /* what the lights add, over an opaque plane: the polygon a few
     * corners at a time, each piece a fan about the first */
-   if (state == HW_ST_OPAQUE && R_DynLightsActive())
+   if (state == HW_ST_OPAQUE && !glows && (R_DynLightsActive() || (pooled && !slope)))
    {
       float q[LIGHT_IN * 5], nx = 0.0f, ny = 0.0f, nz = ceiling ? -1.0f : 1.0f;
       float order = LIGHT_ORDER - 1.0f - (float)(ref & 0xffffu);
@@ -2624,7 +2797,11 @@ static void hw_plane_fan(hw_ctx_t *c, const float *xy, int n, const sector_t *se
                nx = cx / cl; ny = cy / cl; nz = cz / cl;
             }
          }
-         hw_light_poly(c, ref, q, m, nx, ny, nz, order, light);
+         if (R_DynLightsActive())
+            hw_light_poly(c, ref, q, m, nx, ny, nz, order, light);
+         if (pooled && !slope)
+            hw_glow_plane(c, ref, q, m, nz, order, light,
+                  (ceiling ? sec->ceilingheight : sec->floorheight) >> FRACBITS);
       }
    }
    if (state == HW_ST_OPAQUE && pic < numflats && U_BrightmaskForFlat(pic))
@@ -2649,11 +2826,13 @@ static void hw_plane(hw_ctx_t *c, int num, const sector_t *sec, int ceiling,
       int pic, int light, fixed_t xoffs, fixed_t yoffs, int state, int alpha)
 {
    int f;
+   /* glowing walls pool onto the planes of the sectors beside them */
+   int pooled = R_GlowSector((int)(subsectors[num].sector - sectors));
    hw_plane_fan(c, sub_xy + sub_first[num] * 2, sub_count[num], sec, ceiling,
-         pic, light, xoffs, yoffs, state, alpha);
+         pic, light, xoffs, yoffs, state, alpha, pooled);
    for (f = sub_extra[num]; f >= 0; f = xf_next[f])
       hw_plane_fan(c, sub_xy + xf_first[f] * 2, xf_count[f], sec, ceiling,
-            pic, light, xoffs, yoffs, state, alpha);
+            pic, light, xoffs, yoffs, state, alpha, pooled);
 }
 
 void HW_SceneSubsectors(hw_ctx_t *c, int first, int last, int step)

@@ -145,7 +145,7 @@ int             demover;
 wbstartstruct_t wminfo;               // parms for world map / intermission
 dbool           haswolflevels = FALSE;// jff 4/18/98 wolf levels present
 static uint8_t     *savebuffer;          // CPhipps - static
-int             autorun = FALSE;      // always running?          // phares
+int             autorun = TRUE;      // always running?          // phares
 int             totalleveltimes;      // CPhipps - total time for all completed levels
 int		longtics;
 

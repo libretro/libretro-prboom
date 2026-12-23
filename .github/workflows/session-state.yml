@@ -31,6 +31,7 @@ jobs:
           make -C tests/sessions check
           make -C tests/same_frames check
           make -C tests/dead_click check IWAD=$PWD/tests/load_no_frame/freedoom1.wad
+          make -C tests/run_state check IWAD=$PWD/tests/load_no_frame/freedoom1.wad
           make -C tests/sc55 check
           make -C tests/sc88 check
           make -C tests/sc55_flush check
@@ -71,6 +72,8 @@ jobs:
           make -C tests/same_frames check SAN=address,undefined
           make -C tests/dead_click clean
           make -C tests/dead_click check SAN=address,undefined IWAD=$PWD/tests/load_no_frame/freedoom1.wad
+          make -C tests/run_state clean
+          make -C tests/run_state check SAN=address,undefined IWAD=$PWD/tests/load_no_frame/freedoom1.wad
           make -C tests/sc55 clean
           make -C tests/sc55 check SAN=address,undefined
           make -C tests/sc88 clean

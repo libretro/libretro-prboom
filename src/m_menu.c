@@ -3562,6 +3562,7 @@ enum {
   general_midi_player,
 
   general_title_freelook,
+  general_alwaysrun,
   general_mouselook,
   general_mouseinvert,
   general_maxviewpitch,
@@ -3622,7 +3623,10 @@ setup_menu_t gen_settings1[] = { // General Settings screen1
    G_YA2 + general_midi_player*8, {"midi_player"}, 0, 0, M_ChangeMidiPlayer, midi_player_opts},
 
 
-  SETUP_MENU_TITLE("Freelook", G_X, G_YA3 + general_title_freelook*8 - 2),
+  SETUP_MENU_TITLE("Movement & Freelook", G_X, G_YA3 + general_title_freelook*8 - 2),
+
+  {"Always Run", S_YESNO, m_null, G_X,
+   G_YA3 + general_alwaysrun*8, {"always_run"}, 0, 0, NULL, NULL},
 
   {"Enable Vertical Mouse Look", S_YESNO, m_null, G_X,
    G_YA3 + general_mouselook*8, {"movement_mouselook"}, 0, 0, M_ChangeMouseLook, NULL},
@@ -4942,6 +4946,7 @@ dbool M_Responder (event_t* ev) {
     if (ch == key_autorun)      // Autorun                          //  V
       {
       autorun = !autorun;
+      doom_printf("Always Run %s", autorun ? "On" : "Off");
       return TRUE;
       }
 

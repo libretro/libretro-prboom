@@ -142,7 +142,8 @@ const void *W_CacheLumpNum(int lump)
   }
 
   /* cph - if wasn't locked but now is, tell z_zone to hold it */
-  if (!cachelump[lump].locks && locks) {
+  /* (an empty lump has no block to hold) */
+  if (!cachelump[lump].locks && locks && cachelump[lump].cache) {
     Z_ChangeTag(cachelump[lump].cache,PU_STATIC);
   }
   cachelump[lump].locks += locks;
@@ -172,7 +173,7 @@ void W_UnlockLumpNum(int lump)
   /* cph - Note: must only tell z_zone to make purgeable if currently locked,
    * else it might already have been purged
    */
-  if (unlocks && !cachelump[lump].locks)
+  if (unlocks && !cachelump[lump].locks && cachelump[lump].cache)
     Z_ChangeTag(cachelump[lump].cache, PU_CACHE);
 }
 

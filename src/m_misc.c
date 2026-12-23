@@ -270,7 +270,10 @@ default_t defaults[] =
    def_bool,ss_stat, NULL, NULL}, // disables doubled card and skull key display on status bar
   {"show_messages",{&showMessages, NULL},{1, NULL},0,1,
    def_bool,ss_none, NULL, NULL}, // enables message display
-  {"autorun",{&autorun, NULL},{0, NULL},0,1,  // killough 3/6/98: preserve autorun across games
+  /* Always Run, General in the menu.  Not "autorun", the name it had
+   * while a button changed it without a word: what a configuration file
+   * kept under that name was never chosen, and is left behind. */
+  {"always_run",{&autorun, NULL},{1, NULL},0,1,
    def_bool,ss_none, NULL, NULL},
 
   {"Compatibility settings",{NULL},{0},UL,UL,def_none,ss_none, NULL, NULL},

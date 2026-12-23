@@ -231,6 +231,7 @@ static unsigned doom_devices[1];
 
 /* Whether mouse active when using Gamepad */
 dbool   mouse_on;
+extern int autorun;
 extern int wall_decals_enabled;   /* src/r_decal.c -- frontend toggle */
 extern int dynlight_wall_falloff; /* src/r_dynlight.c -- frontend toggle */
 /* Whether to search for IWADs on parent folders recursively */
@@ -4221,7 +4222,6 @@ bool retro_unserialize(const void *data_, size_t size)
      D_PageLoad(extra->page_seq, extra->page_tic, extra->page_advance, extra->page_name);
      gameaction = extra->gameaction;
      turnheld = extra->turnheld;
-     autorun = extra->autorun;
      gamestate = extra->gamestate;
      FinaleStage = extra->FinaleStage;
      FinaleCount = extra->FinaleCount;
@@ -4581,7 +4581,6 @@ static void process_gamepad_left_analog(void)
 
 static void process_gamepad_right_analog(bool pressed_y, bool pressed_l2)
 {
-	extern int autorun;
 	int rsx               = input_state_cb(0, RETRO_DEVICE_ANALOG, RETRO_DEVICE_INDEX_ANALOG_RIGHT, RETRO_DEVICE_ID_ANALOG_X);
 	int rsy               = input_state_cb(0, RETRO_DEVICE_ANALOG, RETRO_DEVICE_INDEX_ANALOG_RIGHT, RETRO_DEVICE_ID_ANALOG_Y);
 	bool run_key          = false;

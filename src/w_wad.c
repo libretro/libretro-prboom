@@ -812,7 +812,8 @@ void W_ReadLump(int lump, void *dest)
       else
          I_Error("W_ReadLump: attempt to read lump of zero size");
 #else
-      memcpy(dest, &l->wadfile->data[l->position], l->size);
+      if (l->size > 0)
+         memcpy(dest, &l->wadfile->data[l->position], l->size);
 #endif
    }
 }

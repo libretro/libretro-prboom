@@ -11,7 +11,7 @@
  *   hw_host <core> <content> [frames=N] [dump=a,b,c] [out=prefix]
  *           [misses=N] [upscale=WxH] [press=id@frame[+held],...]
  *           [against=prefix] [bar=N] [far=N] [holes=N] [driver=vulkan]
- *           [rows=N]
+ *           [rows=N] [drawn=N]
  *           [option=value ...]
  *
  * Exits 3 when the core reports more textures made on the draw path, or
@@ -65,6 +65,9 @@ static unsigned reported_misses, reported_spills;
 /* rows=N: the most rows of the 2D layer the core may send per frame, on
  * average, before the run fails */
 static unsigned rows_sent, rows_frames, rows_allowed = ~0u;
+/* drawn=N: the most rows of the 2D layer the core may have the GPU draw
+ * per frame, on average: a view with nothing over it is not blended over */
+static unsigned rows_drawn = ~0u, drawn_allowed = ~0u;
 static int saw_report;
 /* a level whose floor mesh did not close: fails a run given misses= */
 static int saw_open_mesh;
@@ -109,7 +112,8 @@ static void core_log(enum retro_log_level level, const char *fmt, ...)
    if (strstr(buf, "floor mesh: "))
       saw_open_mesh = 1;
    if ((p = strstr(buf, "2D layer: ")) != NULL)
-      sscanf(p, "2D layer: %u rows sent in %u frames", &rows_sent, &rows_frames);
+      sscanf(p, "2D layer: %u rows sent in %u frames, %u rows drawn",
+            &rows_sent, &rows_frames, &rows_drawn);
    if (level >= RETRO_LOG_WARN || strstr(buf, "prboom:") || getenv("HOST_VERBOSE"))
       fputs(buf, stderr);
 }
@@ -809,6 +813,8 @@ int main(int argc, char **argv)
          misses_allowed = (unsigned)atoi(argv[i] + 7);
       else if (!strncmp(argv[i], "rows=", 5))
          rows_allowed = (unsigned)strtoul(argv[i] + 5, NULL, 10);
+      else if (!strncmp(argv[i], "drawn=", 6))
+         drawn_allowed = (unsigned)strtoul(argv[i] + 6, NULL, 10);
       else if (!strcmp(argv[i], "driver=vulkan"))
          driver_vulkan = 1;
       else if (!strncmp(argv[i], "against=", 8))
@@ -915,6 +921,16 @@ int main(int argc, char **argv)
    {
       fprintf(stderr, "hw_host: %u rows of the 2D layer sent in %u frames (allowed %u a frame)\n",
             rows_sent, rows_frames, rows_allowed);
+      rc = 3;
+   }
+   if (have_hw && drawn_allowed != ~0u
+         && (!rows_frames || rows_drawn == ~0u || rows_drawn / rows_frames > drawn_allowed))
+   {
+      if (rows_drawn == ~0u)
+         fprintf(stderr, "hw_host: the core did not say how many rows of the 2D layer it drew\n");
+      else
+         fprintf(stderr, "hw_host: %u rows of the 2D layer drawn in %u frames (allowed %u a frame)\n",
+               rows_drawn, rows_frames, drawn_allowed);
       rc = 3;
    }
    if (have_hw && misses_allowed != ~0u && saw_open_mesh)

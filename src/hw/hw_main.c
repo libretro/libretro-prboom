@@ -62,7 +62,7 @@ static int hw_scale = 1;
 static unsigned cap_v, cap_i;
 static hw_ctx_t ctx[HW_MAX_SLICES + 1];     /* 0: things, sky, 2D */
 static hw_prim_t *prim_store;
-static const hw_prim_t **prim_sorted;
+static const hw_prim_t **prim_sorted, **prim_merge;
 static unsigned prim_cap;
 static hw_batch_t *batches;
 static unsigned batch_cap;
@@ -71,9 +71,11 @@ static unsigned *frame_i;
 static int frame_started, frame_ok;
 static hw_frame_t frame;
 static unsigned overlay_tex, overlay_w, overlay_h;
-static unsigned char *overlay_rgba, *overlay_row;
+static uint32_t *overlay_rgba;     /* the texture's texels, bytes R,G,B,A */
+/* a 16-bit pixel's channels as the bytes of a texel */
+static uint32_t overlay_r5[32], overlay_g6[64], overlay_b5[32];
 /* reported at unload: tests/hw_host holds plain play to a few rows a frame */
-static unsigned overlay_rows_sent, overlay_frames;
+static unsigned overlay_rows_sent, overlay_rows_drawn, overlay_frames;
 /* view rows the 2D layer drew on since they were last set to the key */
 static unsigned char overlay_unkeyed[MAX_SCREENHEIGHT + 1];
 static float prev_vp[16];
@@ -183,13 +185,15 @@ static int hw_set_capacity(unsigned nv)
    cap_i = ni;
    free(prim_store);
    free((void *)prim_sorted);
+   free((void *)prim_merge);
    free(batches);
    prim_cap    = nv / 3;
    prim_store  = (hw_prim_t *)malloc(sizeof(hw_prim_t) * prim_cap);
    prim_sorted = (const hw_prim_t **)malloc(sizeof(hw_prim_t *) * prim_cap);
+   prim_merge  = (const hw_prim_t **)malloc(sizeof(hw_prim_t *) * prim_cap);
    batch_cap   = prim_cap;
    batches     = (hw_batch_t *)malloc(sizeof(hw_batch_t) * batch_cap);
-   return prim_store && prim_sorted && batches;
+   return prim_store && prim_sorted && prim_merge && batches;
 }
 
 static void hw_overlay_free(void)
@@ -280,12 +284,14 @@ void HW_Shutdown(void)
       hw_log("prboom: %s renderer: textures made on the draw path 0, stream spills 0\n",
             hw_be->name);
    if (hw_be)
-      hw_log("prboom: 2D layer: %u rows sent in %u frames\n", overlay_rows_sent, overlay_frames);
+      hw_log("prboom: 2D layer: %u rows sent in %u frames, %u rows drawn\n",
+            overlay_rows_sent, overlay_frames, overlay_rows_drawn);
    HW_ContextDestroy();
    HW_SceneFree();
    HW_TexFree();
    free(prim_store);            prim_store = NULL;
    free((void *)prim_sorted);   prim_sorted = NULL;
+   free((void *)prim_merge);    prim_merge = NULL;
    free(batches);               batches = NULL;
    level_pending = 0;
    hw_active = 0;
@@ -457,7 +463,7 @@ static void hw_frame_start(void)
    frame_started = 1;
    frame_ok = 0;
    memset(&frame, 0, sizeof(frame));
-   if (!context_up || !hw_be || !prim_store)
+   if (!context_up || !hw_be || !prim_store || !prim_sorted || !prim_merge || !batches)
       return;
    if (level_pending && gamestate == GS_LEVEL)
       HW_LevelLoaded();
@@ -797,41 +803,65 @@ static void hw_quad2d(unsigned texref, float x0, float y0, float x1, float y1,
    }
 }
 
-/* the software screen as a texture: the key becomes "see the scene" */
-/* one row of the software screen as R,G,B,A, the key made "see the
- * scene"; returns whether anything but the key is on it */
-static int hw_overlay_row(unsigned char *d, const void *src, unsigned w)
+/* a texel from its bytes, whichever way round the machine keeps a word */
+#ifdef MSB_FIRST
+#define HW_TEXEL(r, g, b, a) (((uint32_t)(r) << 24) | ((uint32_t)(g) << 16) \
+      | ((uint32_t)(b) << 8) | (uint32_t)(a))
+#else
+#define HW_TEXEL(r, g, b, a) ((uint32_t)(r) | ((uint32_t)(g) << 8) \
+      | ((uint32_t)(b) << 16) | ((uint32_t)(a) << 24))
+#endif
+#define HW_ROW_DRAWN   1u   /* something but the key is on the row */
+#define HW_ROW_CHANGED 2u   /* its texels are not what they were */
+
+static void hw_overlay_tables(void)
 {
-   unsigned x, drawn = 0;
+   unsigned i;
+   for (i = 0; i < 32; i++)
+   {
+      overlay_r5[i] = HW_TEXEL(i * 255 / 31, 0, 0, 0);
+      overlay_b5[i] = HW_TEXEL(0, 0, i * 255 / 31, 0);
+   }
+   for (i = 0; i < 64; i++)
+      overlay_g6[i] = HW_TEXEL(0, i * 255 / 63, 0, 0);
+}
+
+/* One row of the software screen into its row of the texture, in one
+ * pass: the key becomes "see the scene", and the texels are compared
+ * with what the row held as they are written over it. */
+static unsigned hw_overlay_row(uint32_t *d, const void *src, unsigned w)
+{
+   const uint32_t opaque = HW_TEXEL(0, 0, 0, 255);
+   uint32_t drawn = 0, diff = 0;
+   unsigned x;
    if (vid_pixelbytes == 2)
    {
       const unsigned short *s = (const unsigned short *)src;
-      for (x = 0; x < w; x++, d += 4)
+      for (x = 0; x < w; x++)
       {
          unsigned p = s[x];
-         unsigned a = p == HW_KEY16 ? 0 : 255;
-         d[0] = (unsigned char)(((p >> 11) & 31) * 255 / 31);
-         d[1] = (unsigned char)(((p >> 5) & 63) * 255 / 63);
-         d[2] = (unsigned char)((p & 31) * 255 / 31);
-         d[3] = (unsigned char)a;
+         uint32_t a = p == HW_KEY16 ? 0 : opaque;
+         uint32_t t = overlay_r5[(p >> 11) & 31] | overlay_g6[(p >> 5) & 63]
+            | overlay_b5[p & 31] | a;
          drawn |= a;
+         diff  |= t ^ d[x];
+         d[x]   = t;
       }
    }
    else
    {
       const unsigned int *s = (const unsigned int *)src;
-      for (x = 0; x < w; x++, d += 4)
+      for (x = 0; x < w; x++)
       {
-         unsigned p = s[x] & 0x00ffffffu;
-         unsigned a = p == HW_KEY32 ? 0 : 255;
-         d[0] = (unsigned char)(p >> 16);
-         d[1] = (unsigned char)(p >> 8);
-         d[2] = (unsigned char)p;
-         d[3] = (unsigned char)a;
+         uint32_t p = s[x] & 0x00ffffffu;
+         uint32_t a = p == HW_KEY32 ? 0 : opaque;
+         uint32_t t = HW_TEXEL((p >> 16) & 255, (p >> 8) & 255, p & 255, 0) | a;
          drawn |= a;
+         diff  |= t ^ d[x];
+         d[x]   = t;
       }
    }
-   return drawn != 0;
+   return (drawn ? HW_ROW_DRAWN : 0) | (diff ? HW_ROW_CHANGED : 0);
 }
 
 /* The software screen as a texture.  Only the rows written since the last
@@ -843,13 +873,13 @@ static void hw_overlay_update(const void *screen, unsigned w, unsigned h, unsign
    unsigned y, run0 = 0, run = 0;
    if (!overlay_tex || overlay_w != w || overlay_h != h)
    {
+      hw_overlay_tables();
       free(overlay_rgba);
-      free(overlay_row);
-      overlay_rgba = (unsigned char *)calloc((size_t)w * h, 4);
-      overlay_row  = (unsigned char *)malloc((size_t)w * 4);
+      overlay_rgba = (uint32_t *)calloc((size_t)w * h, sizeof(uint32_t));
       overlay_w = w;
       overlay_h = h;
-      overlay_tex = (overlay_rgba && overlay_row) ? hw_be->tex_create(w, h, overlay_rgba, 0) : 0;
+      overlay_tex = overlay_rgba
+         ? hw_be->tex_create(w, h, (const unsigned char *)overlay_rgba, 0) : 0;
       memset(overlay_unkeyed, 1, sizeof(overlay_unkeyed));
       V_MarkAll();
    }
@@ -859,20 +889,15 @@ static void hw_overlay_update(const void *screen, unsigned w, unsigned h, unsign
       V_MarkAll();
    for (y = 0; y < h && y < MAX_SCREENHEIGHT; y++)
    {
-      unsigned char *d = overlay_rgba + (size_t)y * w * 4;
-      int changed = 0;
+      unsigned got = 0;
       if (v_row_marks[y])
       {
          v_row_marks[y]     = 0;
-         overlay_unkeyed[y] = (unsigned char)hw_overlay_row(overlay_row,
+         got = hw_overlay_row(overlay_rgba + (size_t)y * w,
                (const unsigned char *)screen + (size_t)y * pitch, w);
-         if (memcmp(d, overlay_row, (size_t)w * 4))
-         {
-            memcpy(d, overlay_row, (size_t)w * 4);
-            changed = 1;
-         }
+         overlay_unkeyed[y] = (unsigned char)(got & HW_ROW_DRAWN);
       }
-      if (changed)
+      if (got & HW_ROW_CHANGED)
       {
          if (!run)
             run0 = y;
@@ -880,14 +905,16 @@ static void hw_overlay_update(const void *screen, unsigned w, unsigned h, unsign
       }
       else if (run)
       {
-         hw_be->tex_update(overlay_tex, overlay_rgba + (size_t)run0 * w * 4, run0, run);
+         hw_be->tex_update(overlay_tex,
+               (const unsigned char *)(overlay_rgba + (size_t)run0 * w), run0, run);
          overlay_rows_sent += run;
          run = 0;
       }
    }
    if (run)
    {
-      hw_be->tex_update(overlay_tex, overlay_rgba + (size_t)run0 * w * 4, run0, run);
+      hw_be->tex_update(overlay_tex,
+            (const unsigned char *)(overlay_rgba + (size_t)run0 * w), run0, run);
       overlay_rows_sent += run;
    }
    overlay_frames++;
@@ -906,6 +933,107 @@ static int hw_prim_rank(const hw_prim_t *p)
    if (p->view == HW_VIEW_2D)
       return 101;
    return (p->state == HW_ST_TRANS || p->state == HW_ST_ADD) ? 100 : 2;
+}
+
+/* The 2D layer over the frame, as the rows of it something is drawn on:
+ * a row that is all key is a row of pixels the GPU need not blend.  The
+ * runs are one batch. */
+#define HW_OVERLAY_RUNS 16
+static void hw_overlay_draw(void)
+{
+   hw_ctx_t *c = &ctx[0];
+   unsigned h = overlay_h < MAX_SCREENHEIGHT ? overlay_h : MAX_SCREENHEIGHT;
+   unsigned y = 0, runs = 0;
+   float sy;
+   if (!h)
+      return;
+   sy = (float)frame.height / (float)overlay_h;
+   while (y < h)
+   {
+      unsigned y0, y1;
+      hw_vertex_t *v;
+      int i;
+      while (y < h && !overlay_unkeyed[y])
+         y++;
+      if (y == h)
+         break;
+      y0 = y;
+      if (++runs == HW_OVERLAY_RUNS)
+      {
+         /* the last one takes what is left, keyed rows and all */
+         y = h;
+         while (!overlay_unkeyed[y - 1])
+            y--;
+      }
+      else
+         while (y < h && overlay_unkeyed[y])
+            y++;
+      y1 = y == h ? overlay_h : y;
+      v = HW_Alloc(c, HW_TEX_OVERLAY, HW_ST_2D, HW_VIEW_2D, 4, c->seq);
+      if (!v)
+         return;
+      c->seq += 1.0f;
+      overlay_rows_drawn += y1 - y0;
+      for (i = 0; i < 4; i++)
+      {
+         unsigned row = (i == 1 || i == 2) ? y1 : y0;
+         v[i].x = i >= 2 ? (float)frame.width : 0.0f;
+         v[i].y = (float)row * sy;
+         v[i].z = 0.0f;
+         v[i].u = i >= 2 ? 1.0f : 0.0f;
+         v[i].v = (float)row / (float)overlay_h;
+         v[i].r = v[i].g = v[i].b = v[i].a = 255;
+         v[i].light = 255; v[i].bright = 255; v[i].pad0 = v[i].pad1 = 0;
+      }
+   }
+}
+
+/* The frame's prims into the order they draw in: a merge sort, in
+ * storage sized with the streams.  The C library's may allocate. */
+static int hw_prim_cmp(const void *pa, const void *pb);
+static void hw_prim_sort(const hw_prim_t **list, const hw_prim_t **spare, unsigned n)
+{
+   const hw_prim_t **from = list, **to = spare;
+   unsigned i, width;
+   for (i = 0; i < n; i += 8)
+   {
+      unsigned end = i + 8 < n ? i + 8 : n, j;
+      for (j = i + 1; j < end; j++)
+      {
+         const hw_prim_t *p = from[j];
+         unsigned k = j;
+         while (k > i && hw_prim_cmp(&from[k - 1], &p) > 0)
+         {
+            from[k] = from[k - 1];
+            k--;
+         }
+         from[k] = p;
+      }
+   }
+   for (width = 8; width < n; width *= 2)
+   {
+      const hw_prim_t **swap;
+      for (i = 0; i < n; i += 2 * width)
+      {
+         unsigned mid = i + width < n ? i + width : n;
+         unsigned end = i + 2 * width < n ? i + 2 * width : n;
+         unsigned a = i, b = mid, o = i;
+         while (a < mid && b < end)
+         {
+            if (hw_prim_cmp(&from[b], &from[a]) < 0)
+               to[o++] = from[b++];
+            else
+               to[o++] = from[a++];
+         }
+         while (a < mid)
+            to[o++] = from[a++];
+         while (b < end)
+            to[o++] = from[b++];
+      }
+      swap = from; from = to; to = swap;
+   }
+   if (from != list)
+      memcpy((void *)list, (const void *)from, sizeof(list[0]) * n);
 }
 
 static int hw_prim_cmp(const void *pa, const void *pb)
@@ -946,7 +1074,6 @@ int HW_FinishFrame(const void *screen, unsigned width, unsigned height,
       unsigned pitch, unsigned *out_w, unsigned *out_h)
 {
    unsigned i, n = 0, ni = 0, nb = 0, nv = 0, slices;
-   float white[4];
    static unsigned last_tex;
 
    hw_frame_start();
@@ -994,9 +1121,8 @@ int HW_FinishFrame(const void *screen, unsigned width, unsigned height,
    hw_ortho(frame.mvp[HW_VIEW_2D], (float)frame.width, (float)frame.height);
 
    hw_overlay_update(screen, width, height, pitch);
-   white[0] = white[1] = white[2] = white[3] = 1.0f;
    ctx[0].seq = 3000.0f;
-   hw_quad2d(HW_TEX_OVERLAY, 0.0f, 0.0f, (float)frame.width, (float)frame.height, white);
+   hw_overlay_draw();
 
    /* one list, in the order it draws */
    slices = HW_MAX_SLICES;
@@ -1015,7 +1141,7 @@ int HW_FinishFrame(const void *screen, unsigned width, unsigned height,
             nv = ctx[i].vbase + ctx[i].vcount;
       }
    }
-   qsort((void *)prim_sorted, n, sizeof(prim_sorted[0]), hw_prim_cmp);
+   hw_prim_sort(prim_sorted, prim_merge, n);
 
    last_tex = 0;
    for (i = 0; i < n; i++)

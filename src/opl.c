@@ -91,6 +91,12 @@ static unsigned     opl_rs_step   = 1u << 16;   /* 16.16 native frames/out frame
 #define OPL_RS_BETA   7.0                      /* Kaiser window beta            */
 static float        opl_rs_tab[OPL_RS_NP][OPL_RS_NTAPS];
 
+/* The same frames as the filter reads them: floats, behind a run of
+ * zeros that stands for what came before the stream began.  Kept beside
+ * opl_nsrc, which is what a state carries. */
+#define OPL_FSRC_LEAD (OPL_RS_NZ - 1)
+static float        opl_fsrc[OPL_FSRC_LEAD + OPL_NSRC_FRAMES];
+
 
 #define MAX_SOUND_SLICE_TIME 100 /* ms */
 
@@ -417,6 +423,14 @@ static void OPL_Render_Native (int32_t *buffer, unsigned native_len)
     }
 }
 
+/* opl_nsrc[from .. to) as the floats the filter reads. */
+static void OPL_Source_Floats (int from, int to)
+{
+    int i;
+    for (i = from; i < to; i++)
+        opl_fsrc[OPL_FSRC_LEAD + i] = (float)opl_nsrc[i];
+}
+
 /* Advance the resampler one output frame: ensure the tap window is buffered
  * (generating native-rate chip samples on demand), apply the polyphase
  * windowed-sinc filter, step the read cursor, and return the filtered sample
@@ -441,7 +455,10 @@ static float OPL_Resample_Frame (void)
             // Retain NZ-1 samples of history plus the unconsumed tail so
             // the filter taps and interpolation stay seamless.
             for (i = 0; i < rem; i++)
+            {
                 opl_nsrc[i] = opl_nsrc[keep_from + i];
+                opl_fsrc[OPL_FSRC_LEAD + i] = opl_fsrc[OPL_FSRC_LEAD + keep_from + i];
+            }
             opl_nsrc_pos   = ridx - keep_from;   // fold integer part, keep frac
             opl_rs_frac   &= 0xFFFF;
             opl_nsrc_have  = rem;
@@ -451,26 +468,30 @@ static float OPL_Resample_Frame (void)
         // new block abuts the retained tail with no discontinuity.
         OPL_Render_Native(opl_nsrc + opl_nsrc_have,
                           (unsigned)(OPL_NSRC_FRAMES - opl_nsrc_have));
+        OPL_Source_Floats(opl_nsrc_have, OPL_NSRC_FRAMES);
         opl_nsrc_have = OPL_NSRC_FRAMES;
         ridx = opl_nsrc_pos + (int)(opl_rs_frac >> 16);
     }
 
     {
         const float *k = opl_rs_tab[(opl_rs_frac >> OPL_RS_PSHIFT) & (OPL_RS_NP - 1)];
-        int   base = ridx - (OPL_RS_NZ - 1);
-        float acc  = 0.0f;
+        /* the taps run from ridx - (NZ - 1); before the stream's start
+         * they read the zeros opl_fsrc leads with */
+        const float *s = opl_fsrc + ridx;
+        /* four sums side by side, so one tap does not wait for the last */
+        float a0 = 0.0f, a1 = 0.0f, a2 = 0.0f, a3 = 0.0f;
         int   t;
 
-        for (t = 0; t < OPL_RS_NTAPS; t++)
+        for (t = 0; t < OPL_RS_NTAPS; t += 4)
         {
-            int j = base + t;
-            // zero-pad history before the stream start (startup transient)
-            if (j >= 0)
-                acc += (float)opl_nsrc[j] * k[t];
+            a0 += s[t]     * k[t];
+            a1 += s[t + 1] * k[t + 1];
+            a2 += s[t + 2] * k[t + 2];
+            a3 += s[t + 3] * k[t + 3];
         }
 
         opl_rs_frac += opl_rs_step;
-        return acc;
+        return (a0 + a1) + (a2 + a3);
     }
 }
 
@@ -756,6 +777,7 @@ int OPL_StateLoad(const void *srcp, size_t size)
         return 0;
     p += sizeof(Chip);
     memcpy(opl_nsrc, p, src);
+    OPL_Source_Floats(0, h.nsrc_have);
     current_time          = h.current_time;
     pause_offset          = h.pause_offset;
     opl_paused            = h.paused;

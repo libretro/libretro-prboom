@@ -89,6 +89,13 @@ list of batches; a renderer (`hw_gl.c`, `hw_vk.c`, `hw_d3d9.c`,
   have changed every row. Anything that writes `screens[0]` directly
   during plain play must call `V_MarkAll`, or its pixels never reach the
   screen. The status bar is drawn by its delta path on plain frames.
+  A row is converted, compared and stored in one pass
+  (`hw_overlay_row`), and the layer is drawn over the frame only where a
+  row has something on it (`hw_overlay_draw`): a view with nothing over
+  it costs the GPU no blended pixel. The core reports the rows drawn and
+  `tests/hw_host` holds them down (`drawn=`).
+- **A frame's list is put in order in storage sized with the streams**
+  (`hw_prim_sort`). The C library's `qsort` may allocate.
 - **What the view sees goes on the automap.** `hw_seg_clip` sets
   `ML_MAPPED` as the software renderer's wall drawing does.
 - **The floor is one mesh, and the walls stand on it.** A subsector's

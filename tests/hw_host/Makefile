@@ -16,7 +16,8 @@
 # pixel (a renderer that disturbs the game sends the demo another way),
 # no part of the view may be missing, and no background may show through
 # between polygons, and the 2D layer may send only a few rows a frame, not
-# the whole screen.  A scripted run then opens and shuts the menu and the
+# the whole screen, and have only the rows something is on drawn over the
+# view.  A scripted run then opens and shuts the menu and the
 # automap and is compared the same way.
 #
 #   make -C tests/hw_host check IWAD=/abs/path/to/freedoom1.wad
@@ -119,7 +120,7 @@ check: all
 	for r in gl1 arb2 es2 es3 es31 vulkan; do \
 	   VK_ICD_FILENAMES=$(LVP) ./hw_host $(CORE) $(IWAD) frames=$(LONG) dump=$(LONG_DUMP) out=check_cmp \
 	      $(SAME) prboom-renderer=$$r prboom-render_threads=4 misses=0 \
-	      against=check_sw bar=0 far=5 holes=6 rows=40 2>check.log >check_cmp.txt \
+	      against=check_sw bar=0 far=5 holes=6 rows=40 drawn=160 2>check.log >check_cmp.txt \
 	      || { grep '^against' check_cmp.txt; cat check.log; echo "FAILED: $$r against the software renderer"; exit 1; }; \
 	   grep -c '^against' check_cmp.txt | grep -q '^5$$' || { echo "FAILED: $$r compared too few frames"; exit 1; }; \
 	done; \

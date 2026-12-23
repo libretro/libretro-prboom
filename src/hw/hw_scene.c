@@ -3353,6 +3353,9 @@ void HW_SceneSky(hw_ctx_t *c, float vx, float vy, float vw, float vh)
    int tex = U_ZAnimPresent ? texturetranslation[skytexture] : skytexture;
    unsigned ref;
    float tw, th, mid, shift, v_top, v_bot, aoff = 0.0f, dir = 1.0f;
+   /* the angle of each column's edge off the view's middle: the same
+    * every frame until the field of view changes */
+   static float col_angle[SKY_COLS + 1], col_tan_h;
    int i;
 
    mid = HW_F(skytexturemid);
@@ -3382,11 +3385,17 @@ void HW_SceneSky(hw_ctx_t *c, float vx, float vy, float vw, float vh)
    shift = (float)tan(hw_view.pitch) * 100.0f / hw_view.tan_v;
    v_top = (mid - 100.0f - shift) / th;
    v_bot = (mid + 100.0f - shift) / th;
+   if (col_tan_h != hw_view.tan_h)
+   {
+      col_tan_h = hw_view.tan_h;
+      for (i = 0; i <= SKY_COLS; i++)
+         col_angle[i] = (float)atan((1.0f - 2.0f * ((float)i / SKY_COLS)) * hw_view.tan_h);
+   }
    for (i = 0; i < SKY_COLS; i++)
    {
       float s0 = (float)i / SKY_COLS, s1 = (float)(i + 1) / SKY_COLS;
-      float a0 = hw_view.yaw + aoff + (float)atan((1.0f - 2.0f * s0) * hw_view.tan_h);
-      float a1 = hw_view.yaw + aoff + (float)atan((1.0f - 2.0f * s1) * hw_view.tan_h);
+      float a0 = hw_view.yaw + aoff + col_angle[i];
+      float a1 = hw_view.yaw + aoff + col_angle[i + 1];
       float u0 = dir * a0 * (float)(1024.0 / (2.0 * M_PI)) / tw;
       float u1 = dir * a1 * (float)(1024.0 / (2.0 * M_PI)) / tw;
       hw_vertex_t *v = HW_Alloc(c, ref, HW_ST_SKYBG, HW_VIEW_2D, 4, c->seq);

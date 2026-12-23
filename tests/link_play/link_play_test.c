@@ -845,12 +845,11 @@ static void menu_start(int k, int at, int deathmatch)
    press(k, f, RETRO_DEVICE_ID_JOYPAD_A);     f += 8;  /* cursor on Start */
    if (deathmatch)
    {
-      int i;
-      for (i = 0; i < 4; i++, f += 8)
-         press(k, f, RETRO_DEVICE_ID_JOYPAD_UP);       /* to Game */
+      /* the menu wraps: Game is the row after Start, whatever rows the
+       * game has between them */
+      press(k, f, RETRO_DEVICE_ID_JOYPAD_DOWN);  f += 8;
       press(k, f, RETRO_DEVICE_ID_JOYPAD_RIGHT); f += 8;
-      for (i = 0; i < 4; i++, f += 8)
-         press(k, f, RETRO_DEVICE_ID_JOYPAD_DOWN);
+      press(k, f, RETRO_DEVICE_ID_JOYPAD_UP);    f += 8;
    }
    press(k, f + 16, RETRO_DEVICE_ID_JOYPAD_A);
 }
@@ -907,6 +906,10 @@ static void common_checks(void)
 }
 
 /* A whole game of one mode, then the faults that end one */
+/* the IWAD is Hexen's: its link games carry a class a player */
+static int iwad_hexen;
+static int hexen_game;
+
 static void test_game(const char *core, const char *iwad, int n, int deathmatch)
 {
    const char *began = deathmatch ? "Link: deathmatch" : "Link: cooperative";
@@ -918,15 +921,37 @@ static void test_game(const char *core, const char *iwad, int n, int deathmatch)
    reset_checks();
    steps(40);
    expect(until("Link: PEER READY", 60), "every console saw its peers ready");
+   /* Hexen: the last console picks another class in its own menu, and
+    * every console must come to play with the same classes */
+   if (iwad_hexen)
+   {
+      int f = frame_no + 2;
+      press(n - 1, f, RETRO_DEVICE_ID_JOYPAD_START); f += 8;
+      press(n - 1, f, RETRO_DEVICE_ID_JOYPAD_DOWN);  f += 8;
+      press(n - 1, f, RETRO_DEVICE_ID_JOYPAD_A);     f += 8;
+      press(n - 1, f, RETRO_DEVICE_ID_JOYPAD_UP);    f += 8;  /* Class */
+      press(n - 1, f, RETRO_DEVICE_ID_JOYPAD_RIGHT);
+      steps(48);
+      hexen_game = 1;
+   }
    menu_start(0, frame_no + 2, deathmatch);
    expect(until(began, 200), "the game began on every console");
+   if (hexen_game)
+   {
+      char want[48];
+      snprintf(want, sizeof(want), n == 2 ? "Link: classes 1 2"
+            : "Link: classes 1 1 2");
+      for (k = 0; k < n; k++)
+         expect(saw(k, want), "every console has the classes picked");
+   }
    for (k = 0; k < n; k++)
    {
       char who[48];
       snprintf(who, sizeof(who), "player %d of %d", k + 1, n);
       expect(saw(k, who), "each console is its own player");
    }
-   play(500, "play");
+   /* LINK_SOAK=frames plays longer than the lane does */
+   play(getenv("LINK_SOAK") ? atoi(getenv("LINK_SOAK")) : 500, "play");
 
    if (n == 2 && deathmatch)
    {
@@ -1000,7 +1025,10 @@ static void test_game(const char *core, const char *iwad, int n, int deathmatch)
    /* console 1 leaves from its menu */
    forget_logs();
    press(n - 1, frame_no + 2, RETRO_DEVICE_ID_JOYPAD_START);
-   press(n - 1, frame_no + 10, RETRO_DEVICE_ID_JOYPAD_DOWN);
+   /* the main menu comes up where it was left: on Link Play already,
+    * where this console picked its class */
+   if (!hexen_game)
+      press(n - 1, frame_no + 10, RETRO_DEVICE_ID_JOYPAD_DOWN);
    press(n - 1, frame_no + 18, RETRO_DEVICE_ID_JOYPAD_A);
    press(n - 1, frame_no + 34, RETRO_DEVICE_ID_JOYPAD_A);
    steps(80);
@@ -1273,6 +1301,8 @@ static void test_fuzz(const char *core, const char *iwad, int rounds)
             p[14] = 1;
             p[15] = (unsigned char)(1 + round % 9);
             p[16] = 2;
+            /* Hexen: the host's class */
+            p[17] = (unsigned char)(iwad_hexen ? 1 : 0);
             fake_send(p, 20);
          }
          if (fake_ack > 0)
@@ -1282,6 +1312,8 @@ static void test_fuzz(const char *core, const char *iwad, int rounds)
             fake_header(p, 4);
             memset(p + 8, 0, 68);
             p[8] = (unsigned char)(round % 3 == 2 ? rnd() % 24 : 9);
+            /* Hexen: both players' classes */
+            p[9] = (unsigned char)(iwad_hexen ? 5 : 0);
             if (round % 4 == 3)
                for (i = 12; i < 76; i++)
                   p[i] = (unsigned char)rnd();
@@ -1383,7 +1415,6 @@ static void test_fuzz(const char *core, const char *iwad, int rounds)
 static void test_shots(const char *core, const char *iwad, const char *tag)
 {
    char name[64];
-   int f;
    printf("screens: %s\n", tag);
    open_consoles(core, 2);
    load_all(iwad);
@@ -1396,13 +1427,11 @@ static void test_shots(const char *core, const char *iwad, const char *tag)
    press(0, frame_no + 2, RETRO_DEVICE_ID_JOYPAD_A);
    steps(16);
    snprintf(name, sizeof(name), "%s_link_coop", tag); shot(0, name);
-   for (f = 0; f < 4; f++)
-      press(0, frame_no + 2 + f * 8, RETRO_DEVICE_ID_JOYPAD_UP);
-   press(0, frame_no + 36, RETRO_DEVICE_ID_JOYPAD_RIGHT);
+   press(0, frame_no + 2, RETRO_DEVICE_ID_JOYPAD_DOWN);
+   press(0, frame_no + 10, RETRO_DEVICE_ID_JOYPAD_RIGHT);
    steps(48);
    snprintf(name, sizeof(name), "%s_link_deathmatch", tag); shot(0, name);
-   for (f = 0; f < 4; f++)
-      press(0, frame_no + 2 + f * 8, RETRO_DEVICE_ID_JOYPAD_DOWN);
+   press(0, frame_no + 2, RETRO_DEVICE_ID_JOYPAD_UP);
    press(0, frame_no + 40, RETRO_DEVICE_ID_JOYPAD_A);
    expect(until("Link: deathmatch", 200), "the game began");
    play(260, "play");
@@ -1432,8 +1461,8 @@ static void test_shots(const char *core, const char *iwad, const char *tag)
    steps(40);
    snprintf(name, sizeof(name), "%s_link_no_cable", tag); shot(0, name);
    /* the longest skill name */
-   for (f = 0; f < 3; f++)
-      press(0, frame_no + 2 + f * 8, RETRO_DEVICE_ID_JOYPAD_UP);
+   press(0, frame_no + 2, RETRO_DEVICE_ID_JOYPAD_DOWN);
+   press(0, frame_no + 10, RETRO_DEVICE_ID_JOYPAD_DOWN);
    press(0, frame_no + 28, RETRO_DEVICE_ID_JOYPAD_RIGHT);
    press(0, frame_no + 36, RETRO_DEVICE_ID_JOYPAD_RIGHT);
    steps(48);
@@ -1460,6 +1489,7 @@ int main(int argc, char **argv)
    all = !strcmp(mode, "all");
    mkdir(sysdir, 0777);
    swept_iwad = argv[2];
+   iwad_hexen = strstr(argv[2], "hexen") || strstr(argv[2], "HEXEN");
    sweep_sysdir(argv[2]);
 
    if (all || !strcmp(mode, "coop"))

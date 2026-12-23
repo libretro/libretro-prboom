@@ -2362,16 +2362,26 @@ void P_SpawnMapThing (const mapthing_t* mthing)
         return;
     }
 
-    if (hexen)
+    if (hexen && !deathmatch)
     {
-      switch (PlayerClass[consoleplayer])
+      /* what a class finds: alone, that of the player's class; in a
+       * cooperative game, that of any class being played, which every
+       * console works out alike; in a deathmatch, all of it */
+      int p;
+      classbit = 0;
+      for (p = 0; p < MAXPLAYERS; p++)
       {
-        case PCLASS_FIGHTER: classbit = MTF_HEXEN_FIGHTER; break;
-        case PCLASS_CLERIC:  classbit = MTF_HEXEN_CLERIC;  break;
-        case PCLASS_MAGE:    classbit = MTF_HEXEN_MAGE;    break;
-        default:             classbit = 0;                break;
+        if (netgame ? !playeringame[p] : p != consoleplayer)
+          continue;
+        switch (PlayerClass[p])
+        {
+          case PCLASS_FIGHTER: classbit |= MTF_HEXEN_FIGHTER; break;
+          case PCLASS_CLERIC:  classbit |= MTF_HEXEN_CLERIC;  break;
+          case PCLASS_MAGE:    classbit |= MTF_HEXEN_MAGE;    break;
+          default:             break;
+        }
       }
-      if (!netgame && classbit && !(options & classbit))
+      if (classbit && !(options & classbit))
         return;
     }
   }

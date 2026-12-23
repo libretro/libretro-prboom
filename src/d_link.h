@@ -79,6 +79,9 @@ dbool         D_LinkStart(int mode, int skill, int episode, int map,
                           dbool monsters);
 /* Leaves the game being played or proposed */
 void          D_LinkLeave(void);
+/* Hexen: the class this console plays in the next link game */
+void          D_LinkSetClass(int pclass);
+int           D_LinkClass(void);
 
 const link_stats_t *D_LinkStats(void);
 

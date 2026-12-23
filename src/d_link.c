@@ -21,6 +21,7 @@
 #include "s_sound.h"
 #include "w_wad.h"
 #include "lprintf.h"
+#include "hexen/sv_save.h"
 
 void D_LinkLocalPlayer(void);
 dbool M_LinkMenuOpen(void);
@@ -104,6 +105,8 @@ typedef struct
   int       phase_frames;
   /* the game proposed or played */
   int       mode, skill, episode, map, nplayers, nomonsters;
+  /* Hexen: each player's class */
+  int       cls[MAXPLAYERS];
   /* lockstep */
   int       recvtic[MAXPLAYERS];   /* the next tic expected of a player */
   int       stall;
@@ -232,6 +235,35 @@ static void link_header(uint8_t *p, int type, int arg)
   p[7] = 0;
 }
 
+/* Hexen: the class this console plays, picked in the Link Play menu */
+static int link_my_class = PCLASS_FIGHTER;
+
+void D_LinkSetClass(int pclass)
+{
+  if (pclass >= PCLASS_FIGHTER && pclass <= PCLASS_MAGE)
+    link_my_class = pclass;
+}
+
+int D_LinkClass(void)
+{
+  return link_my_class;
+}
+
+static int link_class_ok(int pclass)
+{
+  return hexen ? (pclass >= PCLASS_FIGHTER && pclass <= PCLASS_MAGE)
+               : pclass == 0;
+}
+
+/* an answer to a start: with it, in Hexen, the class this console plays */
+static void link_send_ack(int answer)
+{
+  uint8_t p[HDR_LEN];
+  link_header(p, PKT_ACK, answer);
+  p[7] = (uint8_t)(hexen ? link_my_class : 0);
+  I_LinkSend(p, sizeof(p));
+}
+
 static void link_send_bare(int type, int arg)
 {
   uint8_t p[HDR_LEN];
@@ -257,8 +289,7 @@ static void link_refresh_bus(void)
 /* This console may be pulled into a game */
 static int link_startable(void)
 {
-  /* Hexen's netgame (classes, hubs) is not covered */
-  return !hexen && (M_LinkMenuOpen() || !usergame || demoplayback);
+  return M_LinkMenuOpen() || !usergame || demoplayback;
 }
 
 static link_status_t link_live_status(void)
@@ -338,7 +369,7 @@ static int link_map_lump(int episode, int map)
   char name[9];
   if (episode < 1 || episode > 9 || map < 1 || map > 99)
     return -1;
-  if (gamemode == commercial)
+  if (gamemode == commercial || hexen)
   {
     name[0] = 'M';
     name[1] = 'A';
@@ -438,6 +469,14 @@ static void link_begin(const uint8_t *opts, int complevel)
   deathmatch = L.mode == LINK_MODE_DEATHMATCH;
   for (i = 0; i < MAXPLAYERS; i++)
     playeringame[i] = i < L.nplayers;
+  if (hexen)
+  {
+    /* a fresh game forgets any hub map archives */
+    SV_HubInit();
+    for (i = 0; i < MAXPLAYERS; i++)
+      PlayerClass[i] = (i < L.nplayers && link_class_ok(L.cls[i]))
+                     ? (pclass_t)L.cls[i] : PCLASS_FIGHTER;
+  }
   consoleplayer = displayplayer = L.index;
   D_LinkLocalPlayer();
   memset(netcmds, 0, sizeof(ticcmd_t) * MAXPLAYERS * BACKUPTICS);
@@ -460,6 +499,9 @@ static void link_begin(const uint8_t *opts, int complevel)
   ST_Start();
   lprintf(LO_INFO, "Link: %s, player %d of %d\n",
       deathmatch ? "deathmatch" : "cooperative", L.index + 1, L.nplayers);
+  if (hexen)
+    lprintf(LO_INFO, "Link: classes %d %d %d %d\n", L.cls[0], L.cls[1],
+        L.cls[2], L.cls[3]);
 }
 
 /* The host's: every answer is in */
@@ -475,7 +517,9 @@ static void link_go(void)
   G_WriteOptions(opts);
   link_header(p, PKT_GO, 0);
   p[HDR_LEN]     = (uint8_t)compatibility_level;
-  p[HDR_LEN + 1] = 0;
+  /* Hexen: every player's class, two bits each */
+  p[HDR_LEN + 1] = hexen ? (uint8_t)(L.cls[0] | (L.cls[1] << 2)
+                 | (L.cls[2] << 4) | (L.cls[3] << 6)) : 0;
   p[HDR_LEN + 2] = 0;
   p[HDR_LEN + 3] = 0;
   memcpy(p + HDR_LEN + 4, opts, GAME_OPTION_SIZE);
@@ -488,7 +532,7 @@ dbool D_LinkStart(int mode, int skill, int episode, int map, dbool monsters)
   uint8_t p[START_LEN];
 
   L.sticky = 0;
-  if (hexen || L.phase != PHASE_IDLE || link_live_status() != LINK_ST_READY)
+  if (L.phase != PHASE_IDLE || link_live_status() != LINK_ST_READY)
     return FALSE;
   if (!link_params_ok(mode, skill, episode, map, L.count))
     return FALSE;
@@ -500,6 +544,8 @@ dbool D_LinkStart(int mode, int skill, int episode, int map, dbool monsters)
   L.nomonsters = !monsters && mode == LINK_MODE_DEATHMATCH;
   L.host       = L.index;
   L.ack_mask   = 1 << L.index;
+  memset(L.cls, 0, sizeof(L.cls));
+  L.cls[L.index] = hexen ? link_my_class : 0;
   L.nonce      = (uint16_t)(++L.nonce_seq * 4 + L.index + 1);
   L.phase      = PHASE_PROPOSING;
   L.phase_frames = 0;
@@ -510,7 +556,7 @@ dbool D_LinkStart(int mode, int skill, int episode, int map, dbool monsters)
   p[HDR_LEN + 6]  = (uint8_t)episode;
   p[HDR_LEN + 7]  = (uint8_t)map;
   p[HDR_LEN + 8]  = (uint8_t)L.nplayers;
-  p[HDR_LEN + 9]  = 0;
+  p[HDR_LEN + 9]  = (uint8_t)(hexen ? link_my_class : 0);
   p[HDR_LEN + 10] = 0;
   p[HDR_LEN + 11] = 0;
   return I_LinkSend(p, sizeof(p));
@@ -538,12 +584,12 @@ static void link_got_start(int from, const uint8_t *p)
     answer = ACK_WAD;
   else if (!link_startable())
     answer = ACK_BUSY;
-  else if (nplayers != L.count
+  else if (nplayers != L.count || !link_class_ok(p[HDR_LEN + 9])
         || !link_params_ok(mode, skill, episode, map, nplayers))
     answer = ACK_PARAMS;
 
   L.nonce = nonce;
-  link_send_bare(PKT_ACK, answer);
+  link_send_ack(answer);
   if (answer != ACK_OK)
   {
     L.nonce = mine;
@@ -659,6 +705,14 @@ static void link_packet(int from, const uint8_t *p, size_t len)
         link_end(p[6] == ACK_WAD ? LINK_ST_WAD : LINK_ST_REFUSED);
         return;
       }
+      /* Hexen: the class the answer names */
+      if (!link_class_ok(p[7]))
+      {
+        link_send_bare(PKT_ABORT, 0);
+        link_end(LINK_ST_REFUSED);
+        return;
+      }
+      L.cls[from] = p[7];
       L.ack_mask |= 1 << from;
       if (L.ack_mask == (1 << L.nplayers) - 1)
         link_go();
@@ -671,6 +725,18 @@ static void link_packet(int from, const uint8_t *p, size_t len)
         return;
       if (p[HDR_LEN] >= MAX_COMPATIBILITY_LEVEL)
         break;
+      {
+        int i, bad = 0;
+        for (i = 0; i < MAXPLAYERS; i++)
+        {
+          int c = (p[HDR_LEN + 1] >> (i * 2)) & 3;
+          if (i < L.nplayers ? !link_class_ok(c) : c != 0)
+            bad = 1;
+          L.cls[i] = c;
+        }
+        if (bad)
+          break;
+      }
       link_begin(p + HDR_LEN + 4, p[HDR_LEN]);
       return;
 

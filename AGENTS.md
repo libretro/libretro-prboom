@@ -255,8 +255,11 @@ A lockstep netgame, cooperative or deathmatch, between two to four core
 instances on the frontend's link bus
 (`RETRO_ENVIRONMENT_GET_LINK_INTERFACE`). The port is `doom-net`, a
 shared medium, so the consoles of a session are joined with no cabling
-step. Doom, Doom II and Heretic; Hexen's netgame is not covered and its
-menu has no entry.
+step. Doom, Doom II, Heretic and Hexen. In Hexen each console picks its
+class in the Link Play menu; the start's answers carry the classes to
+the host and its go carries them to everyone, and a cooperative game
+spawns what any class being played finds. Travel between a hub's maps
+has not been run over a link.
 
 - **The transport follows libretro.h to the letter.** One frame-start
   advance and one frame-end publish every `retro_run`, sends and

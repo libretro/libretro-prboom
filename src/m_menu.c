@@ -976,6 +976,14 @@ void M_DrawNewGame(void)
 // alttext through the big FONTB font (the raven path in M_Drawer).
 //
 
+/* Hexen's skills, as each class calls them: fighter, cleric, mage */
+static const char *const hexen_skills[3][5] =
+{
+  { "squire", "knight", "warrior", "berserker", "titan" },
+  { "altar boy", "acolyte", "priest", "cardinal", "pope" },
+  { "apprentice", "enchanter", "sorcerer", "warlock", "archmage" }
+};
+
 enum
 {
   class_fighter,
@@ -1063,15 +1071,8 @@ void M_ChooseClass(int choice)
    * through the big FONTB font ("i'm too young to die", ...).  Now that
    * the class is known, substitute the matching Hexen skill titles. */
   {
-    static const char *const fighter_skills[5] =
-      { "squire", "knight", "warrior", "berserker", "titan" };
-    static const char *const cleric_skills[5] =
-      { "altar boy", "acolyte", "priest", "cardinal", "pope" };
-    static const char *const mage_skills[5] =
-      { "apprentice", "enchanter", "sorcerer", "warlock", "archmage" };
-    const char *const *skills = (pc == PCLASS_CLERIC) ? cleric_skills :
-                                (pc == PCLASS_MAGE)   ? mage_skills :
-                                                        fighter_skills;
+    const char *const *skills = hexen_skills[pc == PCLASS_CLERIC ? 1 :
+                                             pc == PCLASS_MAGE   ? 2 : 0];
     for (i = 0; i < newg_end && i < 5; i++)
       NewGameMenu[i].alttext = (char *)skills[i];
   }
@@ -1153,9 +1154,16 @@ enum
   link_skill,
   link_level,
   link_monsters,
+  link_class,     /* Hexen only: the row is taken out elsewhere */
   link_start,
   link_end
 } link_e;
+
+/* what a row of the menu is */
+static int M_LinkRow(int row)
+{
+  return (!hexen && row >= link_class) ? row + 1 : row;
+}
 
 #define LINK_MAXLEVELS 128
 
@@ -1170,14 +1178,18 @@ static int   link_sel_monsters = 1;
 static int   link_num_levels;
 static uint8_t link_levels[LINK_MAXLEVELS][2];  /* episode, map */
 
-menuitem_t LinkMenu[] =
+/* LinkMenu as it is before M_Init fits it to the game */
+static const menuitem_t LinkMenuStock[link_end] =
 {
   {2, "", M_LinkChange, 'g', NULL},
   {2, "", M_LinkChange, 's', NULL},
   {2, "", M_LinkChange, 'l', NULL},
   {2, "", M_LinkChange, 'm', NULL},
+  {2, "", M_LinkChange, 'c', NULL},
   {1, "", M_LinkStart,  'p', NULL}
 };
+
+menuitem_t LinkMenu[link_end];
 
 menu_t LinkDef =
 {
@@ -1199,12 +1211,13 @@ static void M_LinkLevels(void)
 {
   int e, m;
   char name[9];
+  int maps = gamemode == commercial || hexen;
 
   link_num_levels = 0;
-  for (e = 1; e <= (gamemode == commercial ? 1 : 9); e++)
-    for (m = 1; m <= (gamemode == commercial ? 99 : 9); m++)
+  for (e = 1; e <= (maps ? 1 : 9); e++)
+    for (m = 1; m <= (maps ? 99 : 9); m++)
     {
-      if (gamemode == commercial)
+      if (maps)
         snprintf(name, sizeof(name), "MAP%02d", m);
       else
         snprintf(name, sizeof(name), "E%dM%d", e, m);
@@ -1222,6 +1235,8 @@ void M_LinkPlay(int choice)
 {
   (void)choice;
   M_LinkLevels();
+  /* the cursor comes up on Start, or Leave */
+  LinkDef.lastOn = LinkDef.numitems - 1;
   M_SetupNextMenu(&LinkDef);
 }
 
@@ -1231,7 +1246,7 @@ static void M_LinkChange(int choice)
 
   if (D_LinkPlaying())
     return;
-  switch (itemOn)
+  switch (M_LinkRow(itemOn))
   {
     case link_mode:
       link_sel_mode = (link_sel_mode + LINK_MODE_COUNT + step) % LINK_MODE_COUNT;
@@ -1246,6 +1261,10 @@ static void M_LinkChange(int choice)
       break;
     case link_monsters:
       link_sel_monsters = !link_sel_monsters;
+      break;
+    case link_class:
+      D_LinkSetClass(PCLASS_FIGHTER
+          + (D_LinkClass() - PCLASS_FIGHTER + 3 + step) % 3);
       break;
     default:
       break;
@@ -1280,17 +1299,24 @@ static void M_DrawLink(void)
 {
   static const char *const modes[LINK_MODE_COUNT] =
     { "COOPERATIVE", "DEATHMATCH" };
+  static const char *const classes[3] = { "FIGHTER", "CLERIC", "MAGE" };
   static const char *const labels[link_end] =
-    { "GAME", "SKILL", "LEVEL", "MONSTERS", "START GAME" };
+    { "GAME", "SKILL", "LEVEL", "MONSTERS", "CLASS", "START GAME" };
   char level[12], status[64];
   const char *values[link_end];
   const char *title = "M_LINKPL";
   link_status_t st  = D_LinkStatus();
   int playing       = D_LinkPlaying();
+  int maps          = gamemode == commercial || hexen;
+  int pclass        = D_LinkClass() - PCLASS_FIGHTER;
   int vx            = raven ? 126 : 170;
   int i, w;
 
-  if (!raven && W_CheckNumForName(title) >= 0)
+  /* Raven's menus carry no heading, and over the title page one would
+   * sit on the game's name */
+  if (raven)
+    ;
+  else if (W_CheckNumForName(title) >= 0)
     V_DrawNamePatch((320 - V_NamePatchWidth(title)) / 2, 14, 0, title,
         CR_DEFAULT, VPT_STRETCH);
   else
@@ -1298,34 +1324,39 @@ static void M_DrawLink(void)
 
   if (!link_num_levels)
     strcpy(level, "-");
-  else if (gamemode == commercial)
+  else if (maps)
     snprintf(level, sizeof(level), "MAP%02d", link_levels[link_sel_level][1]);
   else
     snprintf(level, sizeof(level), "E%dM%d", link_levels[link_sel_level][0],
         link_levels[link_sel_level][1]);
 
   values[link_mode]     = modes[link_sel_mode];
-  values[link_skill]    = NewGameMenu[link_sel_skill].alttext
+  /* Hexen names a skill by the class that plays it */
+  values[link_skill]    = hexen ? hexen_skills[pclass][link_sel_skill]
+                        : NewGameMenu[link_sel_skill].alttext
                         ? NewGameMenu[link_sel_skill].alttext : "";
   values[link_level]    = level;
   values[link_monsters] = (link_sel_mode == LINK_MODE_COOP || link_sel_monsters)
                         ? "YES" : "NO";
+  values[link_class]    = classes[pclass];
   values[link_start]    = NULL;
 
-  for (i = 0; i < link_end; i++)
+  for (i = 0; i < LinkDef.numitems; i++)
   {
-    int y = LinkDef.y + i * LINEHEIGHT;
+    int row = M_LinkRow(i);
+    int y   = LinkDef.y + i * LINEHEIGHT;
     /* a game being played is not changed from here */
-    int cm = (playing && i != link_start) ? CR_GRAY : CR_DEFAULT;
-    const char *label = (i == link_start && playing) ? "LEAVE GAME" : labels[i];
+    int cm = (playing && row != link_start) ? CR_GRAY : CR_DEFAULT;
+    const char *label = (row == link_start && playing) ? "LEAVE GAME"
+                      : labels[row];
     M_LinkText(LinkDef.x, y, label, cm);
     /* values in the small font: Heretic's skill names are long */
-    if (values[i])
+    if (values[row])
     {
-      int x = 312 - M_StringWidth(values[i]);
+      int x = 312 - M_StringWidth(values[row]);
       M_WriteText(x < vx ? x : vx,
-          y + (raven ? 6 : 8 - M_StringHeight(values[i]) / 2),
-          values[i], playing ? CR_GRAY : CR_GOLD);
+          y + (raven ? 6 : 8 - M_StringHeight(values[row]) / 2),
+          values[row], playing ? CR_GRAY : CR_GOLD);
     }
   }
 
@@ -1335,7 +1366,11 @@ static void M_DrawLink(void)
   else
     snprintf(status, sizeof(status), "LINK: %s", D_LinkStatusText());
   w = M_StringWidth(status);
-  M_WriteText((320 - w) / 2, LinkDef.y + link_end * LINEHEIGHT + 12, status,
+  /* Hexen's six rows reach its status bar: the line goes above them */
+  M_WriteText((320 - w) / 2,
+      hexen ? LinkDef.y - 12
+            : LinkDef.y + LinkDef.numitems * LINEHEIGHT + (raven ? 8 : 12),
+      status,
       (st == LINK_ST_READY || st == LINK_ST_PLAYING) ? CR_GREEN
       : (st == LINK_ST_WAITING || st == LINK_ST_STARTING
          || st == LINK_ST_NOCABLE || st == LINK_ST_NOTREADY) ? CR_GOLD
@@ -6428,11 +6463,18 @@ void M_Init(void)
   link_sel_skill    = sk_medium;
   link_sel_level    = 0;
   link_sel_monsters = 1;
-  LinkDef.lastOn    = link_start;
+  /* the class row is Hexen's */
+  memcpy(LinkMenu, LinkMenuStock, sizeof(LinkMenu));
+  LinkDef.numitems = link_end;
+  if (!hexen)
+  {
+    LinkMenu[link_class] = LinkMenu[link_start];
+    LinkDef.numitems     = link_end - 1;
+  }
+  LinkDef.lastOn    = LinkDef.numitems - 1;
 
-  /* Link Play goes in under New Game, on a frontend that hosts a link bus.
-   * Hexen's netgame (classes, hubs) is not covered. */
-  if (D_LinkAvailable() && !hexen)
+  /* Link Play goes in under New Game, on a frontend that hosts a link bus. */
+  if (D_LinkAvailable())
   {
     menu_t *def      = M_MainMenuDef();
     menuitem_t *item = def->menuitems;
@@ -6447,6 +6489,7 @@ void M_Init(void)
     LinkDef.prevMenu = def;
     /* the big font's labels are wider */
     LinkDef.x = raven ? 34 : 76;
+    LinkDef.y = hexen ? 40 : raven ? 56 : 52;
   }
 
   /* Back-navigation: the shared menu_t structs name Doom's menus as their

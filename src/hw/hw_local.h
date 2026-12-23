@@ -106,9 +106,16 @@ extern int hw_scene_skybox;
  * beyond them, after a level's mesh is made: 0 is a closed mesh */
 extern int hw_mesh_open;
 void HW_SceneCollect(void);
-/* the displacements of the sector portals in the scene just collected,
- * x y z each; how many, at most `max` */
-int HW_ScenePortals(fixed_t (*moved)[3], int max);
+/* where a portal in view is looked through from: the camera of its
+ * scene, and how far that is turned from the view's */
+typedef struct
+{
+   fixed_t  x, y, z;
+   unsigned turn;
+} hw_portal_cam_t;
+/* the cameras of the portals in the scene just collected; how many, at
+ * most `max` */
+int HW_ScenePortals(hw_portal_cam_t *cam, int max);
 extern int *hw_vis_subs;
 extern int hw_num_vis_subs;
 extern struct mobj_s **hw_vis_things;

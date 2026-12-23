@@ -55,10 +55,12 @@ GLOW_HOLES ?= 24
 # software's, as the model 8.  The software run is a check of its own:
 # it used to write outside the picture for a model off the centre.
 VOX_FAR    ?= 20
-# a room whose floor is two windows, each onto a room of its own by a
-# pair of stacked-sector things, entered from the menu: drawn as the
-# room's own floor the frame is 24 per mille away from software's
-PORTAL_FAR   ?= 8
+# a room whose floor is two windows onto rooms of their own (stacked
+# sector things), with a wall that is a line portal and a ceiling that
+# is a skybox portal, entered from the menu: with the wall and the
+# ceiling drawn as themselves the frame is 5 per mille away from
+# software's, with them as windows 0
+PORTAL_FAR   ?= 2
 PORTAL_PRESS ?= 3@100,8@140,8@180,8@220
 # a new game, then the menu opened and shut and the automap opened and
 # shut: the 2D layer must follow, and the automap must have the lines the

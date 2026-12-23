@@ -698,7 +698,9 @@ int main(int argc, char **argv)
    }
    /* mkportal=<path>: writes a PWAD whose E1M1 is a room with its floor
     * in two halves, each a window by a pair of stacked-sector things
-    * onto a room of its own elsewhere: two portals in view at once */
+    * onto a room of its own elsewhere, one of its walls a line portal
+    * onto a wall of the second, and its ceiling a skybox portal with
+    * the camera in the first: four portals in view at once */
    if (argc == 2 && !strncmp(argv[1], "mkportal=", 9))
    {
       static const short vert[14][2] = {
@@ -726,9 +728,10 @@ int main(int argc, char **argv)
       static const char *const flat[4] = { "FLOOR4_8", "FLOOR4_8", "FLOOR5_2", "FLAT5_4" };
       static const char *const wall[4] = { "STARTAN2", "STARTAN2", "BROWN96", "STONE" };
       static const char *const names[4] = { "E1M1", "TEXTMAP", "ZNODES", "ENDMAP" };
-      static const int thing[6][4] = {     /* x, y, type, tid */
+      static const int thing[7][4] = {     /* x, y, type, tid */
          {32, 32, 1, 0}, {64, 128, 9077, 1}, {1088, 128, 9078, 1},
-         {192, 128, 9077, 2}, {2240, 128, 9078, 2}, {1100, 200, 2035, 0} };
+         {192, 128, 9077, 2}, {2240, 128, 9078, 2}, {1100, 200, 2035, 0},
+         {1060, 40, 9083, 0} };
       static char map[8192];
       unsigned char nodes[512], dir[16];
       uint32_t len[4], pos = 12, v;
@@ -741,17 +744,25 @@ int main(int argc, char **argv)
          m += sprintf(map + m, "vertex { x = %d.0; y = %d.0; }\n", vert[k][0], vert[k][1]);
       for (k = 0; k < 4; k++)
          m += sprintf(map + m, "sector { heightfloor = %d; heightceiling = %d; "
-               "texturefloor = \"%s\"; textureceiling = \"CEIL3_5\"; lightlevel = %d; }\n",
-               k < 2 ? 0 : -160, k < 2 ? 128 : 0, flat[k], k < 2 ? 160 : 255);
+               "texturefloor = \"%s\"; textureceiling = \"CEIL3_5\"; lightlevel = %d;%s }\n",
+               k < 2 ? 0 : -160, k < 2 ? 128 : 0, flat[k], k < 2 ? 160 : 255,
+               k < 2 ? " id = 5;" : "");
       for (k = 0; k < 15; k++)
          m += sprintf(map + m, "sidedef { sector = %d; texturemiddle = \"%s\"; }\n",
                line[k][2], k == 2 ? "-" : wall[line[k][2]]);
       m += sprintf(map + m, "sidedef { sector = 1; }\n");
       for (k = 0; k < 15; k++)
-         m += sprintf(map + m, "linedef { v1 = %d; v2 = %d; sidefront = %d; %s }\n",
+         m += sprintf(map + m, "linedef { v1 = %d; v2 = %d; sidefront = %d; %s%s }\n",
                line[k][0], line[k][1], k,
-               k == 2 ? "sideback = 15; twosided = true;" : "blocking = true;");
-      for (k = 0; k < 6; k++)
+               k == 2 ? "sideback = 15; twosided = true;" : "blocking = true;",
+               /* a wall of the first room is a line portal onto a wall
+                * of the last */
+               k == 4 ? " id = 10; special = 156; arg0 = 11;"
+               : k == 12 ? " id = 11; special = 156; arg0 = 10;"
+               /* and its ceiling a skybox portal: the camera stands in
+                * the second room */
+               : k == 7 ? " special = 57; arg0 = 5; arg1 = 2; arg2 = 1;" : "");
+      for (k = 0; k < 7; k++)
          m += sprintf(map + m, "thing { x = %d.0; y = %d.0; angle = 45; type = %d; id = %d; "
                "skill1 = true; skill2 = true; skill3 = true; skill4 = true; "
                "skill5 = true; single = true; }\n",

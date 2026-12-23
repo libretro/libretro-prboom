@@ -226,9 +226,6 @@ void HW_LevelLoaded(void)
       nv = 4u * 1024u * 1024u;
    hw_set_capacity(nv);
    reset_pending = 1;
-   if (line_portals_active)
-      hw_log("prboom: this level uses line portals, which the %s renderer does not draw yet\n",
-            hw_be->name);
 }
 
 void HW_ContextReset(void)
@@ -543,7 +540,7 @@ void HW_RenderPlayerView(player_t *player)
    int has_sky, num_portals, back_n;
    float back_depth, back_slice;
    static int portals_was;
-   fixed_t portal_moved[HW_PORTAL_VIEWS][3];
+   hw_portal_cam_t portal_cam[HW_PORTAL_VIEWS];
    static int sky_was;
    int y, slices, i;
    hw_job_t jobs[HW_MAX_SLICES];
@@ -638,7 +635,7 @@ void HW_RenderPlayerView(player_t *player)
     * range and the skybox scene, built below, to the far end, so the one
     * draws over the other without a clear in between. */
    has_sky = HW_SceneSkyCamera(&sky_x, &sky_y, &sky_z, &sky_angle);
-   num_portals = HW_ScenePortals(portal_moved, HW_PORTAL_VIEWS);
+   num_portals = HW_ScenePortals(portal_cam, HW_PORTAL_VIEWS);
    /* the far end is cut into a slice a scene: the portals' nearest
     * first in the order they are drawn last, the skybox behind them */
    back_n     = num_portals + (has_sky ? 1 : 0);
@@ -737,17 +734,24 @@ void HW_RenderPlayerView(player_t *player)
    }
    for (i = 0; i < num_portals; i++)
    {
-      /* what a sector portal shows: the level again from the camera the
-       * portal's displacement moves it to, behind all of the view */
+      /* what a portal shows: the level again from the portal's camera,
+       * behind all of the view */
       hw_view_t keep = hw_view;
       fixed_t kx = viewx, ky = viewy, kz = viewz;
+      angle_t ka = viewangle;
       int view = HW_VIEW_PORTAL + i;
-      viewx += portal_moved[i][0];
-      viewy += portal_moved[i][1];
-      viewz += portal_moved[i][2];
+      viewx = portal_cam[i].x;
+      viewy = portal_cam[i].y;
+      viewz = portal_cam[i].z;
+      viewangle = ka + (angle_t)portal_cam[i].turn;
       hw_view.x = HW_F(viewx);
       hw_view.y = HW_F(viewy);
       hw_view.z = HW_F(viewz);
+      hw_view.yaw = (float)((double)viewangle * (2.0 * M_PI / 4294967296.0));
+      hw_view.fx = (float)cos(hw_view.yaw);
+      hw_view.fy = (float)sin(hw_view.yaw);
+      hw_view.rx = (float)sin(hw_view.yaw);
+      hw_view.ry = -(float)cos(hw_view.yaw);
       hw_view_matrix(frame.mvp[view], jx, jy, (float)frame.vp_w, (float)frame.vp_h);
       {
          float lo = 1.0f - back_depth + back_slice * (float)(num_portals - 1 - i);
@@ -768,7 +772,7 @@ void HW_RenderPlayerView(player_t *player)
       HW_SceneSubsectors(&ctx[0], 0, hw_num_vis_subs, 1);
       HW_SceneThings(&ctx[0]);
       ctx[0].view = HW_VIEW_3D;
-      viewx = kx; viewy = ky; viewz = kz;
+      viewx = kx; viewy = ky; viewz = kz; viewangle = ka;
       hw_view = keep;
    }
    ctx[0].seq = 1000.0f;

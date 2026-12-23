@@ -43,8 +43,8 @@ enum hw_state
 #define HW_VIEW_3D    0
 #define HW_VIEW_2D    1
 #define HW_VIEW_SKY   2
-/* What sector portals show: scenes of their own, each from the view's
- * camera moved by the portal's displacement, drawn in the 3D viewport
+/* What portals show: scenes of their own, each from the portal's
+ * camera, drawn in the 3D viewport
  * after the view's opaque part and behind all of it, in a slice of the
  * depth range each.  The view leaves a portal's window undrawn, so the
  * scene shows there; HW_VIEW_SEAL + n is the view's own transform

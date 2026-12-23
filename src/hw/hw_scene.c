@@ -39,6 +39,7 @@
 #include "../u_dynlight.h"
 #include "../u_voxel.h"
 #include "../p_sectorportal.h"
+#include "../p_lineportal.h"
 #include "../p_skybox.h"
 #include "../u_zanimdefs.h"
 
@@ -1817,6 +1818,11 @@ static int hw_closed(const seg_t *seg)
    const sector_t *f = seg->frontsector, *b = seg->backsector;
    if (!b)
       return 1;
+   /* a portal line's opening shows its partner's side, not what is
+    * behind it */
+   if (line_portals_active && lineportals && seg->linedef
+         && lineportals[seg->linedef - lines].active)
+      return 1;
    if (f->floor_slope || f->ceiling_slope || b->floor_slope || b->ceiling_slope)
       return 0;
    if (b->ffloors || f->ffloors)
@@ -1953,64 +1959,107 @@ void HW_SceneCollect(void)
 }
 
 /* the portal a sector's floor or ceiling is a window of, if it is one
- * this renderer draws: a displacement, the rooms-over-rooms kind */
+ * this renderer draws: all but a horizon */
 static const secportal_t *hw_portal(int secnum, int ceiling)
 {
    const secportal_t *sp = ceiling ? ceilingportals : floorportals;
    if (!sector_portals_active || !sp || secnum < 0 || secnum >= numsectors)
       return NULL;
    sp += secnum;
-   if (!sp->active || sp->absolute || sp->horizon)
+   if (!sp->active || sp->horizon)
       return NULL;
    return sp;
 }
 
-/* the portals of the scene being drawn, by displacement, for the
- * threads that draw it */
-static fixed_t portal_group[HW_PORTAL_VIEWS][3];
-static int     portal_groups;
+/* and a line's, seen from its front */
+static const lineportal_t *hw_line_portal(const seg_t *seg)
+{
+   const lineportal_t *lp;
+   if (!line_portals_active || !lineportals || !seg->linedef
+         || seg->sidedef != &sides[seg->linedef->sidenum[0]])
+      return NULL;
+   lp = &lineportals[seg->linedef - lines];
+   if (!lp->active || lp->horizon)
+      return NULL;
+   return lp;
+}
 
-static int hw_portal_group(const secportal_t *sp)
+/* Where each is looked through from.  A displacement rides the view; a
+ * skybox camera stands where it was put and turns with it; a line's is
+ * the view carried from the line's frame into its partner's. */
+static void hw_sector_cam(const secportal_t *sp, hw_portal_cam_t *cam)
+{
+   cam->x    = sp->absolute ? sp->dx : viewx + sp->dx;
+   cam->y    = sp->absolute ? sp->dy : viewy + sp->dy;
+   cam->z    = sp->absolute ? sp->dz : viewz + sp->dz;
+   cam->turn = sp->absolute ? (unsigned)sp->angle : 0;
+}
+
+static void hw_line_cam(const lineportal_t *lp, hw_portal_cam_t *cam)
+{
+   fixed_t pc = finecosine[lp->angle >> ANGLETOFINESHIFT];
+   fixed_t ps = finesine[lp->angle >> ANGLETOFINESHIFT];
+   fixed_t rx = viewx - lp->ax, ry = viewy - lp->ay;
+   cam->x    = lp->bx + FixedMul(rx, pc) - FixedMul(ry, ps);
+   cam->y    = lp->by + FixedMul(rx, ps) + FixedMul(ry, pc);
+   cam->z    = viewz + lp->dz;
+   cam->turn = (unsigned)lp->angle;
+}
+
+/* the portals of the scene being drawn, by camera, for the threads
+ * that draw it */
+static hw_portal_cam_t portal_group[HW_PORTAL_VIEWS];
+static int             portal_groups;
+
+static int hw_portal_group(const hw_portal_cam_t *cam)
 {
    int g;
    for (g = 0; g < portal_groups; g++)
-      if (portal_group[g][0] == sp->dx && portal_group[g][1] == sp->dy
-            && portal_group[g][2] == sp->dz)
+      if (portal_group[g].x == cam->x && portal_group[g].y == cam->y
+            && portal_group[g].z == cam->z && portal_group[g].turn == cam->turn)
          return g;
    return -1;
 }
 
-int HW_ScenePortals(fixed_t (*moved)[3], int max)
+int HW_ScenePortals(hw_portal_cam_t *cam, int max)
 {
-   int k, n = 0;
+   int k;
    portal_groups = 0;
-   if (!sector_portals_active)
+   if (max > HW_PORTAL_VIEWS)
+      max = HW_PORTAL_VIEWS;
+   if (!sector_portals_active && !line_portals_active)
       return 0;
-   for (k = 0; k < hw_num_vis_subs; k++)
+   for (k = 0; k < hw_num_vis_subs && portal_groups < max; k++)
    {
-      const sector_t *sec = subsectors[hw_vis_subs[k]].sector;
-      int side;
-      for (side = 0; side < 2; side++)
+      const subsector_t *sub = &subsectors[hw_vis_subs[k]];
+      const sector_t *sec = sub->sector;
+      hw_portal_cam_t at;
+      int side, n;
+      for (side = 0; side < 2 && portal_groups < max; side++)
       {
          const secportal_t *sp = hw_portal((int)(sec - sectors), side);
-         int g;
          /* seen from its own side only */
          if (!sp || (side ? viewz >= sec->ceilingheight : viewz <= sec->floorheight))
             continue;
-         for (g = 0; g < n; g++)
-            if (moved[g][0] == sp->dx && moved[g][1] == sp->dy && moved[g][2] == sp->dz)
-               break;
-         if (g < n || n == max)
+         hw_sector_cam(sp, &at);
+         if (hw_portal_group(&at) < 0)
+            portal_group[portal_groups++] = at;
+      }
+      if (!line_portals_active)
+         continue;
+      for (n = 0; n < sub->numlines && portal_groups < max; n++)
+      {
+         const seg_t *seg = &segs[sub->firstline + n];
+         const lineportal_t *lp = hw_line_portal(seg);
+         if (!lp || R_PointOnSegSide(viewx, viewy, seg))
             continue;
-         moved[n][0] = sp->dx; moved[n][1] = sp->dy; moved[n][2] = sp->dz;
-         n++;
+         hw_line_cam(lp, &at);
+         if (hw_portal_group(&at) < 0)
+            portal_group[portal_groups++] = at;
       }
    }
-   if (n > HW_PORTAL_VIEWS)
-      n = HW_PORTAL_VIEWS;
-   memcpy(portal_group, moved, sizeof(portal_group[0]) * (size_t)n);
-   portal_groups = n;
-   return n;
+   memcpy(cam, portal_group, sizeof(portal_group[0]) * (size_t)portal_groups);
+   return portal_groups;
 }
 
 int HW_SceneSkyCamera(fixed_t *x, fixed_t *y, fixed_t *z, unsigned *angle)
@@ -2685,6 +2734,43 @@ static void hw_seg(hw_ctx_t *c, const seg_t *seg, const sector_t *front)
    ff1 = HW_F(P_FloorZAtPoint(front, seg->v1->x, seg->v1->y));
    ff2 = HW_F(P_FloorZAtPoint(front, seg->v2->x, seg->v2->y));
 
+   /* A portal line's wall, or its opening, is a window in the view:
+    * left out, and drawn to the depth alone once its scene is in. */
+   if (c->view == HW_VIEW_3D && line_portals_active)
+   {
+      const lineportal_t *lp = hw_line_portal(seg);
+      hw_portal_cam_t at;
+      int g = -1;
+      if (lp)
+      {
+         hw_line_cam(lp, &at);
+         g = hw_portal_group(&at);
+      }
+      if (g >= 0)
+      {
+         float zt1 = fc1, zt2 = fc2, zb1 = ff1, zb2 = ff2;
+         hw_vertex_t *v;
+         if (seg->backsector)
+         {
+            const sector_t *b = seg->backsector;
+            zt1 = hw_min(zt1, HW_F(P_CeilingZAtPoint(b, seg->v1->x, seg->v1->y)));
+            zt2 = hw_min(zt2, HW_F(P_CeilingZAtPoint(b, seg->v2->x, seg->v2->y)));
+            zb1 = hw_max(zb1, HW_F(P_FloorZAtPoint(b, seg->v1->x, seg->v1->y)));
+            zb2 = hw_max(zb2, HW_F(P_FloorZAtPoint(b, seg->v2->x, seg->v2->y)));
+         }
+         v = HW_Alloc(c, HW_TEX_WHITE, HW_ST_SKYMASK, HW_VIEW_SEAL + g, 4, 0.0f);
+         if (v)
+         {
+            hw_put(v + 0, w.x1, w.y1, zt1, 0.0f, 0.0f, 255, 0, 255);
+            hw_put(v + 1, w.x1, w.y1, zb1, 0.0f, 0.0f, 255, 0, 255);
+            hw_put(v + 2, w.x2, w.y2, zb2, 0.0f, 0.0f, 255, 0, 255);
+            hw_put(v + 3, w.x2, w.y2, zt2, 0.0f, 0.0f, 255, 0, 255);
+         }
+         if (!seg->backsector)
+            return;
+      }
+   }
+
    if (!seg->backsector)
    {
       int tex = texturetranslation[side->midtexture];
@@ -2922,7 +3008,13 @@ void HW_SceneSubsectors(hw_ctx_t *c, int first, int last, int step)
          {
             const secportal_t *sp = c->view == HW_VIEW_3D
                ? hw_portal((int)(sub->sector - sectors), side) : NULL;
-            int st = HW_ST_OPAQUE, al = 255, g = sp ? hw_portal_group(sp) : -1;
+            hw_portal_cam_t at;
+            int st = HW_ST_OPAQUE, al = 255, g = -1;
+            if (sp)
+            {
+               hw_sector_cam(sp, &at);
+               g = hw_portal_group(&at);
+            }
             if (g >= 0)
             {
                /* the window: to the depth alone after its scene, and

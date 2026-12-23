@@ -114,6 +114,11 @@ void P_UnArchivePlayers (void)
         players[i].mo = NULL;
         players[i].message = NULL;
         players[i].attacker = NULL;
+        /* these too are addresses of the run that saved; a save state
+         * puts them back (libretro.c), a savegame has no place for them */
+        players[i].rain1 = NULL;
+        players[i].rain2 = NULL;
+        players[i].poisoner = NULL;
 
         for (j=0 ; j<NUMPSPRITES ; j++)
           if (players[i]. psprites[j].state)

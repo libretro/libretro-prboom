@@ -1981,8 +1981,17 @@ void ST_FaceSave(int *out)
   out[6] = st_face_priority;
   out[7] = HealthMarker;
   out[8] = ChainWiggle;
+  {
+    /* Heretic and Hexen: the inventory bar and the artifact flash */
+    extern int inventory, inventoryTics, inv_ptr, curpos, ArtifactFlash;
+    out[9]  = inventory;
+    out[10] = inventoryTics;
+    out[11] = inv_ptr;
+    out[12] = curpos;
+    out[13] = ArtifactFlash;
+  }
   for (i = 0; i < NUMWEAPONS; i++)
-    out[9 + i] = oldweaponsowned[i];
+    out[14 + i] = oldweaponsowned[i];
 }
 
 void ST_FaceLoad(const int *in)
@@ -1997,8 +2006,16 @@ void ST_FaceLoad(const int *in)
   st_face_priority       = in[6];
   HealthMarker           = in[7];
   ChainWiggle            = in[8];
+  {
+    extern int inventory, inventoryTics, inv_ptr, curpos, ArtifactFlash;
+    inventory     = in[9];
+    inventoryTics = in[10];
+    inv_ptr       = in[11];
+    curpos        = in[12];
+    ArtifactFlash = in[13];
+  }
   for (i = 0; i < NUMWEAPONS; i++)
-    oldweaponsowned[i] = in[9 + i];
+    oldweaponsowned[i] = in[14 + i];
   /* the palette in use is worked out again from the loaded player, now:
    * the frame before the next tic is drawn with it too */
   st_palette = -1;

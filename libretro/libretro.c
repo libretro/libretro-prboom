@@ -3463,6 +3463,9 @@ struct extra_serialize {
   /* The random numbers' place, for a state with no savegame in it: the
    * title sequence draws on them too (a melt's columns) */
   uint8_t  rng[sizeof(rng_t)];
+  /* Each player's attacker, rainmakers and poisoner, as entries of the
+   * object table (-1 for none): a savegame drops them */
+  int32_t  player_refs[MAXPLAYERS][4];
 };
 
 #define STATE_MOBJ_WORDS 5
@@ -3481,6 +3484,9 @@ static int32_t state_get(const void *table, size_t entry, int word)
 
 /* p_spec.h cannot be had here: it names a door type close */
 void P_AnimatePics(void);
+
+void P_UnsetThingPosition(mobj_t *thing);
+void P_SetThingPosition(mobj_t *thing);
 
 static dbool state_is_mobj(const thinker_t *th)
 {
@@ -3611,6 +3617,35 @@ static void state_restore_lists(const void *table, size_t n)
       state_order_cap     = n;
    }
    state_rank_table = table;
+   /* An object is in a list or out of it as it was, whatever its flags
+    * say now: one that changed them while linked stayed linked. */
+   {
+      thinker_t *th;
+      for (th = thinkercap.next; th != &thinkercap; th = th->next)
+      {
+         mobj_t *mo = (mobj_t *)th;
+         int in_s, in_b, want_s, want_b;
+         uint64_t flags;
+         if (!state_is_mobj(th) || (size_t)mo->archiveNum >= n)
+            continue;
+         in_s   = mo->sprev != NULL;
+         in_b   = mo->bprev != NULL;
+         want_s = state_get(table, (size_t)mo->archiveNum, 3) >= 0;
+         want_b = state_get(table, (size_t)mo->archiveNum, 4) >= 0;
+         if (in_s == want_s && in_b == want_b)
+            continue;
+         flags = mo->flags;
+         mo->flags = (flags & ~(uint64_t)(MF_NOSECTOR | MF_NOBLOCKMAP))
+            | (in_s ? 0 : MF_NOSECTOR) | (in_b ? 0 : MF_NOBLOCKMAP);
+         P_UnsetThingPosition(mo);
+         mo->flags = (flags & ~(uint64_t)(MF_NOSECTOR | MF_NOBLOCKMAP))
+            | (want_s ? 0 : MF_NOSECTOR) | (want_b ? 0 : MF_NOBLOCKMAP);
+         P_SetThingPosition(mo);
+         if (!want_s) mo->sprev = NULL;
+         if (!want_b) mo->bprev = NULL;
+         mo->flags = flags;
+      }
+   }
    for (pass = 0; pass < 2; pass++)
    {
       int lists = pass ? (blocklinks ? bmapwidth * bmapheight : 0) : numsectors;
@@ -3696,6 +3731,18 @@ bool retro_serialize(void *data_, size_t size)
            state_put(out, entry, 4, -1);
            entry++;
         }
+     {
+        int p, r;
+        for (p = 0; p < MAXPLAYERS; p++)
+        {
+           const mobj_t *ref[4];
+           ref[0] = players[p].attacker; ref[1] = players[p].rain1;
+           ref[2] = players[p].rain2;    ref[3] = players[p].poisoner;
+           for (r = 0; r < 4; r++)
+              extra->player_refs[p][r] = (playeringame[p] && ref[r]
+                    && state_is_mobj(&ref[r]->thinker)) ? ref[r]->archiveNum : -1;
+        }
+     }
      {
         int k;
         for (k = 0; k < numsectors; k++)
@@ -3893,6 +3940,18 @@ bool retro_unserialize(const void *data_, size_t size)
                  mo->PrevX = state_get(in, entry, 0);
                  mo->PrevY = state_get(in, entry, 1);
                  mo->PrevZ = state_get(in, entry, 2);
+                 {
+                    int p;
+                    for (p = 0; p < MAXPLAYERS; p++)
+                    {
+                       if (!playeringame[p])
+                          continue;
+                       if (extra->player_refs[p][0] == (int32_t)entry) players[p].attacker = mo;
+                       if (extra->player_refs[p][1] == (int32_t)entry) players[p].rain1    = mo;
+                       if (extra->player_refs[p][2] == (int32_t)entry) players[p].rain2    = mo;
+                       if (extra->player_refs[p][3] == (int32_t)entry) players[p].poisoner = mo;
+                    }
+                 }
                  entry++;
               }
         if (n == extra->prev_count)

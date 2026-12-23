@@ -68,8 +68,9 @@ list of batches; a renderer (`hw_gl.c`, `hw_vk.c`, `hw_d3d9.c`,
   index is not a sign of it: the frontend holds it still while it skips
   frames (fast-forward), and its `wait_sync_index` does not wait. With
   no slot free the frame is not drawn. The lane holds the index for 4
-  and 50 frames under the validation layer. Direct3D 9 and 11 take the
-  context lock, Direct3D 12 a fence. Nothing waits on the GPU outside
+  and 50 frames under the validation layer. Direct3D 12 does the same
+  with its fence's completed value. Direct3D 9 and 11 take the context
+  lock. Nothing waits on the GPU outside
   teardown; what is retired goes to a grave list.
 - **The scene is built by as many threads as Threaded Rendering asks
   for.** The BSP walk is the main thread's; a worker reads the map and

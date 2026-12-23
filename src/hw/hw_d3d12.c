@@ -5,10 +5,12 @@
  * The shaders are DXIL the tree carries (src/hw/dxil, made by
  * tools/hw_shaders/compile.sh): no HLSL exists in the core and nothing
  * is compiled.  Every pipeline state is made in init, never at a draw.
- * A frame's allocator, command list, streams, constants and target are
- * keyed to the sync index (render interface version 2) and the frame is
- * handed over behind a fence, without a copy; what is retired waits in a
- * grave list until every index has come round.  The streams are upload
+ * A frame's allocator, command list, streams, constants and target
+ * belong to a slot, and a slot is written again only once the fence
+ * value of its last frame has completed; the frontend's sync index,
+ * which stands still while it skips frames, is not asked.  The frame is
+ * handed over behind that fence, without a copy; what is retired waits
+ * in a grave list until the fence has passed it.  The streams are upload
  * heaps the builder writes in place.
  *
  * For the frontend's temporal upscaler it also hands over the frame's
@@ -92,7 +94,7 @@ typedef struct dx12_copy
 typedef struct dx12_grave
 {
    IUnknown *obj;
-   unsigned frame;
+   UINT64 fence_value;     /* the last frame that may still use it */
 } dx12_grave_t;
 
 typedef struct dx12_slot
@@ -152,16 +154,19 @@ static void dx12_bury(void *obj)
       return;
    dx.graves = (dx12_grave_t *)dx12_grow(dx.graves, &dx.grave_cap, dx.num_graves + 1, sizeof(dx12_grave_t));
    dx.graves[dx.num_graves].obj   = (IUnknown *)obj;
-   dx.graves[dx.num_graves].frame = dx.frame;
+   dx.graves[dx.num_graves].fence_value = dx.fence_next + 1;
    dx.num_graves++;
 }
 
+/* what was retired is unused once the frame it could last have flown
+ * with is done, by the fence */
 static void dx12_graves_sweep(int all)
 {
    unsigned i, n = 0;
+   UINT64 done = dx.fence ? ID3D12Fence_GetCompletedValue(dx.fence) : 0;
    for (i = 0; i < dx.num_graves; i++)
    {
-      if (all || dx.frame - dx.graves[i].frame > dx.nslots + 1)
+      if (all || done >= dx.graves[i].fence_value)
          IUnknown_Release(dx.graves[i].obj);
       else
          dx.graves[n++] = dx.graves[i];
@@ -552,9 +557,20 @@ static int dx12_init(void)
    if (dx.v2)
    {
       unsigned mask = dx.iface->get_sync_index_mask(dx.iface->handle);
+      int extra = 1;
+      /* one more than the frontend has sync indices: the slot whose
+       * texture it holds is never the one recorded into */
       for (i = 0; i < DX12_SLOTS; i++)
-         if ((mask & (1u << i)) && !dx12_slot_make(&dx.slot[i]))
+      {
+         if (!(mask & (1u << i)))
+         {
+            if (!extra)
+               continue;
+            extra = 0;
+         }
+         if (!dx12_slot_make(&dx.slot[i]))
             return 0;
+      }
    }
    else
    {
@@ -772,20 +788,24 @@ static int dx12_frame_begin(unsigned width, unsigned height,
 
    if (!dx12_fetch())
       return 0;
-   if (dx.v2)
+   /* The frame is recorded into a slot the GPU has finished with, by
+    * the fence.  The frontend's sync index does not say: it stands still
+    * while the frontend skips frames, as in fast-forward.  The slot last
+    * handed over is left alone; with every other one still on the GPU
+    * the frame is not drawn, and nothing is waited for. */
    {
-      dx.cur = dx.iface->get_sync_index(dx.iface->handle) % DX12_SLOTS;
-      dx.iface->wait_sync_index(dx.iface->handle);
+      UINT64 done = ID3D12Fence_GetCompletedValue(dx.fence);
+      s = NULL;
+      for (i = 1; i < DX12_SLOTS && !s; i++)
+      {
+         dx12_slot_t *t = &dx.slot[(dx.cur + i) % DX12_SLOTS];
+         if (t->made && done >= t->fence_value)
+            s = t;
+      }
+      if (!s)
+         return 0;
+      dx.cur = (unsigned)(s - dx.slot);
    }
-   else
-      dx.cur = dx.frame % 3;
-   s = &dx.slot[dx.cur];
-   if (!s->made && !dx12_slot_make(s))
-      return 0;
-   /* without a sync index the slot's own fence says when it is free; it
-    * is three frames old, so this does not wait in practice */
-   if (!dx.v2 && s->fence_value && ID3D12Fence_GetCompletedValue(dx.fence) < s->fence_value)
-      ID3D12Fence_SetEventOnCompletion(dx.fence, s->fence_value, NULL);
    dx.frame++;
    dx12_graves_sweep(0);
    for (i = 0; i < dx.num_stages; i++)

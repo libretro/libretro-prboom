@@ -16,6 +16,9 @@ jobs:
       - name: The core reads no clock
         run: tools/no_wall_clock.sh prboom_libretro.so
 
+      - name: The core takes no lock, stops for nothing and prints nothing
+        run: tools/no_locks_no_abort.sh prboom_libretro.so
+
       - name: Fetch IWAD
         run: |
           curl -sL -o freedoom.zip \

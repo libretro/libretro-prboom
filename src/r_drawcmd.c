@@ -188,7 +188,6 @@ void R_SetRenderThreads(int n)
   if (n < 1)               n = 1;
   if (n > WALL_MAX_SLICES) n = WALL_MAX_SLICES;
   render_threads = n;
-  R_RenderMTTintLockInit();
 }
 
 int R_GetRenderThreads(void)

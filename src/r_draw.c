@@ -47,6 +47,9 @@
 #include "lprintf.h"
 #include "r_drawtc.h"
 #include "vid_mode.h"
+#ifdef HAVE_THREADS
+#include <retro_atomic.h>
+#endif
 
 /* Wall-run kernel vector paths (see R_DrawWallColumnRun): vectorize
  * the per-lane frac mask/shift/step arithmetic of the dense band and
@@ -7239,37 +7242,61 @@ void R_InitBuffer(int width, int height)
  * batched/quad column flush at all. */
 typedef struct { int x, yl, yh; short ar, ag, ab; } wall_tint_t;
 static wall_tint_t *wall_tints = NULL;
-static int          wall_tint_count = 0, wall_tint_cap = 0;
+static int          wall_tint_cap = 0;
+/* Records taken this frame.  Under the threaded replay several workers
+ * append at once: each claims its slot with one atomic add and writes
+ * only that slot, so there is nothing to lock. */
+#ifdef HAVE_THREADS
+static retro_atomic_int_t wall_tint_count;
+#define WALL_TINT_TAKE()   retro_atomic_fetch_add_int(&wall_tint_count, 1)
+#define WALL_TINT_TAKEN()  retro_atomic_load_acquire_int(&wall_tint_count)
+#define WALL_TINT_RESET()  retro_atomic_store_release_int(&wall_tint_count, 0)
+#else
+static int wall_tint_count;
+#define WALL_TINT_TAKE()   (wall_tint_count++)
+#define WALL_TINT_TAKEN()  (wall_tint_count)
+#define WALL_TINT_RESET()  (wall_tint_count = 0)
+#endif
 
+/* Between frames, on the main thread with no worker running: the one
+ * place the pool grows.  A frame that asked for more records than there
+ * was room for dropped the rest and gets the room next frame. */
 void R_WallTintClear(void)
 {
-   wall_tint_count = 0;
+   int asked = WALL_TINT_TAKEN();
+   if (asked > wall_tint_cap || !wall_tints)
+   {
+      int cap = wall_tint_cap ? wall_tint_cap : 16384;
+      wall_tint_t *grown;
+      while (cap < asked)
+         cap *= 2;
+      grown = (wall_tint_t *)realloc(wall_tints, (size_t)cap * sizeof(*wall_tints));
+      if (grown)
+      {
+         wall_tints    = grown;
+         wall_tint_cap = cap;
+      }
+   }
+   WALL_TINT_RESET();
 }
 
 /* Reached only when a run exhausts its tint pool (more than WALL_TINT_POOL
- * distinct colormap/tint pairs across 64 lanes), which is rare.  Under the
- * threaded replay several workers can reach it at once, so the append is
- * serialised.  Records from different workers land at disjoint columns and
- * each worker's own records keep their relative order, so the replayed
- * result does not depend on the interleaving. */
+ * distinct colormap/tint pairs across 64 lanes), which is rare.  Records
+ * from different workers land at disjoint columns and each worker's own
+ * records keep their relative order, so the replayed result does not
+ * depend on the interleaving. */
 void R_WallTintRecord(int x, int yl, int yh, int ar, int ag, int ab)
 {
    wall_tint_t *t;
+   int slot;
    if (yh < yl || (!ar && !ag && !ab))
       return;
-   R_RenderMTTintLock();
-   if (wall_tint_count == wall_tint_cap)
-   {
-      wall_tint_cap = wall_tint_cap ? wall_tint_cap * 2 : 4096;
-      wall_tints = (wall_tint_t *) realloc(wall_tints,
-                                           wall_tint_cap * sizeof(*wall_tints));
-      if (!wall_tints)
-         I_Error("R_WallTintRecord: allocation failed");
-   }
-   t = &wall_tints[wall_tint_count++];
+   slot = WALL_TINT_TAKE();
+   if (slot >= wall_tint_cap)
+      return;
+   t = &wall_tints[slot];
    t->x = x; t->yl = yl; t->yh = yh;
    t->ar = (short)ar; t->ag = (short)ag; t->ab = (short)ab;
-   R_RenderMTTintUnlock();
 }
 
 /* Additively tint a 256-entry composed colour LUT toward a light's chroma;
@@ -7300,19 +7327,22 @@ void R_TintLUT(uint16_t *dst, const uint16_t *src, int ar, int ag, int ab)
 void R_WallTintReplay(void)
 {
    int i;
+   int wall_tint_n = WALL_TINT_TAKEN();
+   if (wall_tint_n > wall_tint_cap)
+      wall_tint_n = wall_tint_cap;
    if (VID_TRUECOLOR)
    {
       /* Same records, replayed through the truecolor saturating-add kernel
        * (the recorded ar/ag/ab stay in 565 channel units; the TC kernel
        * widens them to the active channel width). */
-      for (i = 0; i < wall_tint_count; i++)
+      for (i = 0; i < wall_tint_n; i++)
       {
          const wall_tint_t *t = &wall_tints[i];
          R_WallTintRunTC(t->x, t->yl, t->yh, t->ar, t->ag, t->ab);
       }
       return;
    }
-   for (i = 0; i < wall_tint_count; i++)
+   for (i = 0; i < wall_tint_n; i++)
    {
       const wall_tint_t *t = &wall_tints[i];
       uint16_t *d = drawvars.short_topleft + t->yl * SURFACE_SHORT_PITCH + t->x;

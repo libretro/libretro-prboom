@@ -101,7 +101,6 @@ static sthread_t         *mt_thread[RENDERMT_MAX];
 static retro_eventcount_t mt_go;
 static retro_eventcount_t mt_done;
 static int                mt_ec_ready;
-static slock_t           *wall_tint_lock;
 
 static int                mt_nthreads;
 static int                mt_nactive;
@@ -299,25 +298,6 @@ void R_RenderMTShutdown(void)
       retro_eventcount_free(&mt_go);
       mt_ec_ready = 0;
    }
-   if (wall_tint_lock) { slock_free(wall_tint_lock); wall_tint_lock = NULL; }
-}
-
-void R_RenderMTTintLockInit(void)
-{
-   if (!wall_tint_lock)
-      wall_tint_lock = slock_new();
-}
-
-void R_RenderMTTintLock(void)
-{
-   if (wall_tint_lock)
-      slock_lock(wall_tint_lock);
-}
-
-void R_RenderMTTintUnlock(void)
-{
-   if (wall_tint_lock)
-      slock_unlock(wall_tint_lock);
 }
 
 #else /* !HAVE_THREADS */
@@ -327,8 +307,5 @@ void R_RenderMTRun(rendermt_fn fn, void *base, size_t elemsize, int n)
                                  { (void)fn; (void)base; (void)elemsize; (void)n; }
 void R_RenderMTWait(void)          { }
 void R_RenderMTShutdown(void)                 { }
-void R_RenderMTTintLockInit(void)             { }
-void R_RenderMTTintLock(void)                 { }
-void R_RenderMTTintUnlock(void)               { }
 
 #endif

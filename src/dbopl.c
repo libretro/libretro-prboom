@@ -972,7 +972,7 @@ Channel* Channel__BlockTemplate(Channel *self, Chip* chip,
     break;
 
         default:
-                abort();
+                break;
   }
   //Init the operators with the the current vibrato and tremolo values
         Operator__Prepare( Channel__Op( self, 0 ), chip );
@@ -1041,7 +1041,7 @@ Channel* Channel__BlockTemplate(Channel *self, Chip* chip,
       output[ i * 2 + 1 ] += sample & self->maskRight;
       break;
                 default:
-                        abort();
+                        break;
     }
   }
   switch( mode ) {
@@ -1059,9 +1059,9 @@ Channel* Channel__BlockTemplate(Channel *self, Chip* chip,
   case sm3Percussion:
     return( self + 3 );
         default:
-                abort();
+                break;
   }
-  return 0;
+  return ( self + 1 );
 }
 
 /*

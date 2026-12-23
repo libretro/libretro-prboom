@@ -15,6 +15,11 @@ Read the section that covers the code you touch before touching it.
   a file with it or bounds a wait by it; `tools/no_wall_clock.sh` fails
   a build that does. The render profiler (`RENDER_PROFILE=1`) is the one
   exception and is absent from a normal build.
+- **No lock, no stop, no print.** Threads hand over with atomics, rings
+  and the eventcount; nothing takes a mutex or waits on a condition.
+  Nothing calls `abort`/`exit` or writes to `stdout`/`stderr`: an error
+  is logged through `lprintf` and the code carries on.
+  `tools/no_locks_no_abort.sh` fails a build that does either.
 - **Zero-copy.** Content is read in place where it already is - a
   mapping, a decoder's buffer - and lent rather than copied. Every copy
   on a data path is one to remove.

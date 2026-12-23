@@ -27,6 +27,7 @@
 #include <ctype.h>
 
 #include "scanner.h"
+#include "lprintf.h"
 
 #if defined(_WIN32) && !defined(__MINGW32__)
 # define strcmpnocase  _stricmp
@@ -54,10 +55,12 @@ static const char *const TokenNames[TK_NumSpecialTokens] =
 
 static void scanner_standard_error(const char *message, ...)
 {
+  char buf[512];
   va_list list;
   va_start(list, message);
-  vfprintf(stderr, message, list);
+  vsnprintf(buf, sizeof(buf), message, list);
   va_end(list);
+  lprintf(LO_ERROR, "%s", buf);
 }
 
 static void (*scanner_error_cb)(const char *message, ...) = scanner_standard_error;

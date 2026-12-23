@@ -55,3 +55,6 @@ jobs:
         run: |
           NM=x86_64-w64-mingw32-nm OBJDUMP=x86_64-w64-mingw32-objdump \
             tools/no_wall_clock.sh prboom_libretro.dll
+
+      - name: The Windows core's own objects take no lock and stop for nothing
+        run: NM=x86_64-w64-mingw32-nm tools/no_locks_no_abort.sh prboom_libretro.dll

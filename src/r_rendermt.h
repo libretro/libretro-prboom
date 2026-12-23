@@ -62,11 +62,4 @@ void R_RenderMTWait(void);
 /* Join and release the workers.  Safe to call when no pool exists. */
 void R_RenderMTShutdown(void);
 
-/* Guards the rare shared append in R_WallTintRecord (r_draw.c).  Both are
- * no-ops until R_RenderMTTintLockInit has run, and on builds without
- * threads. */
-void R_RenderMTTintLockInit(void);
-void R_RenderMTTintLock(void);
-void R_RenderMTTintUnlock(void);
-
 #endif

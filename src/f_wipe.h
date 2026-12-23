@@ -42,5 +42,13 @@ int wipe_ScreenWipe (int ticks);
 int wipe_StartScreen(void);
 int wipe_EndScreen  (void);
 void wipe_Shutdown  (void);
+/* a melt for a save state */
+unsigned wipe_Serial(void);
+int  wipe_StateCount(void);
+int  wipe_StateGet(int x);
+void wipe_StatePut(int x, int y);
+void wipe_Abort(void);
+int  wipe_Resume(unsigned serial);
+void wipe_FrameDone(void);
 
 #endif

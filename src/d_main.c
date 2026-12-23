@@ -463,6 +463,7 @@ void D_Display (void)
     wipe_EndScreen();
     D_Wipe();
   }
+  wipe_FrameDone();
 
   I_EndDisplay();
 }
@@ -522,6 +523,27 @@ int D_MeltRunning(void)
 void D_MeltEnd(void)
 {
   in_d_wipe = FALSE;
+  wipe_Abort();
+}
+
+/* The state the display last drew, for a save state: it decides
+ * whether the next frame puts the plain palette back and redraws the
+ * border, and a frame run after the state was saved has moved it on.
+ * D_ShownState(1, s) sets it. */
+int D_ShownState(int set, int state)
+{
+  if (set)
+    oldgamestate = (gamestate_t)state;
+  return (int)oldgamestate;
+}
+
+/* 1 when the melt a state was saved in is running, or is again */
+int D_MeltResume(unsigned serial)
+{
+  if (!wipe_Resume(serial))
+    return 0;
+  in_d_wipe = TRUE;
+  return 1;
 }
 
 void D_PageLoad(int seq, int tic, int advance, const char name[16])

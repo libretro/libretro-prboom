@@ -27,6 +27,7 @@
 #include "config.h"
 
 #include <stdlib.h>
+#include <string.h>
 
 
 #include "opl.h"
@@ -658,4 +659,128 @@ void OPL_InitRegisters(void)
 void OPL_SetPaused(int paused)
 {
     opl_paused = paused;
+}
+
+/* ------------------------------------------------------------------ */
+/* The driver for a save state                                         */
+/* ------------------------------------------------------------------ */
+
+/* The chip, the clock the callbacks run on, the timers and what the
+ * resampler has taken from the chip and not yet put out.  With these
+ * back the next sample rendered is the one that would have followed
+ * the save.  The callbacks themselves belong to the player. */
+#define OPL_DRV_MAGIC 0x3156444fu   /* "ODV1" */
+
+typedef struct
+{
+    uint32_t    magic;
+    uint32_t    sample_rate, output_rate;
+    uint32_t    current_time, pause_offset;
+    int32_t     paused, register_num, init_stage;
+    opl_timer_t timer1, timer2;
+    int32_t     nsrc_have, nsrc_pos;
+    uint32_t    rs_frac, rs_step;
+} opl_drv_state_t;
+
+size_t OPL_StateSize(void)
+{
+    return sizeof(opl_drv_state_t) + sizeof(Chip) + sizeof(opl_nsrc);
+}
+
+size_t OPL_StateSave(void *dest, size_t cap)
+{
+    unsigned char  *p = (unsigned char *)dest;
+    opl_drv_state_t h;
+    size_t          src;
+    int             from;
+
+    if (!callback_queue || opl_nsrc_have < 0
+     || opl_nsrc_have > OPL_NSRC_FRAMES || opl_nsrc_pos < 0)
+        return 0;
+    /* only what the filter can still reach: the frames before that
+     * have been put out */
+    from = opl_nsrc_pos + (int)(opl_rs_frac >> 16) - OPL_RS_NZ;
+    if (from > opl_nsrc_pos)
+        from = opl_nsrc_pos;
+    if (from < 0)
+        from = 0;
+    if (from > opl_nsrc_have)
+        from = opl_nsrc_have;
+    src = (size_t)(opl_nsrc_have - from) * sizeof(opl_nsrc[0]);
+    if (cap < sizeof(h) + sizeof(Chip) + src)
+        return 0;
+    memset(&h, 0, sizeof(h));
+    h.magic        = OPL_DRV_MAGIC;
+    h.sample_rate  = opl_sample_rate;
+    h.output_rate  = opl_output_rate;
+    h.current_time = current_time;
+    h.pause_offset = pause_offset;
+    h.paused       = opl_paused;
+    h.register_num = register_num;
+    h.init_stage   = init_stage_reg_writes;
+    h.timer1       = timer1;
+    h.timer2       = timer2;
+    h.nsrc_have    = opl_nsrc_have - from;
+    h.nsrc_pos     = opl_nsrc_pos - from;
+    h.rs_frac      = opl_rs_frac;
+    h.rs_step      = opl_rs_step;
+    memcpy(p, &h, sizeof(h));
+    p += sizeof(h);
+    Chip__StateSave(&opl_chip, p);
+    p += sizeof(Chip);
+    memcpy(p, opl_nsrc + from, src);
+    return sizeof(h) + sizeof(Chip) + src;
+}
+
+/* 0, with nothing changed, when the state is not one this driver, at
+ * these rates, wrote */
+int OPL_StateLoad(const void *srcp, size_t size)
+{
+    const unsigned char *p = (const unsigned char *)srcp;
+    opl_drv_state_t      h;
+    size_t               src;
+
+    if (!callback_queue || size < sizeof(h) + sizeof(Chip))
+        return 0;
+    memcpy(&h, p, sizeof(h));
+    p += sizeof(h);
+    if (h.magic != OPL_DRV_MAGIC || h.sample_rate != opl_sample_rate
+     || h.output_rate != opl_output_rate || h.rs_step != opl_rs_step
+     || h.nsrc_have < 0 || h.nsrc_have > OPL_NSRC_FRAMES
+     || h.nsrc_pos < 0 || h.nsrc_pos > h.nsrc_have)
+        return 0;
+    src = (size_t)h.nsrc_have * sizeof(opl_nsrc[0]);
+    if (size < sizeof(h) + sizeof(Chip) + src)
+        return 0;
+    if (!Chip__StateLoad(&opl_chip, p))
+        return 0;
+    p += sizeof(Chip);
+    memcpy(opl_nsrc, p, src);
+    current_time          = h.current_time;
+    pause_offset          = h.pause_offset;
+    opl_paused            = h.paused;
+    register_num          = h.register_num;
+    init_stage_reg_writes = h.init_stage;
+    timer1                = h.timer1;
+    timer2                = h.timer2;
+    opl_nsrc_have         = h.nsrc_have;
+    opl_nsrc_pos          = h.nsrc_pos;
+    opl_rs_frac           = h.rs_frac;
+    return 1;
+}
+
+/* The callbacks waiting, in the queue's own order. */
+int OPL_CallbackCount(void)
+{
+    return callback_queue ? OPL_Queue_Count(callback_queue) : 0;
+}
+
+void OPL_CallbackGet(int i, void **data, unsigned int *time)
+{
+    OPL_Queue_Get(callback_queue, i, data, time);
+}
+
+void OPL_CallbackAppend(opl_callback_t callback, void *data, unsigned int time)
+{
+    OPL_Queue_Append(callback_queue, callback, data, time);
 }

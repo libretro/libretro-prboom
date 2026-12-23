@@ -27,6 +27,8 @@
 #ifndef OPL_OPL_H
 #define OPL_OPL_H
 
+#include <stddef.h>
+
 typedef void (*opl_callback_t)(void *data);
 
 typedef enum
@@ -126,5 +128,13 @@ void OPL_FlushResampler (void);
 void OPL_SetCallback(unsigned int ms, opl_callback_t callback, void *data);
 
 void OPL_ClearCallbacks(void);
+
+/* the driver and its queue for a save state */
+size_t OPL_StateSize(void);
+size_t OPL_StateSave(void *dest, size_t cap);
+int OPL_StateLoad(const void *src, size_t size);
+int OPL_CallbackCount(void);
+void OPL_CallbackGet(int i, void **data, unsigned int *time);
+void OPL_CallbackAppend(opl_callback_t callback, void *data, unsigned int time);
 
 #endif

@@ -61,6 +61,24 @@ static int y_lookup[MAX_SCREENWIDTH];
 
 /* Non-zero while a melt is in progress. */
 static dbool wipe_go;
+/* which melt: one more for each that begins */
+static unsigned wipe_serial;
+/* the two screens are that melt's still: they are kept until the next
+ * melt takes its own, so that a load can carry a melt on, or take up
+ * again one that ran its last step after the state was saved */
+static int wipe_valid;
+/* a load ended a melt that began after its state: the start screen is
+ * kept for the melt the next frame begins, the frame buffer by then
+ * holding a step of the melt and not the picture before it */
+static int wipe_keep;
+
+static int wipe_ScreensHeld(void)
+{
+  return wipe_scr_start.data && wipe_scr_end.data
+      && screens[SRC_SCR].data == wipe_scr_start.data
+      && screens[DEST_SCR].data == wipe_scr_end.data
+      && wipe_scr_start.height == SCREENHEIGHT;
+}
 
 static int wipe_initMelt(int ticks)
 {
@@ -191,18 +209,23 @@ static int wipe_doMelt(int ticks)
 
 static int wipe_exitMelt(int ticks)
 {
-  V_FreeScreen(&wipe_scr_start);
-  wipe_scr_start.height = 0;
-  V_FreeScreen(&wipe_scr_end);
-  wipe_scr_end.height = 0;
-  // Paranoia
-  screens[SRC_SCR] = wipe_scr_start;
-  screens[DEST_SCR] = wipe_scr_end;
+  /* the screens stay, see wipe_valid; the next melt frees them */
+  (void)ticks;
   return 0;
 }
 
 int wipe_StartScreen(void)
 {
+  if (wipe_keep && wipe_scr_start.data
+      && screens[SRC_SCR].data == wipe_scr_start.data
+      && wipe_scr_start.height == SCREENHEIGHT)
+  {
+    wipe_keep  = 0;
+    wipe_valid = 0;
+    return 0;
+  }
+  wipe_keep  = 0;
+  wipe_valid = 0;
   wipe_scr_start.height = SCREENHEIGHT;
   wipe_scr_start.not_on_heap = FALSE;
   V_AllocScreen(&wipe_scr_start);
@@ -215,6 +238,7 @@ int wipe_StartScreen(void)
 
 int wipe_EndScreen(void)
 {
+  wipe_valid = 0;
   wipe_scr_end.height = SCREENHEIGHT;
   wipe_scr_end.not_on_heap = FALSE;
   V_AllocScreen(&wipe_scr_end);
@@ -232,6 +256,8 @@ int wipe_ScreenWipe(int ticks)
    if (!wipe_go)                                    // initial stuff
    {
       wipe_go = 1;
+      wipe_valid = 1;
+      wipe_serial++;
       wipe_scr = screens[0];
       wipe_initMelt(ticks);
    }
@@ -252,13 +278,67 @@ int wipe_ScreenWipe(int ticks)
    return !wipe_go;
 }
 
+/* A melt for a save state.  Its two screens are not in one, so a load
+ * can only carry on the melt that is running: which one that is, and
+ * how far down each column has come. */
+unsigned wipe_Serial(void)
+{
+  return wipe_go ? wipe_serial : 0;
+}
+
+int wipe_StateCount(void)
+{
+  return wipe_go ? SCREENWIDTH : 0;
+}
+
+int wipe_StateGet(int x)
+{
+  return y_lookup[x];
+}
+
+void wipe_StatePut(int x, int y)
+{
+  if (x >= 0 && x < MAX_SCREENWIDTH)
+    y_lookup[x] = y;
+}
+
+/* the melt is over, where it stood: the next one starts from its own
+ * first step */
+void wipe_Abort(void)
+{
+  if (wipe_go)
+    wipe_keep = 1;
+  wipe_go    = 0;
+  wipe_valid = 0;
+}
+
+/* The melt a state was saved in: 1 when it is the one running, or the
+ * one that ran last and whose screens are still held, which is then
+ * running again. */
+int wipe_Resume(unsigned serial)
+{
+  if (!serial || serial != wipe_serial || !wipe_valid || !wipe_ScreensHeld())
+    return 0;
+  wipe_go = 1;
+  return 1;
+}
+
+/* a frame has been drawn: a start screen kept for it and not used is
+ * not kept for a later one */
+void wipe_FrameDone(void)
+{
+  wipe_keep = 0;
+}
+
 /* Stops any melt still in progress and drops the references to its
  * buffers.  Those buffers are reachable through screens[SRC_SCR] and
  * screens[DEST_SCR], which V_FreeScreens releases, so the next session
  * starts a wipe from screens of its own. */
 void wipe_Shutdown(void)
 {
-  wipe_go = 0;
+  wipe_go    = 0;
+  wipe_valid = 0;
+  wipe_keep  = 0;
 
   wipe_scr_start.data   = NULL;
   wipe_scr_start.height = 0;

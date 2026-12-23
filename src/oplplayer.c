@@ -43,6 +43,7 @@
 
 #define MAXMIDLENGTH (96 * 1024)
 #define GENMIDI_NUM_INSTRS  128
+#define GENMIDI_NUM_PERCUSSION 47
 
 #define GENMIDI_HEADER          "#OPL_II#"
 #define GENMIDI_FLAG_FIXED      0x0001         /* fixed pitch */
@@ -1428,6 +1429,263 @@ typedef struct {
     /* followed by num_tracks * uint32_t track positions */
 } opl_state_header_t;
 
+
+/* The player and the chip exactly, after the positions above.
+ *
+ * Replaying a song's events to a position leaves the registers as
+ * they were, but not the chip: every note held is keyed again, its
+ * envelope starts over, and the next event falls a little off its
+ * time.  A load is then heard, and under run-ahead there is one every
+ * frame.  This block holds what the replay cannot rebuild: each
+ * track's tempo and channels, the voices and the two lists they are
+ * on, the callbacks waiting and when, and the driver's own state
+ * (the chip, its clock, the resampler's source).  Pointers are stored
+ * as places in the tables they point into. */
+#define OPL_EXACT_MAGIC   0x3258504fu   /* "OPX2" */
+#define OPL_EXACT_HEAD    8             /* words before the tracks */
+#define OPL_TRACK_WORDS   (3 + MIDI_CHANNELS_PER_TRACK * 3)
+#define OPL_VOICE_WORDS   12
+#define OPL_EXACT_CALLS   64
+#define OPL_INSTR_COUNT   (GENMIDI_NUM_INSTRS + GENMIDI_NUM_PERCUSSION)
+
+static void TrackTimerCallback(void *arg);
+
+static size_t OPL_ExactSize(void)
+{
+    return ((size_t)OPL_EXACT_HEAD + (size_t)num_tracks * OPL_TRACK_WORDS
+          + OPL_NUM_VOICES * OPL_VOICE_WORDS + OPL_EXACT_CALLS * 2 + 1)
+          * sizeof(int32_t) + OPL_StateSize();
+}
+
+static int32_t OPL_InstrIndex(const genmidi_instr_t *instr)
+{
+    if (!instr || instr < main_instrs
+     || instr >= main_instrs + OPL_INSTR_COUNT)
+        return -1;
+    return (int32_t)(instr - main_instrs);
+}
+
+static void OPL_PutWord(uint8_t **p, int32_t v)
+{
+    memcpy(*p, &v, sizeof(v));
+    *p += sizeof(v);
+}
+
+static int32_t OPL_GetWord(const uint8_t **p)
+{
+    int32_t v;
+    memcpy(&v, *p, sizeof(v));
+    *p += sizeof(v);
+    return v;
+}
+
+static size_t OPL_ExactSave(uint8_t *dest, size_t cap)
+{
+    uint8_t *p = dest;
+    unsigned i, c;
+    int      n = OPL_CallbackCount(), k;
+    size_t   drv;
+
+    if (cap < OPL_ExactSize() || n > OPL_EXACT_CALLS)
+        return 0;
+    /* a callback that is no track's cannot be named */
+    for (k = 0; k < n; k++)
+    {
+        void *data;
+        unsigned int when;
+        OPL_CallbackGet(k, &data, &when);
+        if ((opl_track_data_t *)data < tracks
+         || (opl_track_data_t *)data >= tracks + num_tracks)
+            return 0;
+    }
+
+    OPL_PutWord(&p, (int32_t)OPL_EXACT_MAGIC);
+    OPL_PutWord(&p, (int32_t)num_tracks);
+    OPL_PutWord(&p, (int32_t)running_tracks);
+    OPL_PutWord(&p, song_looping ? 1 : 0);
+    OPL_PutWord(&p, voice_free_list ? (int32_t)(voice_free_list - voices) : -1);
+    OPL_PutWord(&p, voice_alloced_list
+          ? (int32_t)(voice_alloced_list - voices) : -1);
+    OPL_PutWord(&p, n);
+    /* which song: its time division and each track's length */
+    OPL_PutWord(&p, (int32_t)MIDI_GetFileTimeDivision(current_song));
+    for (i = 0; i < num_tracks; i++)
+    {
+        OPL_PutWord(&p, (int32_t)MIDI_IteratorLength(tracks[i].iter));
+        OPL_PutWord(&p, (int32_t)tracks[i].ticks_per_beat);
+        OPL_PutWord(&p, (int32_t)tracks[i].ms_per_beat);
+        for (c = 0; c < MIDI_CHANNELS_PER_TRACK; c++)
+        {
+            OPL_PutWord(&p, OPL_InstrIndex(tracks[i].channels[c].instrument));
+            OPL_PutWord(&p, tracks[i].channels[c].volume);
+            OPL_PutWord(&p, tracks[i].channels[c].bend);
+        }
+    }
+    for (i = 0; i < OPL_NUM_VOICES; i++)
+    {
+        const opl_voice_t *v = &voices[i];
+        int32_t chan = -1;
+        unsigned t;
+        for (t = 0; v->channel && t < num_tracks; t++)
+            if (v->channel >= tracks[t].channels
+             && v->channel < tracks[t].channels + MIDI_CHANNELS_PER_TRACK)
+                chan = (int32_t)(t * MIDI_CHANNELS_PER_TRACK
+                     + (unsigned)(v->channel - tracks[t].channels));
+        OPL_PutWord(&p, v->index);
+        OPL_PutWord(&p, v->op1);
+        OPL_PutWord(&p, v->op2);
+        OPL_PutWord(&p, OPL_InstrIndex(v->current_instr));
+        OPL_PutWord(&p, (int32_t)v->current_instr_voice);
+        OPL_PutWord(&p, chan);
+        OPL_PutWord(&p, (int32_t)v->key);
+        OPL_PutWord(&p, (int32_t)v->note);
+        OPL_PutWord(&p, (int32_t)v->freq);
+        OPL_PutWord(&p, (int32_t)v->note_volume);
+        OPL_PutWord(&p, (int32_t)v->reg_volume);
+        OPL_PutWord(&p, v->next ? (int32_t)(v->next - voices) : -1);
+    }
+    for (k = 0; k < n; k++)
+    {
+        void *data;
+        unsigned int when;
+        OPL_CallbackGet(k, &data, &when);
+        OPL_PutWord(&p, (int32_t)((opl_track_data_t *)data - tracks));
+        OPL_PutWord(&p, (int32_t)when);
+    }
+    drv = OPL_StateSave(p + sizeof(int32_t),
+          cap - (size_t)(p - dest) - sizeof(int32_t));
+    if (!drv)
+        return 0;
+    OPL_PutWord(&p, (int32_t)drv);
+    return (size_t)(p - dest) + drv;
+}
+
+/* 1 when the state is in force.  0 leaves the song to be replayed to
+ * `positions`: nothing here is changed that the replay does not make
+ * again. */
+static int OPL_ExactLoad(const uint8_t *src, size_t size,
+                         const uint32_t *positions)
+{
+    const uint8_t *p = src, *at;
+    int32_t  ntracks, running, looping, head_free, head_used, ncalls, drv;
+    unsigned i, c;
+    int      k;
+    size_t   fixed;
+
+    if (size < OPL_EXACT_HEAD * sizeof(int32_t))
+        return 0;
+    if ((uint32_t)OPL_GetWord(&p) != OPL_EXACT_MAGIC)
+        return 0;
+    ntracks   = OPL_GetWord(&p);
+    running   = OPL_GetWord(&p);
+    looping   = OPL_GetWord(&p);
+    head_free = OPL_GetWord(&p);
+    head_used = OPL_GetWord(&p);
+    ncalls    = OPL_GetWord(&p);
+    if (!current_song || (unsigned int)OPL_GetWord(&p)
+          != MIDI_GetFileTimeDivision(current_song))
+        return 0;
+    if (ntracks != (int32_t)num_tracks || ncalls < 0 || ncalls > OPL_EXACT_CALLS
+     || head_free < -1 || head_free >= OPL_NUM_VOICES
+     || head_used < -1 || head_used >= OPL_NUM_VOICES)
+        return 0;
+    fixed = ((size_t)OPL_EXACT_HEAD + (size_t)num_tracks * OPL_TRACK_WORDS
+           + OPL_NUM_VOICES * OPL_VOICE_WORDS + (size_t)ncalls * 2 + 1)
+           * sizeof(int32_t);
+    if (size < fixed)
+        return 0;
+
+    /* every place named has to be one there is, before anything moves */
+    at = p;
+    for (i = 0; i < num_tracks; i++)
+    {
+        /* another song: left to the replay, as before */
+        if ((unsigned int)OPL_GetWord(&at)
+              != MIDI_IteratorLength(tracks[i].iter))
+            return 0;
+        at += 2 * sizeof(int32_t);
+        for (c = 0; c < MIDI_CHANNELS_PER_TRACK; c++)
+        {
+            int32_t instr = OPL_GetWord(&at);
+            if (instr < 0 || instr >= OPL_INSTR_COUNT)
+                return 0;
+            at += 2 * sizeof(int32_t);
+        }
+    }
+    for (i = 0; i < OPL_NUM_VOICES; i++)
+    {
+        int32_t w[OPL_VOICE_WORDS];
+        for (k = 0; k < OPL_VOICE_WORDS; k++)
+            w[k] = OPL_GetWord(&at);
+        if (w[3] < -1 || w[3] >= OPL_INSTR_COUNT
+         || w[5] < -1 || w[5] >= (int32_t)(num_tracks * MIDI_CHANNELS_PER_TRACK)
+         || w[11] < -1 || w[11] >= OPL_NUM_VOICES)
+            return 0;
+    }
+    for (k = 0; k < ncalls; k++)
+    {
+        int32_t track = OPL_GetWord(&at);
+        at += sizeof(int32_t);
+        if (track < 0 || track >= (int32_t)num_tracks)
+            return 0;
+    }
+    drv = OPL_GetWord(&at);
+    if (drv <= 0 || (size_t)drv > size - fixed)
+        return 0;
+    for (i = 0; i < num_tracks; i++)
+        if (!MIDI_SetIteratorPosition(tracks[i].iter, positions[i]))
+            return 0;
+    if (!OPL_StateLoad(at, (size_t)drv))
+        return 0;
+
+    running_tracks = (unsigned int)running;
+    song_looping   = looping != 0;
+    for (i = 0; i < num_tracks; i++)
+    {
+        p += sizeof(int32_t);
+        tracks[i].ticks_per_beat = (unsigned int)OPL_GetWord(&p);
+        tracks[i].ms_per_beat    = (unsigned int)OPL_GetWord(&p);
+        for (c = 0; c < MIDI_CHANNELS_PER_TRACK; c++)
+        {
+            tracks[i].channels[c].instrument = main_instrs + OPL_GetWord(&p);
+            tracks[i].channels[c].volume     = OPL_GetWord(&p);
+            tracks[i].channels[c].bend       = OPL_GetWord(&p);
+        }
+    }
+    for (i = 0; i < OPL_NUM_VOICES; i++)
+    {
+        opl_voice_t *v = &voices[i];
+        int32_t w[OPL_VOICE_WORDS];
+        for (k = 0; k < OPL_VOICE_WORDS; k++)
+            w[k] = OPL_GetWord(&p);
+        v->index               = w[0];
+        v->op1                 = w[1];
+        v->op2                 = w[2];
+        v->current_instr       = w[3] < 0 ? NULL : main_instrs + w[3];
+        v->current_instr_voice = (unsigned int)w[4];
+        v->channel             = w[5] < 0 ? NULL
+              : &tracks[w[5] / MIDI_CHANNELS_PER_TRACK]
+                    .channels[w[5] % MIDI_CHANNELS_PER_TRACK];
+        v->key                 = (unsigned int)w[6];
+        v->note                = (unsigned int)w[7];
+        v->freq                = (unsigned int)w[8];
+        v->note_volume         = (unsigned int)w[9];
+        v->reg_volume          = (unsigned int)w[10];
+        v->next                = w[11] < 0 ? NULL : &voices[w[11]];
+    }
+    voice_free_list    = head_free < 0 ? NULL : &voices[head_free];
+    voice_alloced_list = head_used < 0 ? NULL : &voices[head_used];
+    OPL_ClearCallbacks();
+    for (k = 0; k < ncalls; k++)
+    {
+        int32_t track = OPL_GetWord(&p);
+        int32_t when  = OPL_GetWord(&p);
+        OPL_CallbackAppend(TrackTimerCallback, &tracks[track],
+              (unsigned int)when);
+    }
+    return 1;
+}
+
 static size_t I_OPL_SerializeState(void *dest, size_t cap)
 {
     opl_state_header_t hdr;
@@ -1441,8 +1699,8 @@ static size_t I_OPL_SerializeState(void *dest, size_t cap)
     if (num_tracks > OPL_STATE_MAX_TRACKS) return 0;
 
     need = sizeof(opl_state_header_t) + num_tracks * sizeof(uint32_t);
-    if (!dest)
-        return need;   /* size-query mode */
+    if (!dest)             /* size-query mode: the most it can come to */
+        return need + OPL_ExactSize();
     if (cap < need)
         return 0;
 
@@ -1459,7 +1717,8 @@ static size_t I_OPL_SerializeState(void *dest, size_t cap)
         memcpy(p, &pos, sizeof pos);
         p += sizeof pos;
     }
-    return need;
+    /* then the player and the chip as they stand, when there is room */
+    return need + OPL_ExactSave(p, cap - need);
 }
 
 static int I_OPL_UnserializeState(const void *src, size_t size)
@@ -1498,6 +1757,12 @@ static int I_OPL_UnserializeState(const void *src, size_t size)
         memcpy(&positions[i], p, sizeof(uint32_t));
         p += sizeof(uint32_t);
     }
+
+    /* The exact state, when the save carries one this build and these
+     * rates can take: nothing is replayed and nothing is keyed again. */
+    if (tracks && num_tracks == hdr.num_tracks
+     && OPL_ExactLoad(p, size - (size_t)(p - (const uint8_t *)src), positions))
+        return 2;   /* exact: what is heard carries straight on */
 
     /* Tear down and rebuild from the same MIDI handle.  StopSong clears
      * tracks and zeroes current_song; PlaySong reallocates tracks and

@@ -215,6 +215,8 @@ void DBOPL_InitTables( void );
 void Chip__Chip(Chip *self);
 void Chip__WriteReg(Chip *self, Bit32u reg, Bit8u val );
 void Chip__GenerateBlock2(Chip *self, Bitu total, Bit32s* output );
+void Chip__StateSave(const Chip *self, void *dest);
+int  Chip__StateLoad(Chip *self, const void *src);
 #endif
 
 #endif

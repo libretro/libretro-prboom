@@ -53,6 +53,7 @@ static int hw_scale_option = 1;
 #include "../src/v_video.h"
 #include "../src/st_stuff.h"
 #include "../src/hu_stuff.h"
+#include "../src/f_wipe.h"
 #include "../src/p_setup.h"
 #include "../src/m_random.h"
 #include "../src/w_wad.h"
@@ -3385,13 +3386,8 @@ static menu_t *menus[] = {
 extern dbool   gamekeydown[NUMKEYS];
 static bool old_input[MAX_BUTTON_BINDS];
 
-/* Fixed-size region for music backend state.  Sized to cover the
- * worst case the current OPL backend can produce (~16 byte header +
- * 4 bytes per MIDI track, capped at 256 tracks); the few hundred
- * extra bytes are negligible even for runahead, which saves state
- * every frame and so is sensitive to size.  music_state_size records
- * how many bytes are actually valid -- 0 means "no music state". */
-#define MUSIC_STATE_RESERVED 512
+/* The music player's state: after the sounds, this much at most. */
+#define STATE_MUSIC_MAX 0x8000
 
 /* hexen/p_anim.c */
 #define STATE_HEXEN_WORDS 160
@@ -3429,7 +3425,6 @@ struct extra_serialize {
   uint8_t  old_input[MAX_BUTTON_BINDS];
   uint8_t  gamekeydown[NUMKEYS];
   uint32_t music_state_size;
-  uint8_t  music_state[MUSIC_STATE_RESERVED];
   /* How far the demo has been read, when one is playing.  Without it a
    * load restores the world and leaves the read head alone, so playback
    * resumes from the wrong place. */
@@ -3488,10 +3483,24 @@ struct extra_serialize {
   /* Hexen: the light each sector lit by a flash goes back to, one word
    * a sector, after that table */
   uint32_t flash_count;
+  /* the sounds playing: the game's channels, STATE_CHAN_WORDS words
+   * each, then the mixer's own state, after that table */
+  uint32_t chan_count;
+  uint32_t sound_size;
+  /* the song playing: S_MusicStateSave */
+  /* a melt under way: which one, and a word a column after the music */
+  int32_t  shown_state;   /* D_ShownState */
+  uint32_t melt_serial;
+  uint32_t melt_count;
+  int32_t  music_which;
+  char     music_name[8];
   int32_t  hexen_anim[STATE_HEXEN_WORDS];
 };
 
 #define STATE_MOBJ_WORDS 5
+/* a channel's five words, then what its sound comes from: 0 nothing,
+ * 1 an object (its table entry), 2 a sector, 3 a polyobject */
+#define STATE_CHAN_WORDS (S_CHANNEL_WORDS + 2)
 
 static void state_put(void *table, size_t entry, int word, int32_t v)
 {
@@ -3576,6 +3585,62 @@ static void state_restore_order(const unsigned char *order, uint32_t count)
 }
 
 
+static void state_name_origin(void *origin, int level, int32_t *out)
+{
+   thinker_t *th;
+
+   out[0] = out[1] = 0;
+   if (!origin || !level)
+      return;
+   if (sectors && (char *)origin >= (char *)sectors
+         && (char *)origin < (char *)(sectors + numsectors))
+   {
+      size_t k = (size_t)((char *)origin - (char *)sectors) / sizeof(sector_t);
+      if (origin == (void *)&sectors[k].soundorg)
+      {
+         out[0] = 2;
+         out[1] = (int32_t)k;
+      }
+      return;
+   }
+   if (hexen && polyobjs && (char *)origin >= (char *)polyobjs
+         && (char *)origin < (char *)(polyobjs + po_NumPolyobjs))
+   {
+      size_t k = (size_t)((char *)origin - (char *)polyobjs) / sizeof(polyobj_t);
+      if (origin == (void *)&polyobjs[k].startSpot)
+      {
+         out[0] = 3;
+         out[1] = (int32_t)k;
+      }
+      return;
+   }
+   if (thinkercap.next)
+      for (th = thinkercap.next; th != &thinkercap; th = th->next)
+         if ((void *)th == origin && state_is_mobj(th))
+         {
+            out[0] = 1;
+            out[1] = ((mobj_t *)th)->archiveNum;
+            return;
+         }
+}
+
+static void *state_find_origin(int32_t kind, int32_t idx, int level)
+{
+   thinker_t *th;
+
+   if (!level || idx < 0)
+      return NULL;
+   if (kind == 2 && sectors && idx < numsectors)
+      return &sectors[idx].soundorg;
+   if (kind == 3 && hexen && polyobjs && idx < po_NumPolyobjs)
+      return &polyobjs[idx].startSpot;
+   if (kind == 1 && thinkercap.next)
+      for (th = thinkercap.next; th != &thinkercap; th = th->next)
+         if (state_is_mobj(th) && ((mobj_t *)th)->archiveNum == idx)
+            return th;
+   return NULL;
+}
+
 size_t retro_serialize_size(void)
 {
   /* Hexen savegames are much larger than Doom/Heretic ones: the maps carry
@@ -3612,6 +3677,8 @@ size_t retro_serialize_size(void)
   }
 
   return sizeof(struct extra_serialize) + D_LinkStateSize()
+     + I_SoundStateSize() + 32 * STATE_CHAN_WORDS * sizeof(int32_t)
+     + STATE_MUSIC_MAX + MAX_SCREENWIDTH * sizeof(int32_t)
      + (hexen ? 0x400000 : need);
 }
 
@@ -3835,6 +3902,50 @@ bool retro_serialize(void *data_, size_t size)
   }
   extra->prev_count = prevs;
 
+  {
+     /* before the savegame is written: Hexen's uses archiveNum too */
+     unsigned char *out = (unsigned char *) data_ + head;
+     uint32_t count = (uint32_t)S_ChannelCount(), k;
+     size_t   n;
+     if (size - head < (size_t)count * STATE_CHAN_WORDS * sizeof(int32_t)
+           + I_SoundStateSize())
+        return false;
+     for (k = 0; k < count; k++)
+     {
+        int32_t w[STATE_CHAN_WORDS];
+        void *origin = S_ChannelSave((int)k, w);
+        state_name_origin(origin, gamestate == GS_LEVEL && prevs > 0,
+              w + S_CHANNEL_WORDS);
+        memcpy(out + (size_t)k * sizeof(w), w, sizeof(w));
+     }
+     extra->chan_count = count;
+     head += (size_t)count * STATE_CHAN_WORDS * sizeof(int32_t);
+     n     = I_SoundStateSave((unsigned char *) data_ + head, size - head);
+     extra->sound_size = (uint32_t)n;
+     head += n;
+     if (size - head < STATE_MUSIC_MAX)
+        return false;
+     extra->music_which = S_MusicStateSave(extra->music_name);
+     n = I_MusicSerialize((unsigned char *) data_ + head, STATE_MUSIC_MAX);
+     extra->music_state_size = (uint32_t)n;
+     head += n;
+     if (D_MeltRunning())
+     {
+        uint32_t cols = (uint32_t)wipe_StateCount();
+        if (size - head < (size_t)cols * sizeof(int32_t))
+           return false;
+        for (k = 0; k < cols; k++)
+        {
+           int32_t y = wipe_StateGet((int)k);
+           memcpy((unsigned char *) data_ + head + (size_t)k * sizeof(y),
+                 &y, sizeof(y));
+        }
+        extra->melt_serial = wipe_Serial();
+        extra->melt_count  = cols;
+        head += (size_t)cols * sizeof(int32_t);
+     }
+  }
+
   if (gamestate == GS_LEVEL)
   {
      int ret = G_DoSaveGameToBuffer((char *) data_ + head, size - head);
@@ -3856,6 +3967,7 @@ bool retro_serialize(void *data_, size_t size)
   extra->wipegamestate = (int32_t)wipegamestate;
   HU_MessageSave(extra->hu_message);
   extra->melting = D_MeltRunning();
+  extra->shown_state = D_ShownState(0, 0);
   if (hexen && gamestate == GS_LEVEL)
   {
      int words[STATE_HEXEN_WORDS], n, k;
@@ -3894,14 +4006,6 @@ bool retro_serialize(void *data_, size_t size)
 	extra->old_input[i] = old_input[i];
   WI_Save(&extra->wi_state);
 
-  /* Record music backend's playback position so a later load resumes
-   * the track from here instead of letting it continue past the load
-   * point.  Backends that don't implement this return 0; we record
-   * 0 and the load path becomes a no-op. */
-  {
-    size_t n = I_MusicSerialize(extra->music_state, sizeof extra->music_state);
-    extra->music_state_size = (uint32_t)n;
-  }
   extra->demo_offset = G_DemoReadOffset();
   G_DemoStateSave(extra->demo_state, extra->demo_name);
   {
@@ -3927,7 +4031,7 @@ bool retro_unserialize(const void *data_, size_t size)
   struct extra_serialize header;
   const struct extra_serialize *extra = &header;
   int gameless = 0;
-  size_t head, prev_at = 0, order_at = 0, interp_at = 0, flash_at = 0;
+  size_t head, prev_at = 0, order_at = 0, interp_at = 0, flash_at = 0, chan_at = 0, sound_at = 0, music_at = 0, melt_at = 0;
   if (size < sizeof(header))
     return false;
   memcpy(&header, data_, sizeof(header));
@@ -3954,6 +4058,22 @@ bool retro_unserialize(const void *data_, size_t size)
       return false;
     flash_at = head;
     head    += (size_t)extra->flash_count * sizeof(int32_t);
+    if (extra->chan_count > (size - head) / (STATE_CHAN_WORDS * sizeof(int32_t)))
+      return false;
+    chan_at = head;
+    head   += (size_t)extra->chan_count * STATE_CHAN_WORDS * sizeof(int32_t);
+    if (extra->sound_size > size - head)
+      return false;
+    sound_at = head;
+    head    += extra->sound_size;
+    if (extra->music_state_size > size - head)
+      return false;
+    music_at = head;
+    head    += extra->music_state_size;
+    if (extra->melt_count > (size - head) / sizeof(int32_t))
+      return false;
+    melt_at = head;
+    head   += (size_t)extra->melt_count * sizeof(int32_t);
   }
   if (size < head)
     return false;
@@ -4044,8 +4164,23 @@ bool retro_unserialize(const void *data_, size_t size)
      gametic = maketic = extra->gametic;
      basetic = extra->basetic;
      wipegamestate = (gamestate_t)extra->wipegamestate;
+     D_ShownState(1, extra->shown_state);
      HU_MessageLoad(extra->hu_message);
-     if (!extra->melting)
+     /* the melt that is running is carried on from where the state
+      * has it; any other is over, its screens being in no state */
+     if (extra->melting && melt_at && D_MeltResume(extra->melt_serial)
+           && extra->melt_count == (uint32_t)wipe_StateCount())
+     {
+        const unsigned char *in = (const unsigned char *) data_ + melt_at;
+        uint32_t x;
+        for (x = 0; x < extra->melt_count; x++)
+        {
+           int32_t y;
+           memcpy(&y, in + (size_t)x * sizeof(y), sizeof(y));
+           wipe_StatePut((int)x, y);
+        }
+     }
+     else
         D_MeltEnd();
      if (!gameless && gamestate == GS_LEVEL && interp_at)
      {
@@ -4106,9 +4241,27 @@ bool retro_unserialize(const void *data_, size_t size)
       * backend can't restore (different song loaded, version mismatch,
       * or doesn't implement state restore), we just leave music
       * playing as-is -- the pre-hook behaviour. */
-     if (extra->music_state_size > 0 &&
-         extra->music_state_size <= sizeof extra->music_state)
-        (void)I_MusicUnserialize(extra->music_state, extra->music_state_size);
+     S_MusicStateLoad(extra->music_name, extra->music_which);
+     if (music_at && extra->music_state_size > 0)
+        (void)I_MusicUnserialize((const unsigned char *) data_ + music_at,
+              extra->music_state_size);
+
+     /* the sounds: a load stopped them all, as a level starting does */
+     if (sound_at && extra->sound_size)
+     {
+        const unsigned char *in = (const unsigned char *) data_ + chan_at;
+        uint32_t k;
+        S_ChannelsDrop();
+        if (I_SoundStateLoad((const unsigned char *) data_ + sound_at,
+                 extra->sound_size))
+           for (k = 0; k < extra->chan_count; k++)
+           {
+              int32_t w[STATE_CHAN_WORDS];
+              memcpy(w, in + (size_t)k * sizeof(w), sizeof(w));
+              S_ChannelLoad((int)k, w, state_find_origin(w[S_CHANNEL_WORDS],
+                       w[S_CHANNEL_WORDS + 1], !gameless && prev_at));
+           }
+     }
 
      if (extra->demo_state[0])
         G_DemoStateLoad(extra->demo_state, extra->demo_name);

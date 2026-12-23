@@ -709,6 +709,21 @@ unsigned int MIDI_IteratorPosition(const midi_track_iter_t *iter)
     return iter->position;
 }
 
+/* how many events the track has */
+unsigned int MIDI_IteratorLength(const midi_track_iter_t *iter)
+{
+    return iter->track->num_events;
+}
+
+/* 0 when the track has no such position */
+int MIDI_SetIteratorPosition(midi_track_iter_t *iter, unsigned int position)
+{
+    if (position > iter->track->num_events)
+        return 0;
+    iter->position = position;
+    return 1;
+}
+
 // NSM: an alternate iterator tool.
 
 midi_event_t **MIDI_GenerateFlatList (midi_file_t *file)

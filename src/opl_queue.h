@@ -40,5 +40,10 @@ void OPL_Queue_Push(opl_callback_queue_t *queue,
 int OPL_Queue_Pop(opl_callback_queue_t *queue,
                   opl_callback_t *callback, void **data);
 unsigned int OPL_Queue_Peek(opl_callback_queue_t *queue);
+int OPL_Queue_Count(opl_callback_queue_t *queue);
+void OPL_Queue_Get(opl_callback_queue_t *queue, int i, void **data,
+                   unsigned int *time);
+void OPL_Queue_Append(opl_callback_queue_t *queue, opl_callback_t callback,
+                      void *data, unsigned int time);
 
 #endif /* #ifndef OPL_QUEUE_H */

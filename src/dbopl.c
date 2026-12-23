@@ -1590,5 +1590,64 @@ void DBOPL_InitTables( void )
   }
 }
 
+/* The chip for a save state.  Its bytes are the struct's, with the
+ * three kinds of pointer in it taken out: an operator's volume routine
+ * and wave table follow from its state and wave form, and a channel's
+ * synth routine is stored as its place in this list. */
+static const SynthHandler SynthHandlerList[10] = {
+  Channel__BlockTemplate_sm2AM,   Channel__BlockTemplate_sm2FM,
+  Channel__BlockTemplate_sm3AM,   Channel__BlockTemplate_sm3FM,
+  Channel__BlockTemplate_sm3FMFM, Channel__BlockTemplate_sm3AMFM,
+  Channel__BlockTemplate_sm3FMAM, Channel__BlockTemplate_sm3AMAM,
+  Channel__BlockTemplate_sm2Percussion, Channel__BlockTemplate_sm3Percussion
+};
 
+void Chip__StateSave(const Chip *self, void *dest) {
+  Chip copy;
+  int  c, o, k;
 
+  memcpy(&copy, self, sizeof(copy));
+  for (c = 0; c < 18; c++) {
+    Channel *ch = &copy.chan[c];
+    size_t   which = 1;
+    for (k = 0; k < 10; k++)
+      if (self->chan[c].synthHandler == SynthHandlerList[k])
+        which = (size_t)k;
+    memset(&ch->synthHandler, 0, sizeof(ch->synthHandler));
+    memcpy(&ch->synthHandler, &which, sizeof(which) < sizeof(ch->synthHandler)
+        ? sizeof(which) : sizeof(ch->synthHandler));
+    for (o = 0; o < 2; o++) {
+      memset(&ch->op[o].volHandler, 0, sizeof(ch->op[o].volHandler));
+      memset(&ch->op[o].waveBase, 0, sizeof(ch->op[o].waveBase));
+    }
+  }
+  memcpy(dest, &copy, sizeof(copy));
+}
+
+/* 0, and the chip as it was, when the bytes are not a chip's */
+int Chip__StateLoad(Chip *self, const void *src) {
+  Chip copy;
+  int  c, o;
+
+  memcpy(&copy, src, sizeof(copy));
+  for (c = 0; c < 18; c++) {
+    Channel *ch = &copy.chan[c];
+    size_t   which = 0;
+    memcpy(&which, &ch->synthHandler, sizeof(which) < sizeof(ch->synthHandler)
+        ? sizeof(which) : sizeof(ch->synthHandler));
+    if (which >= 10)
+      return 0;
+    ch->synthHandler = SynthHandlerList[which];
+    for (o = 0; o < 2; o++) {
+      Operator *op = &ch->op[o];
+      Bit8u waveForm = op->regE0
+        & ( ( 0x3 & copy.waveFormMask ) | ( 0x7 & copy.opl3Active ) );
+      if (op->state > 4)
+        return 0;
+      op->volHandler = VolumeHandlerTable[ op->state ];
+      op->waveBase   = WaveTable + WaveBaseTable[ waveForm ];
+    }
+  }
+  memcpy(self, &copy, sizeof(copy));
+  return 1;
+}

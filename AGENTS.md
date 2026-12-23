@@ -207,13 +207,25 @@ ever edited in this core.
 - **What is made from the palette is keyed on `V_PaletteSerial`,**
   never on the palette's address: the blended palette's two blocks
   come round again with other contents.
+- **What is heard after a load is what was heard after the save.** The
+  mixer's whole state is in a state (every voice, the frames the
+  limiter keeps back, the dither, the steps dying away), with the
+  game's channels and what each sound comes from, the song playing,
+  and the OPL player exactly: chip, clock, callbacks, voices. A music
+  player that can only seek to a position is heard to jump; say so
+  when adding one.
+- **A melt is carried on, never begun, by a load.** Its two screens
+  are in no state but are kept until the next melt, so the melt a
+  state was saved in is taken up again while it is the last one run.
 - `make -C tests/state_replay check IWAD=...` saves at points of the
   title sequence, one of them just before the first demo ends, loads,
-  and compares the picture frame for frame.
-  Not yet held to it: sound after a load, and a state saved in the
-  middle of a melt (its two screens are not in a state; a load from
-  outside a melt ends one). A savegame is read by the compatibility
-  level it was written at, not the one the game is then run at.
+  and compares picture and sound frame for frame; then it runs a frame
+  ahead of every frame, as a frontend's run-ahead does, and compares
+  with a plain run.
+  Not held to it: a state's own bytes (pointers and padding are in
+  them), and music from players other than OPL. A savegame is read by
+  the compatibility level it was written at, not the one the game is
+  then run at.
 
 ## Tests
 

@@ -49,6 +49,17 @@ void S_Shutdown(void);
 // Kills all sounds
 void S_Stop(void);
 
+/* the song for a save state */
+int   S_MusicStateSave(char *name);
+void  S_MusicStateLoad(const char *name, int which);
+
+/* the channels for a save state */
+#define S_CHANNEL_WORDS 5
+int   S_ChannelCount(void);
+void *S_ChannelSave(int cnum, int32_t *out);
+void  S_ChannelsDrop(void);
+void  S_ChannelLoad(int cnum, const int32_t *in, void *origin);
+
 //
 // Per level startup code.
 // Kills playing sounds at start of level,

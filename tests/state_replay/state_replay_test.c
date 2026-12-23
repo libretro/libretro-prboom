@@ -1,7 +1,7 @@
 /* state_replay_test.c: a state that is loaded plays on exactly as the
  * run it was saved from did, and saves again as the same bytes.
  *
- *   state_replay_test <core.so> <iwad> [warm] [span] [strict]
+ *   state_replay_test <core.so> <iwad> [warm] [span] [sound|runahead|strict]
  *
  * Runs <warm> frames, saves, runs <span> frames noting each frame's
  * picture and sound; loads the state, saves again, runs <span> frames
@@ -21,6 +21,8 @@
 
 static uint32_t vhash[2][MAXSPAN], ahash[2][MAXSPAN];
 static int pass = -1, at;
+/* a frame run ahead of the one shown: not seen, not heard */
+static int ahead;
 static uint32_t acc_a;
 static enum retro_pixel_format fmt = RETRO_PIXEL_FORMAT_0RGB1555;
 static char sysdir[1024] = ".";
@@ -42,7 +44,7 @@ static void video(const void *data, unsigned w, unsigned h, size_t pitch)
    const unsigned char *p = (const unsigned char *)data;
    unsigned bpp = fmt == RETRO_PIXEL_FORMAT_XRGB8888 ? 4 : 2, x, y;
    uint32_t hash = 2166136261u;
-   if (pass < 0 || at >= MAXSPAN)
+   if (pass < 0 || at >= MAXSPAN || ahead)
       return;
    if (p)
       for (y = 0; y < h; y++)
@@ -82,9 +84,15 @@ static void video(const void *data, unsigned w, unsigned h, size_t pitch)
    }
 }
 
+/* STATE_REPLAY_AUDIO=1 writes each pass's sound to replay_pass<n>.raw */
+static FILE *audio_out;
 static size_t audio_batch(const int16_t *d, size_t frames)
 {
    size_t i;
+   if (ahead)
+      return frames;
+   if (audio_out)
+      fwrite(d, 4, frames, audio_out);
    for (i = 0; i < frames * 2; i++)
       acc_a = (acc_a ^ (uint16_t)d[i]) * 16777619u;
    return frames;
@@ -174,6 +182,8 @@ int main(int argc, char **argv)
    int warm = argc > 3 ? atoi(argv[3]) : 400, span = argc > 4 ? atoi(argv[4]) : 300;
    int f, bad_v = -1, bad_a = -1, rc = 0;
    int strict = argc > 5 && !strcmp(argv[5], "strict");
+   int runahead = argc > 5 && !strcmp(argv[5], "runahead");
+   int sound = runahead || (argc > 5 && !strcmp(argv[5], "sound"));
    long first = -1, differ = 0;
    void *h;
    char *slash;
@@ -204,6 +214,30 @@ int main(int argc, char **argv)
    retro_init();
    memset(&info, 0, sizeof(info));
    info.path = argv[2];
+   /* STATE_REPLAY_CFG="music_volume 0;sfx_volume 15" runs the game from
+    * a playlist with those lines as its config, in the working
+    * directory */
+   if (getenv("STATE_REPLAY_CFG"))
+   {
+      static char list[4096 + 32];
+      char cwd[4096], iwad[4096];
+      const char *c = getenv("STATE_REPLAY_CFG");
+      FILE *o;
+      if (!realpath(".", cwd) || !realpath(argv[2], iwad))
+         return 2;
+      if (!(o = fopen("replay_run.prboom.cfg", "w")))
+         return 2;
+      for (; *c; c++)
+         fputc(*c == ';' ? '\n' : *c, o);
+      fputc('\n', o);
+      fclose(o);
+      if (!(o = fopen("replay_run.m3u", "w")))
+         return 2;
+      fprintf(o, "%s\n", iwad);
+      fclose(o);
+      snprintf(list, sizeof(list), "%s/replay_run.m3u", cwd);
+      info.path = list;
+   }
    if (!retro_load_game(&info)) { printf("FAIL: load\n"); return 2; }
 
    for (f = 0; f < warm; f++)
@@ -219,11 +253,38 @@ int main(int argc, char **argv)
          if (!retro_unserialize(s1, size)) { printf("FAIL: load state\n"); return 2; }
          if (!retro_serialize(s2, size)) { printf("FAIL: save after load\n"); return 2; }
       }
+      if (getenv("STATE_REPLAY_AUDIO"))
+      {
+         char name[32];
+         if (audio_out)
+            fclose(audio_out);
+         sprintf(name, "replay_pass%d.raw", pass);
+         audio_out = fopen(name, "wb");
+      }
       for (at = 0; at < span; at++)
       {
          acc_a = 2166136261u;
          retro_run();
          ahash[pass][at] = acc_a;
+         /* "runahead": as a frontend running one frame ahead does, the
+          * second pass saves after every frame, runs a frame nobody
+          * sees or hears, and loads */
+         if (pass == 1 && runahead)
+         {
+            /* a state's size goes with the level */
+            static unsigned char *s3;
+            static size_t size3;
+            if (retro_serialize_size() > size3)
+            {
+               size3 = retro_serialize_size();
+               s3    = (unsigned char *)realloc(s3, size3);
+            }
+            if (!s3 || !retro_serialize(s3, size3)) { printf("FAIL: save\n"); return 2; }
+            ahead = 1;
+            retro_run();
+            ahead = 0;
+            if (!retro_unserialize(s3, size3)) { printf("FAIL: load state\n"); return 2; }
+         }
          /* STATE_REPLAY_SNAP=n: the state after frame n of each pass */
          if (getenv("STATE_REPLAY_SNAP") && at == atoi(getenv("STATE_REPLAY_SNAP")))
          {
@@ -303,7 +364,7 @@ int main(int argc, char **argv)
    printf(", sound ");
    if (bad_a < 0) printf("the same\n"); else printf("differs from frame %d\n", bad_a);
    /* the picture always counts; the sound and the bytes with "strict" */
-   if (bad_v >= 0 || (strict && (differ || bad_a >= 0)))
+   if (bad_v >= 0 || (sound && bad_a >= 0) || (strict && (differ || bad_a >= 0)))
    {
       printf("FAIL\n");
       rc = 1;

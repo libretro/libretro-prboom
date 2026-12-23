@@ -202,6 +202,7 @@ static unsigned     snd_frame_fps;
 /* Music as the mixer sees it. */
 static float mus_last[2];     /* its last frame */
 static int   mus_cut;         /* it stopped, started or jumped */
+static int   mus_exact;       /* a load put the player back exactly */
 static int   mus_fade;        /* frames of fade-in left */
 static float mus_gain_now = 1.0f, mus_gain_to = 1.0f;
 
@@ -781,8 +782,9 @@ static void I_MusicVolume(int volume)
    }
    else
    {
+      /* a synth's own lowest volume is not silence: none at 0 */
       current_player->setvolume(volume);
-      mus_gain_to = 1.0f;
+      mus_gain_to = volume > 0 ? 1.0f : 0.0f;
    }
 }
 
@@ -1135,6 +1137,7 @@ size_t I_MusicSerialize(void *dest, size_t cap)
 
 int I_MusicUnserialize(const void *src, size_t size)
 {
+   mus_exact = 0;
    if (size == 0)
       return 1;  /* nothing to restore is success */
 
@@ -1168,8 +1171,17 @@ int I_MusicUnserialize(const void *src, size_t size)
        * from the backend's magic check and falls through below. */
       if (current_player->unserialize && size > MUSIC_GENERIC_HDR_SIZE)
       {
-         if (current_player->unserialize(p + MUSIC_GENERIC_HDR_SIZE,
-                                          size - MUSIC_GENERIC_HDR_SIZE) == 1)
+         int got = current_player->unserialize(p + MUSIC_GENERIC_HDR_SIZE,
+               size - MUSIC_GENERIC_HDR_SIZE);
+         /* 2: the player is exactly where it was, so the music's place
+          * in the mix is whatever the saved mixer says it was */
+         if (got == 2)
+         {
+            music_samples_played = target;
+            mus_exact            = 1;
+            return 1;
+         }
+         if (got == 1)
             return 1;
       }
 
@@ -1470,4 +1482,146 @@ int I_SetSoundRate(int rate)
       log_cb(RETRO_LOG_INFO, "I_SetSoundRate: output rate %d Hz\n", rate);
 
    return rate;
+}
+
+/* ------------------------------------------------------------------ */
+/* The mixer in a save state                                           */
+/* ------------------------------------------------------------------ */
+
+/* Every sound playing and fading, the frames the limiter keeps back,
+ * the limiter, the dither and the steps still dying away: a load puts
+ * all of it back, so what is heard after it is what was heard after
+ * the save.  The bytes are this build's own structs. */
+#define SND_STATE_MAGIC 0x31444e53u   /* "SND1" */
+
+typedef struct
+{
+   uint32_t magic;
+   int32_t  rate;
+   int32_t  look;
+   int32_t  pending;
+   int32_t  handle;
+   uint32_t frame_acc, frame_fps;
+   float    kept;
+   float    mus_last[2];
+   int32_t  mus_cut, mus_fade;
+   float    mus_gain_now, mus_gain_to;
+} snd_state_t;
+
+size_t I_SoundStateSize(void)
+{
+   return sizeof(snd_state_t) + sizeof(voices) + sizeof(snd_limit)
+        + sizeof(snd_dither) + SNDK_LOOK_MAX * 2 * sizeof(float)
+        + SNDK_RING * 2 * sizeof(float);
+}
+
+size_t I_SoundStateSave(void *dest, size_t cap)
+{
+   unsigned char *p = (unsigned char *)dest;
+   snd_state_t    h;
+   int            i;
+
+   if (!snd_mixer_rate || cap < I_SoundStateSize())
+      return 0;
+   memset(&h, 0, sizeof(h));
+   h.magic        = SND_STATE_MAGIC;
+   h.rate         = snd_mixer_rate;
+   h.look         = snd_limit.look;
+   h.pending      = snd_steps.pending;
+   h.handle       = currenthandle;
+   h.frame_acc    = snd_frame_acc;
+   h.frame_fps    = snd_frame_fps;
+   h.kept         = snd_kept;
+   h.mus_last[0]  = mus_last[0];
+   h.mus_last[1]  = mus_last[1];
+   h.mus_cut      = mus_cut;
+   h.mus_fade     = mus_fade;
+   h.mus_gain_now = mus_gain_now;
+   h.mus_gain_to  = mus_gain_to;
+   memcpy(p, &h, sizeof(h));                       p += sizeof(h);
+   memcpy(p, voices, sizeof(voices));
+   /* where a sound's samples are is found again from which sound it is */
+   for (i = 0; i < NUM_VOICES + NUM_FADING; i++)
+   {
+      unsigned char *at = p + (size_t)i * sizeof(voice_t)
+                        + offsetof(voice_t, pcm);
+      memset(at, voices[i].pcm ? 0xff : 0, sizeof(voices[i].pcm));
+   }
+   p += sizeof(voices);
+   memcpy(p, &snd_limit, sizeof(snd_limit));       p += sizeof(snd_limit);
+   memcpy(p, &snd_dither, sizeof(snd_dither));     p += sizeof(snd_dither);
+   memcpy(p, snd_buf, (size_t)h.look * 2 * sizeof(float));
+   p += (size_t)h.look * 2 * sizeof(float);
+   for (i = 0; i < h.pending; i++)
+   {
+      memcpy(p, snd_steps.ring + ((snd_steps.rpos + i) & (SNDK_RING - 1)) * 2,
+            2 * sizeof(float));
+      p += 2 * sizeof(float);
+   }
+   return (size_t)(p - (unsigned char *)dest);
+}
+
+int I_SoundStateLoad(const void *src, size_t size)
+{
+   const unsigned char *p = (const unsigned char *)src;
+   snd_state_t          h;
+   size_t               need;
+   int                  i;
+
+   if (size < sizeof(h))
+      return 0;
+   memcpy(&h, p, sizeof(h));
+   p += sizeof(h);
+   if (h.magic != SND_STATE_MAGIC)
+      return 0;
+   if (snd_mixer_rate != SAMPLERATE)
+      I_MixerSetup();
+   /* saved at another output rate: the sounds stop, as a level's do */
+   if (h.rate != snd_mixer_rate || h.look != snd_limit.look
+         || h.pending < 0 || h.pending > SNDK_RING)
+   {
+      I_MixerSetup();
+      return 0;
+   }
+   need = sizeof(h) + sizeof(voices) + sizeof(snd_limit) + sizeof(snd_dither)
+        + ((size_t)h.look + (size_t)h.pending) * 2 * sizeof(float);
+   if (size < need)
+      return 0;
+
+   memcpy(voices, p, sizeof(voices));              p += sizeof(voices);
+   for (i = 0; i < NUM_VOICES + NUM_FADING; i++)
+   {
+      voice_t *v = &voices[i];
+      if (!v->pcm)
+         continue;
+      if (v->sfxid < 0 || v->sfxid >= sfx_tab_size || !sfx_tab[v->sfxid].pcm
+            || sfx_tab[v->sfxid].len != v->len
+            || sfx_tab[v->sfxid].fmt != v->fmt || v->idx >= v->len)
+         memset(v, 0, sizeof(*v));
+      else
+         v->pcm = sfx_tab[v->sfxid].pcm;
+   }
+   memcpy(&snd_limit, p, sizeof(snd_limit));       p += sizeof(snd_limit);
+   memcpy(&snd_dither, p, sizeof(snd_dither));     p += sizeof(snd_dither);
+   memcpy(snd_buf, p, (size_t)h.look * 2 * sizeof(float));
+   p += (size_t)h.look * 2 * sizeof(float);
+   memset(snd_steps.ring, 0, sizeof(snd_steps.ring));
+   snd_steps.rpos    = 0;
+   snd_steps.pending = h.pending;
+   memcpy(snd_steps.ring, p, (size_t)h.pending * 2 * sizeof(float));
+
+   currenthandle = h.handle;
+   snd_frame_acc = h.frame_acc;
+   snd_frame_fps = h.frame_fps;
+   snd_kept      = h.kept;
+   mus_last[0]   = h.mus_last[0];
+   mus_last[1]   = h.mus_last[1];
+   /* a song the load moved comes in under what was playing; one put
+    * back exactly carries on */
+   mus_cut       = mus_exact ? h.mus_cut : (h.mus_cut | mus_cut);
+   mus_exact     = 0;
+   mus_fade      = h.mus_fade;
+   mus_gain_now  = h.mus_gain_now;
+   mus_gain_to   = h.mus_gain_to;
+   return 1;
 }

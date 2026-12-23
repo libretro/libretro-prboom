@@ -340,6 +340,57 @@ void S_Shutdown(void)
       S_music[i].lumpnum = 0;
 }
 
+/* The channels for a save state.  A load stops every sound, as a level
+ * starting does; these put back which sounds the game has playing,
+ * once the mixer's own state is back.  Five words a channel: the sound
+ * (0 for none), the mixer's handle, is_pickup, priority, volscale. */
+int S_ChannelCount(void)
+{
+  return (nosfxparm || !channels) ? 0 : numChannels;
+}
+
+void *S_ChannelSave(int cnum, int32_t *out)
+{
+  const channel_t *c = &channels[cnum];
+
+  out[0] = c->sfxinfo ? (int32_t)(c->sfxinfo - S_sfx) : 0;
+  out[1] = c->handle;
+  out[2] = c->is_pickup;
+  out[3] = c->priority;
+  out[4] = c->volscale;
+  return c->sfxinfo ? c->origin : NULL;
+}
+
+/* every channel let go of, with nothing said to the mixer */
+void S_ChannelsDrop(void)
+{
+  int cnum;
+
+  for (cnum = 0; cnum < S_ChannelCount(); cnum++)
+    if (channels[cnum].sfxinfo)
+    {
+      channels[cnum].sfxinfo->usefulness--;
+      channels[cnum].sfxinfo = 0;
+    }
+}
+
+void S_ChannelLoad(int cnum, const int32_t *in, void *origin)
+{
+  channel_t *c;
+
+  if (cnum < 0 || cnum >= S_ChannelCount() || in[0] < 1 || in[0] >= num_sfx)
+    return;
+  c            = &channels[cnum];
+  c->sfxinfo   = &S_sfx[in[0]];
+  c->origin    = origin;
+  c->handle    = in[1];
+  c->is_pickup = in[2];
+  c->priority  = in[3];
+  c->volscale  = in[4];
+  if (c->sfxinfo->usefulness++ < 0)
+    c->sfxinfo->usefulness = 1;
+}
+
 void S_Stop(void)
 {
   int cnum;
@@ -956,6 +1007,44 @@ void S_ChangeMusicByName(char* lumpname, int looping)
     mus_playing = music;
     mus_playing_looping = looping;
   }
+}
+
+/* Which song is playing, for a save state: its lump's name.  Returns 1
+ * for none, 2 for one that plays once and 3 for one that loops; 0 is
+ * a state from before this. */
+int S_MusicStateSave(char *name)
+{
+  memset(name, 0, 8);
+  if (nomusicparm)
+    return 0;
+  if (!mus_playing)
+    return 1;
+  /* a song that is no lump cannot be named: a load leaves it be */
+  if (mus_playing->lumpnum <= 0)
+    return 0;
+  memcpy(name, lumpinfo[mus_playing->lumpnum].name, 8);
+  return mus_playing_looping ? 3 : 2;
+}
+
+/* a load: the song the state was saved under plays, or none */
+void S_MusicStateLoad(const char *name, int which)
+{
+  char lump[9];
+  int  num;
+
+  if (nomusicparm || which < 1 || which > 3)
+    return;
+  if (which == 1)
+  {
+    S_StopMusic();
+    return;
+  }
+  memcpy(lump, name, 8);
+  lump[8] = 0;
+  num = W_CheckNumForName(lump);
+  if (num <= 0 || (mus_playing && mus_playing->lumpnum == num))
+    return;
+  S_ChangeMusicByName(lump, which == 3);
 }
 
 void S_StopMusic(void)

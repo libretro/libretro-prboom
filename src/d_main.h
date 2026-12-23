@@ -79,5 +79,7 @@ void D_PageSave(int *seq, int *tic, int *advance, char name[16]);
 void D_PageLoad(int seq, int tic, int advance, const char name[16]);
 int  D_MeltRunning(void);
 void D_MeltEnd(void);
+int  D_MeltResume(unsigned serial);
+int  D_ShownState(int set, int state);
 
 #endif

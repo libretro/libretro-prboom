@@ -204,3 +204,29 @@ unsigned int OPL_Queue_Peek(opl_callback_queue_t *queue)
 
     return 0;
 }
+
+/* The queue as it stands, for a save state: its entries in the order
+ * the heap holds them, which decides which of two due at once runs
+ * first. */
+int OPL_Queue_Count(opl_callback_queue_t *queue)
+{
+    return queue->num_entries;
+}
+
+void OPL_Queue_Get(opl_callback_queue_t *queue, int i, void **data,
+                   unsigned int *time)
+{
+    *data = queue->entries[i].data;
+    *time = queue->entries[i].time;
+}
+
+void OPL_Queue_Append(opl_callback_queue_t *queue, opl_callback_t callback,
+                      void *data, unsigned int time)
+{
+    if (queue->num_entries >= MAX_OPL_QUEUE)
+        return;
+    queue->entries[queue->num_entries].callback = callback;
+    queue->entries[queue->num_entries].data     = data;
+    queue->entries[queue->num_entries].time     = time;
+    ++queue->num_entries;
+}

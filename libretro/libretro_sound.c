@@ -2,6 +2,7 @@
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
+#include <math.h>
 #ifdef _WIN32
 #include <direct.h>
 #else
@@ -109,64 +110,32 @@ static int I_OggDecodeMemory(const unsigned char *mem, int len,
 
 #include "../src/mus2mid.h"
 
-/* The audio output rate is no longer a compile-time constant.  prboom's
- * music is synthesised in real time (OPL/Fluidsynth MIDI, the mod tracker,
- * Ogg/MP3 streams), so there is no single "native" rate the core must emit
- * at -- we can pick whichever supported rate best matches the host's audio
- * device and let the synths render straight to it.  Higher rates lower
- * latency, push aliasing images above the audible band, sidestep the
- * frontend resampler's low-pass smearing, and give the SFX/stream
- * resamplers finer time-domain resolution.
- *
- * snd_samplerate_output holds the rate currently in force (one of the
- * SND_SAMPLERATE_* values).  Everything that used to reference the old
- * SAMPLERATE macro now reads this variable through the alias below, so a
- * single assignment in I_SetSoundRate() retunes the whole pipeline.  It
- * defaults to 44100 so behaviour is unchanged until the core option is
- * read. */
+/* The output rate is a core option (32000, 44100, 48000 or 96000 Hz);
+ * snd_samplerate_output holds the one in force. */
 #define SND_SAMPLERATE_32K      32000
 #define SND_SAMPLERATE_44K      44100
 #define SND_SAMPLERATE_48K      48000
 #define SND_SAMPLERATE_96K      96000
-#define SND_SAMPLERATE_MIN      SND_SAMPLERATE_32K
 #define SND_SAMPLERATE_MAX      SND_SAMPLERATE_96K
 #define SND_SAMPLERATE_DEFAULT  SND_SAMPLERATE_44K
 
 int snd_samplerate_output = SND_SAMPLERATE_DEFAULT;
-
-/* SAMPLERATE was a macro used throughout the mixer and loaders.  Keep the
- * name as a read-only alias of the runtime variable so the body of this
- * file needs no churn beyond the few spots that genuinely must size for
- * the worst case (the static mixbuffer) or re-init the synths. */
 #define SAMPLERATE      (snd_samplerate_output)
 
-/* SAMPLECOUNT_35 (samples per 35Hz tic) tracks the active rate and is only
- * the degenerate fallback when tic_vars.sample_step is 0.  The static
- * mixbuffer, however, must be sized for the worst case -- the highest
- * supported rate at the slowest tic rate -- so that switching up to 96 kHz
- * at runtime can never overrun it. */
-#define SAMPLECOUNT_35      (SAMPLERATE / 35)
-#define SAMPLECOUNT_35_MAX  (SND_SAMPLERATE_MAX / 35)
-#define NUM_CHANNELS		32
-#define BUFMUL           4
-#define MIXBUFFERSIZE   (SAMPLECOUNT_35_MAX*BUFMUL)
-#define MAX_CHANNELS    32
+#include "snd_mix.h"
+
+/* The most frames one retro_run asks for: the highest rate at the
+ * lowest frame rate, and one for the carried remainder. */
+#define SND_MAX_FRAMES  (SND_SAMPLERATE_MAX / TICRATE + 2)
+#define NUM_VOICES      32   /* sounds the game has playing */
+#define NUM_FADING      32   /* sounds it stopped, fading out */
 
 static const void *music_handle;
 static void *song_data;
 
-/* Generic music save-state: counter of samples rendered since the
- * current song started.  Tracked by the wrapper, NOT by the backend,
- * so it's available for every backend (including ones with no
- * backend-level serialize/unserialize, e.g. mp_player).  Reset to
- * zero in I_PlaySong; advanced inside the render call site. */
+/* Frames rendered since the current song started: what a save state
+ * records for a player that cannot save its own position. */
 static uint64_t music_samples_played;
-
-/* Last looping flag passed to I_PlaySong, captured so the generic
- * restore path can call current_player->play() again with the same
- * argument it was given originally.  Separate from the (latently
- * buggy) file-scope `looping` static which is read by
- * I_QrySongPlaying -- leaving that alone here. */
 static int music_last_looping;
 
 extern retro_audio_sample_batch_t audio_batch_cb;
@@ -174,65 +143,70 @@ extern retro_log_printf_t log_cb;
 extern int gametic;
 extern int snd_SfxVolume;
 extern int snd_MusicVolume;
-
-int *lengths = NULL;
-/* Per-sfx 16.16 playback step at the output rate (orig_rate / SAMPLERATE),
- * recorded by the loader; samples are stored at their native rate and the
- * mixer advances through them at this step. */
-static unsigned int *sfx_steps = NULL;
-/* Per-sfx native (source) sample rate in Hz, retained alongside sfx_steps
- * so the step table can be recomputed for a new output rate without
- * reloading every lump (see I_RecalcSfxSteps).  Mirrors the link aliasing
- * that lengths/sfx_steps use. */
-static unsigned int *sfx_orig_rate = NULL;
-static int lengths_size = 0;
-int snd_card = 1;
-int mus_card = 0;
-
-/* 16.16 resample step that plays a sound recorded at `rate` Hz at the
- * current output rate.  Clamped to a minimum of 1 so a (degenerate) zero
- * never stalls a channel forever. */
-#define STEP_FROM_RATE(rate) \
-   ((unsigned int)(((uint64_t)(rate) << 16) / (uint64_t)SAMPLERATE))
-
-/* The global mixing buffer.
- * Basically, samples from all active internal channels
- *  are modifed and added, and stored in the buffer
- *  that is submitted to the audio device. */
-int16_t mixbuffer[MIXBUFFERSIZE];
-
-/* Parallel float output buffer, used only when the frontend negotiated
- * float audio (use_float_output). Normalized to [-1.0, 1.0]. Both are
- * statically sized for the worst case, exactly like mixbuffer. */
-float fmixbuffer[MIXBUFFERSIZE];
-
-/* Set once in retro_load_game (see libretro.c). When use_float_output is
- * zero the entire float path is dead and the int16 path is byte-identical
- * to before. */
 extern int use_float_output;
 extern retro_audio_sample_batch_float_t audio_batch_cb_float;
 
+int snd_card = 1;
+int mus_card = 0;
+
+/* A sound's samples, where they are.  A DMX lump and a mono PCM .wav
+ * are played from the lump itself, which stays locked; anything else is
+ * decoded once, when the sounds are loaded. */
+#define SFX_U8   1
+#define SFX_S16  2
 typedef struct
 {
-    int16_t *snd_start_ptr, *snd_end_ptr;
-    unsigned int starttic;
-    int sfxid;
-    int leftvol, rightvol;   /* 0..127 per-channel volume scalars */
-    int handle;
-    /* Playback cursor: integer sample pointer plus a 16-bit fractional
-     * accumulator, advanced by the 16.16 step (FRACUNIT plays at the
-     * recorded rate; the raven games randomize it per sound -- vanilla
-     * pitch jitter).  Splitting the position this way keeps it exact
-     * for sounds of any length; a single 32-bit 16.16 position wraps
-     * after 65536 samples (~1.5s) and the channel never ends. */
-    int16_t *cur;
-    unsigned int frac, step_fx;
-} channel_t;
+   const void *pcm;
+   void       *owned;  /* what to free, if pcm is not lump memory */
+   uint32_t    len;    /* samples */
+   uint32_t    rate;
+   int         lump;   /* the locked lump, or -1 */
+   int         fmt;
+} sfx_data_t;
 
-/* Playback-rate multiplier per vanilla pitch value: 2^((p-128)/64) in
- * 16.16, so 128 is unity and each +/-64 doubles or halves the rate.
- * Built once at init. */
-static unsigned int steptable[256];
+static sfx_data_t *sfx_tab;
+static int         sfx_tab_size;
+
+typedef struct
+{
+   const void *pcm;        /* NULL: free */
+   uint32_t    len, idx, frac, step_i, step_f;
+   uint32_t    rate;
+   double      pitch;      /* rate multiplier */
+   int         fmt;
+   int         handle;     /* 0 once the game let go of it */
+   int         sfxid;
+   unsigned    starttic;
+   float       l, r;       /* gains now */
+   float       tl, tr;     /* where they are going */
+   int         ramp;       /* frames to get there */
+   int         release;    /* over when the ramp is */
+   int         mixed;      /* has put out a sample */
+   float       last;       /* the last sample value it put out */
+} voice_t;
+
+static voice_t voices[NUM_VOICES + NUM_FADING];
+
+/* The mix: the frames the limiter keeps back, then the frame's. */
+static float        snd_buf[(SND_MAX_FRAMES + SNDK_LOOK_MAX) * 2];
+static int16_t      snd_out16[SND_MAX_FRAMES * 2];
+static sndk_steps_t snd_steps;
+static sndk_limit_t snd_limit;
+static sndk_dither_t snd_dither;
+static float        snd_kept;         /* peak of the frame before */
+static int          snd_mixer_rate;   /* rate the mixer is set up for */
+static int          snd_tic_frames;   /* frames a gain takes to move */
+static unsigned     snd_frame_acc;    /* samples owed, in 1/fps */
+static unsigned     snd_frame_fps;
+
+/* Music as the mixer sees it. */
+static float mus_last[2];     /* its last frame */
+static int   mus_cut;         /* it stopped, started or jumped */
+static int   mus_fade;        /* frames of fade-in left */
+static float mus_gain_now = 1.0f, mus_gain_to = 1.0f;
+
+/* Rate multiplier per vanilla pitch value: 2^((p-128)/64). */
+static double pitch_ratio[256];
 
 // list of possible music players
 static const music_player_t *music_players[] =
@@ -261,320 +235,242 @@ music_player_t* current_player = NULL;
  * double-initialise them ahead of I_InitMusic's own init pass. */
 static int music_system_up = 0;
 
-static channel_t channels[NUM_CHANNELS];
-
-
 /* i_sound */
 
-/* Load a single sound effect from its DS<name> WAD lump and resample
- * it to the libretro output rate.
- *
- * DMX SFX format: 8-byte header (uint16 type=3, uint16 sample_rate,
- * uint32 length) followed by `length` unsigned 8-bit PCM samples.
- *
- * Resampling here is nearest-neighbour with a 16.16 fixed-point step
- * accumulator -- one add and one shift per output sample, no float
- * division and no per-sample floor() call.  The previous version
- * computed (float)i/times + R_floor() per sample, which was both
- * slower and used custom-rolled R_ceil/R_floor functions that did
- * IEEE-754 bit hacks the hardware can do for free.
- *
- * The output is no longer padded to a multiple of SAMPLECOUNT_35 --
- * that padding (up to ~1259 silent bytes per loaded SFX) was a hold-
- * over from a buffering scheme the libretro mixer doesn't use; the
- * mix loop terminates each channel via the snd_start_ptr/snd_end_ptr
- * comparison. */
-static void* I_SndLoadSample(const char* sfxname, int* len, unsigned int* step,
-                             unsigned int* out_rate)
+static void I_MixerSetup(void)
 {
-    int             out_i, sfxlump_num, sfxlump_len;
-    char            sfxlump_name[20];
-    const uint8_t  *sfxlump_data, *sfxlump_sound;
-    int16_t        *out_data;
-    uint16_t        orig_rate;
+   int rate = SAMPLERATE;
+   int look = (rate + 500) / 1000;
 
-    /* Doom sfx lumps are DS<name> (DSPISTOL); Heretic uses the bare name
-     * (GLDHIT, IMPAT1, ...). Build the right one. W_CheckNumForName
-     * uppercases internally. */
-    {
-        extern dbool raven;   /* doomstat.h: heretic||hexen */
-        if (raven)
-            snprintf(sfxlump_name, sizeof(sfxlump_name), "%s", sfxname);
-        else
-            snprintf(sfxlump_name, sizeof(sfxlump_name), "DS%s", sfxname);
-    }
+   memset(voices, 0, sizeof(voices));
+   memset(snd_buf, 0, sizeof(snd_buf));
+   sndk_steps_init(&snd_steps, (int)(((int64_t)rate * 256 + 22050) / 44100));
+   /* The limiter's gain is back in about a third of a second. */
+   sndk_limit_init(&snd_limit, look,
+         (float)(1.0 - exp(-20.0 / (double)rate)));
+   sndk_dither_init(&snd_dither);
+   snd_tic_frames = rate / TICRATE;
+   snd_frame_acc  = 0;
+   snd_frame_fps  = 0;
+   snd_mixer_rate = rate;
+   snd_kept       = 0.0f;
+   mus_last[0]    = mus_last[1] = 0.0f;
+   mus_cut        = 0;
+   mus_fade       = 0;
+   mus_gain_now   = mus_gain_to;
+}
 
-    /* check if the sound lump exists */
-    if (W_CheckNumForName(sfxlump_name) == -1)
-    {
-        /* ZDoom-based mods bind SNDINFO logical names directly to lumps
-         * that do not follow Doom's DS<name> convention (e.g. a lump named
-         * SOULSWA1, not DSSOULSWA1).  When the conventional name misses,
-         * fall back to the bare sfx name so those lumps are reachable.
-         * DS<name> keeps priority so an IWAD's real DSxxxx is never shadowed
-         * by an unrelated bare lump of the same stem. */
-        snprintf(sfxlump_name, sizeof(sfxlump_name), "%s", sfxname);
-        if (W_CheckNumForName(sfxlump_name) == -1)
+static uint32_t rd32(const uint8_t *p)
+{
+   return (uint32_t)p[0] | ((uint32_t)p[1] << 8)
+        | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
+}
+
+/* A mono PCM .wav whose samples can be played where they lie. */
+static int I_WavInPlace(const uint8_t *d, size_t len, sfx_data_t *out)
+{
+   static const uint16_t one = 1;
+   size_t   p = 12;
+   unsigned fmt = 0, ch = 0, bits = 0;
+   uint32_t rate = 0;
+
+   if (len < 12 || memcmp(d + 8, "WAVE", 4))
+      return 0;
+   while (p + 8 <= len)
+   {
+      uint32_t       sz   = rd32(d + p + 4);
+      const uint8_t *body = d + p + 8;
+      size_t         left = len - p - 8;
+
+      if (!memcmp(d + p, "fmt ", 4))
+      {
+         if (sz < 16 || left < 16)
             return 0;
-    }
-
-    sfxlump_num = W_GetNumForName (sfxlump_name);
-    sfxlump_len = W_LumpLength (sfxlump_num);
-
-    /* DMX header is 8 bytes; need at least one PCM byte after it. */
-    if (sfxlump_len < 9)
-        return 0;
-
-    sfxlump_data    = W_CacheLumpNum (sfxlump_num);
-
-    /* Some ZDoom-based mods ship sound effects as RIFF/WAVE lumps rather
-     * than the vanilla DMX format.  Detect the "RIFF" magic and decode
-     * with RWAV (libretro-common formats/wav); everything else falls
-     * through to the DMX path below unchanged.  Both paths produce the
-     * same output contract: native-rate signed-16-bit mono PCM with one
-     * extra trailing sample duplicated for the mixer's cur[1] fetch, and
-     * a 16.16 *step computed from the source rate. */
-    if (   sfxlump_len >= 12
-        && sfxlump_data[0] == 'R' && sfxlump_data[1] == 'I'
-        && sfxlump_data[2] == 'F' && sfxlump_data[3] == 'F')
-    {
-        rwav_t    wav;
-        size_t    n;
-        uint32_t  wav_rate;
-
-        if (rwav_load(&wav, sfxlump_data, (size_t)sfxlump_len) != RWAV_ITERATE_DONE)
-        {
-            W_UnlockLumpNum (sfxlump_num);
+         fmt  = body[0] | (body[1] << 8);
+         ch   = body[2] | (body[3] << 8);
+         rate = rd32(body + 4);
+         bits = body[14] | (body[15] << 8);
+      }
+      else if (!memcmp(d + p, "data", 4))
+      {
+         if (fmt != 1 || ch != 1)
             return 0;
-        }
-
-        if (wav.numsamples == 0 || wav.numchannels == 0)
-        {
-            rwav_free(&wav);
-            W_UnlockLumpNum (sfxlump_num);
+         if (sz > left)
+            sz = (uint32_t)left;
+         if (bits == 8 && sz >= 1)
+         {
+            out->fmt = SFX_U8;
+            out->len = sz;
+         }
+         else if (bits == 16 && sz >= 2 && *(const uint8_t*)&one
+               && !((size_t)body & 1))
+         {
+            out->fmt = SFX_S16;
+            out->len = sz / 2;
+         }
+         else
             return 0;
-        }
+         out->pcm  = body;
+         out->rate = rate ? rate : 11025;
+         return 1;
+      }
+      if (sz > left)
+         return 0;
+      p += 8 + (size_t)sz + (sz & 1);
+   }
+   return 0;
+}
 
-        out_data = (int16_t*)malloc((wav.numsamples + 1) * sizeof(int16_t));
-        if (!out_data)
-        {
-            rwav_free(&wav);
-            W_UnlockLumpNum (sfxlump_num);
-            return 0;
-        }
+/* Loads sound `sfxname` into *out; out->pcm stays NULL if there is no
+ * such sound.  Runs when the sounds are loaded, never during play. */
+static void I_SndLoadSample(const char *sfxname, sfx_data_t *out)
+{
+   extern dbool   raven;   /* doomstat.h: heretic||hexen */
+   int            lump, len;
+   char           name[20];
+   const uint8_t *d;
 
-        /* RWAV gives 8-bit unsigned or 16-bit signed PCM, interleaved per
-         * channel.  Convert to signed-16-bit mono: 8-bit is centre-128
-         * like DMX ((s - 128) << 8); multi-channel is averaged down with
-         * round-half-away (plain acc/ch truncates toward zero, a signal-
-         * correlated half-LSB bias; mono, the common case, divides by 1
-         * and is untouched). */
-        if (wav.bitspersample == 8)
-        {
-            const uint8_t *src = (const uint8_t*)wav.samples;
-            unsigned       ch  = wav.numchannels;
-            int            h   = (int)ch / 2;
+   memset(out, 0, sizeof(*out));
+   out->lump = -1;
+
+   /* Doom's lumps are DS<name>, Raven's the bare name; a ZDoom mod's
+    * SNDINFO may name a lump without the DS. */
+   if (raven)
+      snprintf(name, sizeof(name), "%s", sfxname);
+   else
+      snprintf(name, sizeof(name), "DS%s", sfxname);
+   lump = W_CheckNumForName(name);
+   if (lump == -1 && !raven)
+   {
+      snprintf(name, sizeof(name), "%s", sfxname);
+      lump = W_CheckNumForName(name);
+   }
+   if (lump == -1)
+      return;
+   len = W_LumpLength(lump);
+   if (len < 9)
+      return;
+   d = (const uint8_t*)W_CacheLumpNum(lump);
+
+   if (len >= 12 && !memcmp(d, "RIFF", 4))
+   {
+      rwav_t   wav;
+      size_t   n;
+      int16_t *pcm;
+
+      if (I_WavInPlace(d, (size_t)len, out))
+      {
+         out->lump = lump;
+         return;
+      }
+      /* Not mono PCM in place: decoded and mixed down to mono. */
+      if (rwav_load(&wav, d, (size_t)len) == RWAV_ITERATE_DONE)
+      {
+         if (wav.numsamples && wav.numchannels
+               && (pcm = (int16_t*)malloc(wav.numsamples * sizeof(int16_t))))
+         {
+            unsigned ch = wav.numchannels, c;
+            int      h  = (int)ch / 2;
             for (n = 0; n < wav.numsamples; n++)
             {
-                int acc = 0;
-                unsigned c;
-                for (c = 0; c < ch; c++)
-                    acc += ((int)src[n * ch + c] - 128) << 8;
-                out_data[n] = (int16_t)((acc >= 0 ? acc + h : acc - h) / (int)ch);
+               int acc = 0;
+               if (wav.bitspersample == 8)
+                  for (c = 0; c < ch; c++)
+                     acc += ((int)((const uint8_t*)wav.samples)[n * ch + c]
+                           - 128) * 256;
+               else
+                  for (c = 0; c < ch; c++)
+                     acc += ((const int16_t*)wav.samples)[n * ch + c];
+               pcm[n] = (int16_t)((acc >= 0 ? acc + h : acc - h) / (int)ch);
             }
-        }
-        else /* 16-bit (rwav only ever yields 8 or 16) */
-        {
-            const int16_t *src = (const int16_t*)wav.samples;
-            unsigned        ch = wav.numchannels;
-            int             h  = (int)ch / 2;
-            for (n = 0; n < wav.numsamples; n++)
-            {
-                int acc = 0;
-                unsigned c;
-                for (c = 0; c < ch; c++)
-                    acc += src[n * ch + c];
-                out_data[n] = (int16_t)((acc >= 0 ? acc + h : acc - h) / (int)ch);
-            }
-        }
-        out_data[wav.numsamples] = out_data[wav.numsamples - 1];
+            out->pcm   = out->owned = pcm;
+            out->fmt   = SFX_S16;
+            out->len   = (uint32_t)wav.numsamples;
+            out->rate  = wav.samplerate ? wav.samplerate : 11025;
+         }
+         rwav_free(&wav);
+      }
+      W_UnlockLumpNum(lump);
+      return;
+   }
 
-        wav_rate = wav.samplerate ? wav.samplerate : 11025;
-        *step = STEP_FROM_RATE(wav_rate);
-        if (out_rate) *out_rate = wav_rate;
+   if (!memcmp(d, "OggS", 4))
+   {
+      short *pcm = NULL;
+      int    channels = 0, rate = 0;
+      int    samples  = I_OggDecodeMemory(d, len, &channels, &rate, &pcm);
 
-        *len = (int)wav.numsamples;
-        rwav_free(&wav);
-        W_UnlockLumpNum (sfxlump_num);
-        return (void *)(out_data);
-    }
-
-    /* Some ZDoom-based mods ship sound effects as Ogg Vorbis lumps.  Detect
-     * the "OggS" magic and decode with rvorbis into the same output
-     * contract as the WAV path: native-rate signed-16-bit mono PCM with one
-     * duplicated trailing sample for the mixer's cur[1] fetch and a 16.16
-     * *step from the source rate. */
-    if (   sfxlump_len >= 4
-        && sfxlump_data[0] == 'O' && sfxlump_data[1] == 'g'
-        && sfxlump_data[2] == 'g' && sfxlump_data[3] == 'S')
-    {
-        short   *pcm    = NULL;
-        int      channels = 0, rate = 0;
-        int      samples;
-        unsigned int ogg_rate;
-
-        samples = I_OggDecodeMemory(sfxlump_data, sfxlump_len,
-                                    &channels, &rate, &pcm);
-        if (samples <= 0 || !pcm || channels < 1)
-        {
-            if (pcm) free(pcm);
-            W_UnlockLumpNum (sfxlump_num);
-            return 0;
-        }
-
-        out_data = (int16_t*)malloc(((size_t)samples + 1) * sizeof(int16_t));
-        if (!out_data)
-        {
-            free(pcm);
-            W_UnlockLumpNum (sfxlump_num);
-            return 0;
-        }
-
-        /* rvorbis yields interleaved signed-16 per channel; average to
-         * mono to match the mixer's single-channel sample store. */
-        if (channels == 1)
-        {
-            memcpy(out_data, pcm, (size_t)samples * sizeof(int16_t));
-        }
-        else
-        {
+      if (samples > 0 && pcm && channels >= 1)
+      {
+         /* Mixed down to mono where it was decoded. */
+         if (channels > 1)
+         {
             int i, c;
             for (i = 0; i < samples; i++)
             {
-                int acc = 0;
-                for (c = 0; c < channels; c++)
-                    acc += pcm[i * channels + c];
-                out_data[i] = (int16_t)(acc / channels);
+               int acc = 0;
+               for (c = 0; c < channels; c++)
+                  acc += pcm[i * channels + c];
+               pcm[i] = (short)(acc / channels);
             }
-        }
-        out_data[samples] = out_data[samples - 1];
+         }
+         out->pcm  = out->owned = pcm;
+         out->fmt  = SFX_S16;
+         out->len  = (uint32_t)samples;
+         out->rate = rate ? (uint32_t)rate : 11025;
+      }
+      else
+         free(pcm);
+      W_UnlockLumpNum(lump);
+      return;
+   }
 
-        ogg_rate = rate ? (unsigned int)rate : 11025;
-        *step = STEP_FROM_RATE(ogg_rate);
-        if (out_rate) *out_rate = ogg_rate;
+   /* DMX: type 3, rate, sample count, then unsigned 8 bit samples.  The
+    * first and last 16 are padding DMX does not play; tools leave
+    * anything there. */
+   {
+      uint32_t rate = d[2] | (d[3] << 8);
+      uint32_t n    = rd32(d + 4);
+      const uint8_t *pcm = d + 8;
 
-        *len = samples;
-        free(pcm);
-        W_UnlockLumpNum (sfxlump_num);
-        return (void *)(out_data);
-    }
-
-    sfxlump_sound   = sfxlump_data + 8;
-    sfxlump_len    -= 8;
-
-    /* Get original sample rate from DMX header (offset 2, little-
-     * endian uint16). */
-    memcpy(&orig_rate, sfxlump_data+2, 2);
-    orig_rate       = SHORT (orig_rate);
-    if (orig_rate == 0)
-        orig_rate = 11025;  /* defensive: malformed lump */
-
-    /* Samples are kept at the lump's native rate; the mixer's per-channel
-     * 16.16 stepping (added for the raven pitch jitter) resamples at mix
-     * time, with linear interpolation between adjacent samples in the
-     * inner loop.  Storing native-rate audio instead of upsampling to the
-     * output rate at load cuts the resident sound data to a quarter
-     * (11025 -> 44100 was a 4x expansion: ~28 MB for hexen's set) and
-     * removes the per-lump resample pass from startup.
-     *
-     * Convert unsigned 8-bit PCM (centre 128) to signed 16-bit:
-     * (s - 128) << 8.  One extra sample is appended duplicating the last,
-     * so the mixer's interpolated fetch of cur[1] at the final sample
-     * stays in bounds; the reported length excludes it. */
-    out_data = (int16_t*)malloc(((size_t)sfxlump_len + 1) * sizeof(int16_t));
-    if (!out_data)
-    {
-        W_UnlockLumpNum (sfxlump_num);
-        return 0;
-    }
-    for (out_i = 0; out_i < sfxlump_len; out_i++)
-        /* * 256, not << 8: half the samples are negative after recentring,
-         * and left-shifting a negative int is undefined (UBSan, C99 6.5.7).
-         * The multiply compiles to the same shift with defined semantics. */
-        out_data[out_i] = (int16_t)(((int)sfxlump_sound[out_i] - 128) * 256);
-    out_data[sfxlump_len] = out_data[sfxlump_len - 1];
-
-    *step = STEP_FROM_RATE(orig_rate);
-    if (out_rate) *out_rate = orig_rate;
-
-    /* Release the cached lump back to the zone via the cache's
-     * lock-count mechanism.  The previous Z_Free here freed the
-     * lump's memory directly, leaving cachelump[sfxlump_num].cache
-     * pointing at freed memory and the lock count non-zero -- so
-     * the next W_CacheLumpNum on the same lump (e.g. on the next
-     * S_Init / content load) returned the dangling pointer
-     * instead of re-reading.  Use the proper unlock path. */
-    W_UnlockLumpNum (sfxlump_num);
-
-    *len = sfxlump_len;
-    return (void *)(out_data);
+      if (n > (uint32_t)len - 8 || !n)
+         n = (uint32_t)len - 8;
+      if (n > 32 && d[0] == 3 && d[1] == 0)
+      {
+         pcm += 16;
+         n   -= 32;
+      }
+      out->pcm  = pcm;
+      out->fmt  = SFX_U8;
+      out->len  = n;
+      out->rate = rate ? rate : 11025;
+      out->lump = lump;   /* stays locked: it is what plays */
+   }
 }
-
-//
-// SFX API
-// Note: this was called by S_Init.
-// However, whatever they did in the
-// old DPMS based DOS version, this
-// were simply dummies in the Linux
-// version.
-// See soundserver initdata().
-//
 
 void I_SetChannels(void)
 {
-   int i;
+   int p;
+   double base = 1.0;
+   const double ratio = 1.0108892860517005; /* 2^(1/64) */
 
+   pitch_ratio[128] = 1.0;
+   for (p = 129; p < 256; p++)
    {
-      int p;
-      double base = 1.0;
-      /* steptable[p] = 2^((p-128)/64) * FRACUNIT without libm: walk the
-       * ratio incrementally from the midpoint in both directions. */
-      const double ratio = 1.0108892860517005; /* 2^(1/64) */
-      steptable[128] = 1 << 16;
-      for (p = 129; p < 256; p++)
-      {
-         base *= ratio;
-         steptable[p] = (unsigned int)(base * 65536.0 + 0.5);
-      }
-      base = 1.0;
-      for (p = 127; p >= 0; p--)
-      {
-         base /= ratio;
-         steptable[p] = (unsigned int)(base * 65536.0 + 0.5);
-      }
+      base *= ratio;
+      pitch_ratio[p] = base;
    }
-
-   /* Init internal lookups (raw data, mixing buffer, channels).
-    * This function sets up internal lookups used during
-    * the mixing process.
-    */
-
-   /* Okay, reset internal mixing channels to zero. */
-   for (i = 0; i < NUM_CHANNELS; i++)
-      memset(&channels[i], 0, sizeof(channel_t));
+   base = 1.0;
+   for (p = 127; p >= 0; p--)
+   {
+      base /= ratio;
+      pitch_ratio[p] = base;
+   }
 }
-
 
 void I_SetSfxVolume(int volume)
 {
    snd_SfxVolume = volume;
-}
-
-void I_SetMusicVolume(int volume)
-{
-   snd_MusicVolume = volume;
-   if (current_player)
-      current_player->setvolume(volume);
 }
 
 /* Retrieve the raw data lump index
@@ -583,445 +479,438 @@ int I_GetSfxLumpNum(sfxinfo_t* sfx)
 {
     extern dbool raven;   /* doomstat.h: heretic||hexen */
     char namebuf[9];
+    int  n;
 
-    /* Doom names its sfx lumps DS<name> (e.g. DSPISTOL); Heretic and Hexen
-     * use the bare lump name with no prefix (for Hexen the SNDINFO step has
-     * already rewritten sfx->name to the real lump). W_GetNumForName
-     * uppercases internally. */
     if (raven)
         snprintf(namebuf, sizeof(namebuf), "%s", sfx->name);
     else
         snprintf(namebuf, sizeof(namebuf), "ds%s", sfx->name);
 
+    n = W_CheckNumForName(namebuf);
+    if (n < 0 && !raven)
     {
-        int n = W_CheckNumForName(namebuf);
-        if (n < 0 && !raven)
-        {
-            /* ZDoom mods may bind a logical name to a lump that lacks the
-             * DS prefix; mirror I_SndLoadSample's bare-name fallback so this
-             * presence check agrees with what the loader can actually read. */
-            snprintf(namebuf, sizeof(namebuf), "%s", sfx->name);
-            n = W_CheckNumForName(namebuf);
-        }
-        return n;
+        /* The bare-name fallback I_SndLoadSample has. */
+        snprintf(namebuf, sizeof(namebuf), "%s", sfx->name);
+        n = W_CheckNumForName(namebuf);
     }
+    return n;
+}
+
+static void I_VoiceStep(voice_t *v)
+{
+   uint64_t step;
+   if (v->pitch == 1.0)
+      step = ((uint64_t)v->rate << 32) / (uint64_t)SAMPLERATE;
+   else
+      step = (uint64_t)((double)v->rate * v->pitch * 4294967296.0
+            / (double)SAMPLERATE);
+   if (!step)
+      step = 1;
+   v->step_i = (uint32_t)(step >> 32);
+   v->step_f = (uint32_t)step;
+}
+
+/* The game is done with this voice.  Its sound is not cut: it goes on
+ * under a short fade in a slot of its own, or, when none is free, the
+ * value it was on dies away through the step ring. */
+static void I_VoiceLetGo(voice_t *v)
+{
+   int i;
+   if (v->mixed && (v->l != 0.0f || v->r != 0.0f))
+   {
+      for (i = NUM_VOICES; i < NUM_VOICES + NUM_FADING; i++)
+      {
+         if (!voices[i].pcm)
+         {
+            voices[i]         = *v;
+            voices[i].handle  = 0;
+            voices[i].release = 1;
+            voices[i].tl      = voices[i].tr = 0.0f;
+            voices[i].ramp    = snd_steps.fade;
+            break;
+         }
+      }
+      if (i == NUM_VOICES + NUM_FADING)
+         sndk_steps_add(&snd_steps, NULL, 0, 0, v->last * v->l,
+               v->last * v->r);
+   }
+   memset(v, 0, sizeof(*v));
 }
 
 void I_StopSound (int handle)
 {
-    int i;
-
-    for (i = 0; i < NUM_CHANNELS; i++)
-    {
-        if (channels[i].handle == handle)
-        {
-            memset(&channels[i], 0, sizeof(channel_t));
-            return;
-        }
-    }
-}
-
-//
-// Starting a sound means adding it
-//  to the current list of active sounds
-//  in the internal channels.
-// As the SFX info struct contains
-//  e.g. a pointer to the raw data,
-//  it is ignored.
-// As our sound handling does not handle
-//  priority, it is ignored.
-// Pitching (that is, increased speed of playback)
-//  is set, but currently not used by mixing.
-//
-static int currenthandle = 0;
-
-int I_StartSound (int id, int channel, int vol, int sep, int pitch, int priority)
-{
-    unsigned int i, oldestslot, oldesttics;
-    int slot, rightvol, leftvol;
-
-    // this effect was not loaded.
-    if (!S_sfx[id].data)
-        return -1;
-
-    // Loop all channels to find a free slot.
-    slot       = -1;
-    oldesttics = gametic;
-    oldestslot = 0;
-
-    for (i = 0; i < NUM_CHANNELS; i++)
-    {
-        if (!channels[i].snd_start_ptr)  // not playing
-        {
-            slot = i;
-            break;
-        }
-
-        if (channels[i].starttic < oldesttics)
-        {
-            oldesttics = channels[i].starttic;
-            oldestslot = i;
-        }
-    }
-
-    // No free slots, so replace the oldest sound still playing.
-    if (slot == -1)
-        slot = oldestslot;
-
-    channels[slot].handle = ++currenthandle;
-
-    // Set pointers to raw sound data start & end.
-    channels[slot].snd_start_ptr = (int16_t*)S_sfx[id].data;
-    channels[slot].snd_end_ptr   = channels[slot].snd_start_ptr + lengths[id];
-    channels[slot].cur           = channels[slot].snd_start_ptr;
-    channels[slot].frac          = 0;
-    /* Playback step = the sound's native-rate step times the pitch
-     * multiplier.  The raven games honor vanilla's per-sound pitch
-     * jitter always; doom only when the v1.1 pitch effects setting is
-     * enabled, matching prboom's pitched_sounds.  The engine computes
-     * (and draws RNG for) doom's pitch either way, exactly as vanilla
-     * and prboom do, so demo sync is unaffected by the toggle. */
-    channels[slot].step_fx       = (raven || pitched_sounds)
-       ? (unsigned int)(((uint64_t)sfx_steps[id] * steptable[pitch & 0xff]) >> 16)
-       : sfx_steps[id];
-    if (!channels[slot].step_fx)
-        channels[slot].step_fx = 1;   /* defensive: never a zero step */
-
-    // Save starting gametic.
-    channels[slot].starttic      = gametic;
-
-    sep += 1;
-
-    // Per left/right channel.
-    //  x^2 seperation,
-    //  adjust volume properly.
-    leftvol  = vol - ((vol*sep*sep) >> 16); ///(256*256);
-    sep     -= 257;
-    rightvol = vol - ((vol*sep*sep) >> 16);
-
-    // Sanity check, clamp volume.
-    if (rightvol < 0 || rightvol > 127)
-       I_Error("addsfx: rightvol out of bounds");
-
-    if (leftvol < 0 || leftvol > 127)
-       I_Error("addsfx: leftvol out of bounds");
-
-    /* Store the per-channel volume scalars (0..127); the mixer scales
-     * each 16-bit sample by these directly. */
-    channels[slot].leftvol  = leftvol;
-    channels[slot].rightvol = rightvol;
-
-    // Preserve sound SFX id,
-    //  e.g. for avoiding duplicates of chainsaw.
-    channels[slot].sfxid = id;
-
-    return currenthandle;
-}
-
-dbool   I_SoundIsPlaying (int handle)
-{
-    int i;
-
-    for (i = 0; i < NUM_CHANNELS; i++)
-    {
-        if (channels[i].handle==handle)
-            return 1;
-    }
-
-    return 0;
-}
-
-/* Mix one frame's worth of audio and submit it to libretro.
- *
- * Determinism: called exactly once per retro_run.  The number of
- * frames produced is fixed by tic_vars.sample_step (audio rate /
- * video fps), so each retro_run call submits the same-sized audio
- * batch every time -- no rate jitter, no underrun catch-up.
- *
- * Pipeline:
- *   1. Music (if any) renders int16 stereo straight into mixbuffer;
- *      otherwise mixbuffer gets zeroed.
- *   2. For each active SFX channel, accumulate its volume-scaled
- *      contribution into 32-bit dl/dr, then clamp to int16 and
- *      write back to mixbuffer.
- *   3. One audio_batch_cb submission for the whole frame.
- *
- * Optimisations vs the previous version:
- *   - No separate mad_audio_buf; music renders directly into the
- *     output buffer.  Saves a 5 KB stack alloc + memset + read-back.
- *   - Active channels collected into a compact list once per call,
- *     so the inner per-sample loop iterates ~8 entries (typical
- *     gameplay) instead of 32.
- *   - Channel-end handling moved out of the inner loop: when a
- *     channel runs dry mid-frame, NULL its start_ptr inline; no
- *     more 48-byte memset per channel completion.
- *   - Off-by-one fixed (was writing out_frames+1 frames into a
- *     buffer the submit loop only read out_frames from).
- *   - Single audio_batch_cb call (libretro guarantees full-batch
- *     consumption for the standard frontends; the retry loop
- *     guarded a non-issue).
- */
-/* Per-chunk inner mix. Both variants advance channel state identically
- * (the interpolation/stepping lives in mix_inner.h, included once each); they
- * differ only in accumulator type, seed, and clamp/store. */
-static void mix_chunk_s16(int16_t *out, int chunk,
-                          channel_t **active, int n_active)
-{
-   int f;
-   for (f = 0; f < chunk; f++)
+   int i;
+   if (handle <= 0)
+      return;
+   for (i = 0; i < NUM_VOICES; i++)
    {
-#define MIX_ACC            int
-#define MIX_SEED0          (out[0])
-#define MIX_SEED1          (out[1])
-#define MIX_ADD(acc, s, v) ((acc) + (((s) * (v)) >> 7))
-#define MIX_STORE0(a)      (out[0] = (int16_t)((a) >  0x7fff ?  0x7fff : \
-                                               ((a) < -0x8000 ? -0x8000 : (a))))
-#define MIX_STORE1(a)      (out[1] = (int16_t)((a) >  0x7fff ?  0x7fff : \
-                                               ((a) < -0x8000 ? -0x8000 : (a))))
-#define MIX_ADVANCE        (out += 2)
-#include "mix_inner.h"
-#undef MIX_ACC
-#undef MIX_SEED0
-#undef MIX_SEED1
-#undef MIX_ADD
-#undef MIX_STORE0
-#undef MIX_STORE1
-#undef MIX_ADVANCE
-   }
-}
-
-/* out holds the music already widened to float [-1,1]; SFX accumulate in
- * place. SFX term is (s * v / 128) / 32768 to match the int16 path's scaling. */
-static void mix_chunk_f32(float *out, int chunk,
-                          channel_t **active, int n_active)
-{
-   int f;
-   for (f = 0; f < chunk; f++)
-   {
-#define MIX_ACC            float
-#define MIX_SEED0          (out[0])
-#define MIX_SEED1          (out[1])
-#define MIX_ADD(acc, s, v) ((acc) + (float)(s) * (v) * (1.0f / (128.0f * 32768.0f)))
-#define MIX_STORE0(a)      (out[0] = ((a) >  1.0f ?  1.0f : ((a) < -1.0f ? -1.0f : (a))))
-#define MIX_STORE1(a)      (out[1] = ((a) >  1.0f ?  1.0f : ((a) < -1.0f ? -1.0f : (a))))
-#define MIX_ADVANCE        (out += 2)
-#include "mix_inner.h"
-#undef MIX_ACC
-#undef MIX_SEED0
-#undef MIX_SEED1
-#undef MIX_ADD
-#undef MIX_STORE0
-#undef MIX_STORE1
-#undef MIX_ADVANCE
-   }
-}
-
-void I_UpdateSound(void)
-{
-   /* Compact list of currently-playing SFX channels, rebuilt each
-    * call.  Pointer-based so the inner loop has one indirection
-    * fewer than indexing channels[] by integer. */
-   channel_t *active[NUM_CHANNELS];
-   int        n_active = 0;
-   int        i;
-   int        out_frames;
-
-   /* sample_step is 16.16 fixed-point samples-per-frame.  Carry the
-    * fractional remainder across frames so the emitted frame count is
-    * floor or floor+1 each call and the long-run average equals
-    * sample_rate/fps exactly -- otherwise the dropped fraction makes the
-    * core under-produce at any fps that doesn't divide the sample rate,
-    * engaging the frontend resampler and drifting A/V sync. */
-   if (tic_vars.sample_step)
-   {
-      static fixed_t sample_acc = 0;
-      sample_acc += tic_vars.sample_step;
-      out_frames  = sample_acc >> FRACBITS;
-      sample_acc &= (FRACUNIT - 1);
-   }
-   else
-      out_frames = SAMPLECOUNT_35;
-
-   /* Step 1: music into the canonical buffer.
-    *
-    * When float output is active and the current backend renders float
-    * natively (Ogg via rvorbis, MIDI via fluidsynth, OPL via its float
-    * FIR resampler), it writes straight into fmixbuffer, skipping the
-    * int16->float widen below.  Integer-native backends (MOD) have
-    * render_float == NULL, so they render int16 into mixbuffer and get
-    * widened in Step 1b. */
-   if (music_handle && current_player &&
-       use_float_output && current_player->render_float)
-   {
-      current_player->render_float(fmixbuffer, out_frames);
-      music_samples_played += (uint64_t)out_frames;
-   }
-   else
-   {
-      if (music_handle && current_player)
+      if (voices[i].pcm && voices[i].handle == handle)
       {
-         current_player->render(mixbuffer, out_frames);
-         music_samples_played += (uint64_t)out_frames;
-      }
-      else
-         memset(mixbuffer, 0, (size_t)out_frames * 2 * sizeof(int16_t));
-
-      /* Step 1b: float output -- widen the int16 music into the float
-       * buffer once; SFX then accumulate into it in place.  Integer-native
-       * backends take this path; float-native ones handled it above.
-       * Skipped entirely on the int16 path. */
-      if (use_float_output)
-      {
-         int n = out_frames * 2;
-         int k;
-         for (k = 0; k < n; k++)
-            fmixbuffer[k] = (float)mixbuffer[k] * (1.0f / 32768.0f);
-      }
-   }
-
-   /* Step 2: gather active SFX channels. */
-   for (i = 0; i < NUM_CHANNELS; i++)
-   {
-      if (channels[i].snd_start_ptr)
-         active[n_active++] = &channels[i];
-   }
-
-   /* Step 3: per-sample mix.  When there are no SFX active we can
-    * skip the mix loop entirely -- the buffer already holds music
-    * (or silence) and is ready to submit. */
-   if (n_active > 0)
-   {
-      /* Determine the longest contiguous prefix of frames during
-       * which all active channels still have data.  After this
-       * boundary, at least one channel runs out -- we re-collect
-       * the survivors and mix the remainder.  This lets the inner
-       * loop run without any per-sample end-of-channel check
-       * (which becomes the dominant cost when many channels are
-       * active). */
-      int frames_left = out_frames;
-      int base        = 0;
-
-      while (frames_left > 0 && n_active > 0)
-      {
-         int chunk = frames_left;
-         int j;
-
-         /* Find the smallest "remaining samples" across active
-          * channels; that's our chunk length. */
-         for (j = 0; j < n_active; j++)
-         {
-            channel_t *c = active[j];
-            /* Remaining output frames before this channel's read cursor
-             * crosses its sample end, at its playback step. */
-            int64_t left_fx = (((int64_t)(c->snd_end_ptr - c->cur)) << 16) -
-                              c->frac;
-            int     rem     = (int)((left_fx + c->step_fx - 1) / c->step_fx);
-            if (rem < chunk)
-               chunk = rem;
-         }
-         if (chunk <= 0)
-            chunk = 1;  /* defensive; shouldn't happen */
-
-         /* Mix this chunk into the active output format.  Both variants
-          * step channel state identically; only seed/add/store differ
-          * (see mix_inner.h). */
-         if (use_float_output)
-            mix_chunk_f32(fmixbuffer + (size_t)base * 2, chunk, active, n_active);
-         else
-            mix_chunk_s16(mixbuffer  + (size_t)base * 2, chunk, active, n_active);
-
-         base        += chunk;
-         frames_left -= chunk;
-
-         /* Reap any channels that just hit end-of-data and rebuild
-          * the active list in place. */
-         {
-            int dst = 0;
-            for (j = 0; j < n_active; j++)
-            {
-               if (active[j]->cur >= active[j]->snd_end_ptr)
-                  memset(active[j], 0, sizeof(channel_t));
-               else
-                  active[dst++] = active[j];
-            }
-            n_active = dst;
-         }
-      }
-
-      /* If we exited because n_active reached 0 with frames left, the
-       * rest of the buffer already holds music/silence -- no further
-       * work needed (the float buffer was widened up front). */
-   }
-
-   /* Step 4: hand off to libretro -- float or int16 per negotiation. */
-   if (use_float_output)
-      audio_batch_cb_float(fmixbuffer, out_frames);
-   else
-      audio_batch_cb(mixbuffer, out_frames);
-}
-
-void I_UpdateSoundParams (int handle, int vol, int sep, int pitch)
-{
-   int rightvol, leftvol, i;
-
-   for (i = 0; i < NUM_CHANNELS; i++)
-   {
-      if (channels[i].handle==handle)
-      {
-         sep     += 1;
-
-         leftvol  = vol - ((vol*sep*sep) >> 16); ///(256*256);
-         sep     -= 257;
-         rightvol = vol - ((vol*sep*sep) >> 16);
-
-         if (rightvol < 0 || rightvol > 127)
-            I_Error("I_UpdateSoundParams: rightvol out of bounds.");
-
-         if (leftvol < 0 || leftvol > 127)
-            I_Error("I_UpdateSoundParams: leftvol out of bounds.");
-
-         channels[i].leftvol  = leftvol;
-         channels[i].rightvol = rightvol;
+         I_VoiceLetGo(&voices[i]);
          return;
       }
    }
 }
 
+/* vol is 0..127 and sep 0..255, both with 8 more bits below the point.
+ * Left and right follow vanilla's x^2 separation. */
+static void I_VoiceGains(const voice_t *v, int vol, int sep,
+      float *l, float *r)
+{
+   float fv, sl, sr;
+   if (vol < 0)
+      vol = 0;
+   if (vol > 127 * 256)
+      vol = 127 * 256;
+   if (sep < 0)
+      sep = 0;
+   if (sep > 255 * 256)
+      sep = 255 * 256;
+   fv  = (float)vol * (1.0f / (256.0f * 128.0f))
+       * (v->fmt == SFX_U8 ? 1.0f / 128.0f : 1.0f / 32768.0f);
+   sl  = (float)sep * (1.0f / 256.0f) + 1.0f;
+   sr  = sl - 257.0f;
+   *l  = fv * (1.0f - sl * sl * (1.0f / 65536.0f));
+   *r  = fv * (1.0f - sr * sr * (1.0f / 65536.0f));
+}
+
+static int currenthandle = 0;
+
+int I_StartSound (int id, int channel, int vol, int sep, int pitch, int priority)
+{
+   int         i, slot = -1, oldest = 0;
+   unsigned    oldesttics = (unsigned)gametic;
+   voice_t    *v;
+   sfx_data_t *s;
+
+   (void)channel;
+   (void)priority;
+
+   if (id < 0 || id >= sfx_tab_size || !sfx_tab[id].pcm)
+      return -1;
+   if (snd_mixer_rate != SAMPLERATE)
+      I_MixerSetup();
+   s = &sfx_tab[id];
+
+   for (i = 0; i < NUM_VOICES; i++)
+   {
+      if (!voices[i].pcm)
+      {
+         slot = i;
+         break;
+      }
+      if (voices[i].starttic < oldesttics)
+      {
+         oldesttics = voices[i].starttic;
+         oldest     = i;
+      }
+   }
+   /* None free: the oldest makes way. */
+   if (slot == -1)
+   {
+      slot = oldest;
+      I_VoiceLetGo(&voices[slot]);
+   }
+
+   v           = &voices[slot];
+   memset(v, 0, sizeof(*v));
+   v->pcm      = s->pcm;
+   v->len      = s->len;
+   v->fmt      = s->fmt;
+   v->rate     = s->rate;
+   /* Raven's games always vary a sound's pitch; Doom when the v1.1
+    * pitch effects are on.  The game draws the pitch either way. */
+   v->pitch    = (raven || pitched_sounds) ? pitch_ratio[pitch & 0xff] : 1.0;
+   v->sfxid    = id;
+   v->starttic = (unsigned)gametic;
+   v->handle   = ++currenthandle;
+   if (currenthandle == 0x7fffffff)
+      currenthandle = 0;
+   I_VoiceStep(v);
+   I_VoiceGains(v, vol, sep, &v->l, &v->r);
+   v->tl       = v->l;
+   v->tr       = v->r;
+   return v->handle;
+}
+
+dbool   I_SoundIsPlaying (int handle)
+{
+   int i;
+   if (handle <= 0)
+      return 0;
+   for (i = 0; i < NUM_VOICES; i++)
+      if (voices[i].pcm && voices[i].handle == handle)
+         return 1;
+   return 0;
+}
+
+void I_UpdateSoundParams (int handle, int vol, int sep, int pitch)
+{
+   int i;
+   (void)pitch;
+   if (handle <= 0)
+      return;
+   for (i = 0; i < NUM_VOICES; i++)
+   {
+      voice_t *v = &voices[i];
+      if (v->pcm && v->handle == handle)
+      {
+         float l, r;
+         I_VoiceGains(v, vol, sep, &l, &r);
+         if (!v->mixed)
+         {
+            v->l = v->tl = l;
+            v->r = v->tr = r;
+         }
+         else if (l != v->tl || r != v->tr)
+         {
+            /* The gain goes there over a tic, not at once. */
+            v->tl   = l;
+            v->tr   = r;
+            v->ramp = snd_tic_frames;
+         }
+         return;
+      }
+   }
+}
+
+/* `frames` of voice v into out.  A voice that ends is freed. */
+static void I_VoiceMix(voice_t *v, float *out, int frames)
+{
+   int at = 0;
+   while (at < frames)
+   {
+      int   n = frames - at, m;
+      float dl = 0.0f, dr = 0.0f;
+
+      if (v->ramp > 0)
+      {
+         if (n > v->ramp)
+            n = v->ramp;
+         dl = (v->tl - v->l) / (float)v->ramp;
+         dr = (v->tr - v->r) / (float)v->ramp;
+      }
+      if (v->idx + 1 < v->len)
+      {
+         m = sndk_frames_to(v->idx, v->frac, v->step_i, v->step_f,
+               v->len - 1, n);
+         if (v->fmt == SFX_U8)
+            v->last = sndk_mix_u8((const unsigned char*)v->pcm, &v->idx,
+                  &v->frac, v->step_i, v->step_f, out + at * 2, m,
+                  &v->l, &v->r, dl, dr);
+         else
+            v->last = sndk_mix_s16((const int16_t*)v->pcm, &v->idx,
+                  &v->frac, v->step_i, v->step_f, out + at * 2, m,
+                  &v->l, &v->r, dl, dr);
+      }
+      else if (v->idx < v->len)
+      {
+         /* The last sample has no neighbour: it is held. */
+         uint64_t pos;
+         m = sndk_frames_to(v->idx, v->frac, v->step_i, v->step_f,
+               v->len, n);
+         v->last = v->fmt == SFX_U8
+            ? (float)SNDK_U8((const unsigned char*)v->pcm, v->len - 1)
+            : (float)SNDK_S16((const int16_t*)v->pcm, v->len - 1);
+         sndk_mix_hold(v->last, out + at * 2, m, &v->l, &v->r, dl, dr);
+         pos = (((uint64_t)v->idx << 32) | v->frac)
+             + (((uint64_t)v->step_i << 32) | v->step_f) * (uint64_t)m;
+         v->idx  = (uint32_t)(pos >> 32);
+         v->frac = (uint32_t)pos;
+      }
+      else
+      {
+         /* Over: the value it stopped on dies away from here. */
+         sndk_steps_add(&snd_steps, out, frames, at, v->last * v->l,
+               v->last * v->r);
+         memset(v, 0, sizeof(*v));
+         return;
+      }
+      v->mixed = 1;
+      at += m;
+      if (v->ramp > 0)
+      {
+         v->ramp -= m;
+         if (v->ramp <= 0)
+         {
+            v->ramp = 0;
+            v->l    = v->tl;
+            v->r    = v->tr;
+            if (v->release)
+            {
+               memset(v, 0, sizeof(*v));
+               return;
+            }
+         }
+      }
+   }
+}
+
+/* Frames this retro_run owes: rate / fps, the remainder carried, so
+ * the long run is exact. */
+static int I_FrameCount(void)
+{
+   unsigned fps = tic_vars.fps ? tic_vars.fps : TICRATE;
+   unsigned n;
+   if (fps != snd_frame_fps)
+   {
+      snd_frame_fps = fps;
+      snd_frame_acc = 0;
+   }
+   snd_frame_acc += (unsigned)SAMPLERATE;
+   n              = snd_frame_acc / fps;
+   snd_frame_acc -= n * fps;
+   if (n > SND_MAX_FRAMES)
+      n = SND_MAX_FRAMES;
+   return (int)n;
+}
+
+static int I_MusicGainInMixer(const music_player_t *p)
+{
+   return p == &mp_player || p == &mod_player || p == &ogg_player;
+}
+
+static void I_MusicVolume(int volume)
+{
+   if (!current_player)
+      return;
+   if (I_MusicGainInMixer(current_player))
+   {
+      current_player->setvolume(15);
+      mus_gain_to = (float)volume * (1.0f / 15.0f);
+   }
+   else
+   {
+      current_player->setvolume(volume);
+      mus_gain_to = 1.0f;
+   }
+}
+
+/* Music into the frame, which nothing has been written to yet. */
+static void I_MixMusic(float *mix, int frames)
+{
+   float was_l = mus_last[0], was_r = mus_last[1];
+   int   i, cut;
+
+   if (music_handle && current_player)
+   {
+      if (current_player->render_float)
+         current_player->render_float(mix, (unsigned)frames);
+      else
+      {
+         current_player->render(snd_out16, (unsigned)frames);
+         for (i = 0; i < frames * 2; i++)
+            mix[i] = (float)snd_out16[i] * (1.0f / 32768.0f);
+      }
+      music_samples_played += (uint64_t)frames;
+
+      if (mus_cut)
+         mus_gain_now = mus_gain_to;
+      if (mus_gain_now != 1.0f || mus_gain_to != 1.0f)
+      {
+         float g = mus_gain_now;
+         float d = (mus_gain_to - g) / (float)frames;
+         for (i = 0; i < frames; i++, g += d)
+         {
+            mix[i * 2]     *= g;
+            mix[i * 2 + 1] *= g;
+         }
+         mus_gain_now = mus_gain_to;
+      }
+   }
+   else
+      memset(mix, 0, (size_t)frames * 2 * sizeof(float));
+
+   /* A song that stops, starts or jumps: what was playing dies away
+    * and what follows comes in under it. */
+   cut = mus_cut;
+   if (cut)
+   {
+      mus_cut  = 0;
+      mus_fade = snd_steps.fade;
+   }
+   if (mus_fade > 0)
+   {
+      int n   = mus_fade < frames ? mus_fade : frames;
+      int off = snd_steps.fade - mus_fade;
+      for (i = 0; i < n; i++)
+      {
+         float w = 1.0f - snd_steps.win[off + i];
+         mix[i * 2]     *= w;
+         mix[i * 2 + 1] *= w;
+      }
+      mus_fade -= n;
+   }
+   mus_last[0] = mix[(frames - 1) * 2];
+   mus_last[1] = mix[(frames - 1) * 2 + 1];
+   if (cut)
+      sndk_steps_add(&snd_steps, mix, frames, 0, was_l, was_r);
+}
+
+/* One frame of sound: music and every voice into one accumulator, the
+ * limiter over it, and one write into what the frontend is handed. */
+void I_UpdateSound(void)
+{
+   int    frames, look, i;
+   float *mix, peak;
+
+   if (snd_mixer_rate != SAMPLERATE)
+      I_MixerSetup();
+   frames = I_FrameCount();
+   if (frames <= 0)
+      return;
+   look = snd_limit.look;
+   mix  = snd_buf + look * 2;
+
+   I_MixMusic(mix, frames);
+   sndk_steps_begin(&snd_steps, mix, frames);
+   for (i = 0; i < NUM_VOICES + NUM_FADING; i++)
+      if (voices[i].pcm)
+         I_VoiceMix(&voices[i], mix, frames);
+   peak = sndk_limit(&snd_limit, snd_buf, frames);
+
+   if (use_float_output)
+      audio_batch_cb_float(snd_buf, (size_t)frames);
+   else
+   {
+      /* Nothing mixed and nothing kept back: silence, as it is. */
+      if (peak == 0.0f && snd_kept == 0.0f)
+         memset(snd_out16, 0, (size_t)frames * 2 * sizeof(int16_t));
+      else
+         sndk_to_s16(snd_buf, snd_out16, frames * 2, &snd_dither);
+      audio_batch_cb(snd_out16, (size_t)frames);
+   }
+   snd_kept = peak;
+   /* The frames kept back come to the front. */
+   memmove(snd_buf, snd_buf + (size_t)frames * 2,
+         (size_t)look * 2 * sizeof(float));
+}
 
 void I_ShutdownSound(void)
 {
    int i;
 
-   for(i = 0; i < num_sfx; i++)
+   memset(voices, 0, sizeof(voices));
+   for (i = 0; i < sfx_tab_size; i++)
    {
-      if (!S_sfx[i].link)
-      {
-         free(S_sfx[i].data);
-         S_sfx[i].data = NULL;
-      }
+      free(sfx_tab[i].owned);
+      if (sfx_tab[i].lump >= 0)
+         W_UnlockLumpNum(sfx_tab[i].lump);
    }
-
-   /* The per-sfx tables are grown to a high-water mark and only
-    * reallocated past it, so the mark falls back to zero with the
-    * pointers. */
-   free(lengths);
-   free(sfx_steps);
-   free(sfx_orig_rate);
-   lengths       = NULL;
-   sfx_steps     = NULL;
-   sfx_orig_rate = NULL;
-   lengths_size  = 0;
+   for (i = 0; i < num_sfx; i++)
+      S_sfx[i].data = NULL;
+   free(sfx_tab);
+   sfx_tab        = NULL;
+   sfx_tab_size   = 0;
+   snd_mixer_rate = 0;
 }
 
 void I_InitSound(void)
 {
   int i;
 
-  /* Hexen indirects sfx through SNDINFO: the precache below loads each
-   * sample by S_sfx[].name, so the logical names must already have been
-   * rewritten to real lumps.  This runs before S_Init (which used to do it,
-   * too late -- after the precache had already failed to NULL).  Also
-   * records the per-map music. */
+  /* Hexen names its lumps through SNDINFO, which has to be read before
+   * the sounds are loaded by name. */
   {
     extern dbool hexen;          /* doomstat.h */
     extern void  S_HexenLoadSndInfo(void); /* s_sound.h */
@@ -1032,43 +921,44 @@ void I_InitSound(void)
       U_ZDoomLoadSndInfo();
   }
 
-  /* lengths[] tracks the (growable) sfx count; reallocate to cover any
-   * dsdhacked-added sounds. */
-  if (lengths_size < num_sfx)
-  {
-    lengths = (int*)realloc(lengths, num_sfx * sizeof(int));
-    sfx_steps = (unsigned int*)realloc(sfx_steps, num_sfx * sizeof(unsigned int));
-    sfx_orig_rate = (unsigned int*)realloc(sfx_orig_rate, num_sfx * sizeof(unsigned int));
-    lengths_size = num_sfx;
-  }
-  memset(lengths, 0, sizeof(int) * num_sfx);
-  memset(sfx_steps, 0, sizeof(unsigned int) * num_sfx);
-  memset(sfx_orig_rate, 0, sizeof(unsigned int) * num_sfx);
+  /* Every sound is loaded here, so none is during play. */
+  I_ShutdownSound();
+  sfx_tab = (sfx_data_t*)calloc(num_sfx > 0 ? num_sfx : 1, sizeof(sfx_data_t));
+  if (!sfx_tab)
+     return;
+  sfx_tab_size = num_sfx;
+  for (i = 0; i < num_sfx; i++)
+     sfx_tab[i].lump = -1;
 
   for (i = 1; i < num_sfx; i++)
   {
-     // Alias? Example is the chaingun sound linked to pistol.
-     if (!S_sfx[i].link) // Load data from WAD file.
-        S_sfx[i].data = I_SndLoadSample( S_sfx[i].name, &lengths[i],
-                                         &sfx_steps[i], &sfx_orig_rate[i] );
-     else // Previously loaded already?
+     if (!S_sfx[i].link)
+        I_SndLoadSample(S_sfx[i].name, &sfx_tab[i]);
+     else
      {
-        S_sfx[i].data = S_sfx[i].link->data;
-        /* link - S_sfx is already an element index (pointer subtraction of
-         * sfxinfo_t*); do not divide by sizeof again. */
-        lengths[i]       = lengths[S_sfx[i].link - S_sfx];
-        sfx_steps[i]     = sfx_steps[S_sfx[i].link - S_sfx];
-        sfx_orig_rate[i] = sfx_orig_rate[S_sfx[i].link - S_sfx];
+        /* An alias (the chaingun is the pistol): the same samples. */
+        sfx_tab[i]       = sfx_tab[S_sfx[i].link - S_sfx];
+        sfx_tab[i].owned = NULL;
+        sfx_tab[i].lump  = -1;
      }
+     S_sfx[i].data = (void*)sfx_tab[i].pcm;
   }
 
   I_SetChannels();
+  I_MixerSetup();
 
   if (log_cb)
     log_cb(RETRO_LOG_INFO, "I_InitSound: \n");
 }
 
 /* MUSIC API */
+
+void I_SetMusicVolume(int volume)
+{
+   snd_MusicVolume = volume;
+   I_MusicVolume(volume);
+}
+
 
 static int	looping=0;
 static int	musicdies=-1;
@@ -1083,7 +973,8 @@ void I_PlaySong(int handle, int looping)
   if (current_player)
   {
      current_player->play(music_handle, looping);
-     current_player->setvolume(snd_MusicVolume);
+     I_MusicVolume(snd_MusicVolume);
+     mus_cut = 1;
   }
 }
 
@@ -1092,12 +983,14 @@ void I_PauseSong (int handle)
    (void)handle;
    if (current_player)
       current_player->pause();
+   mus_cut = 1;
 }
 
 void I_ResumeSong (int handle)
 {
    if (current_player)
       current_player->resume();
+   mus_cut = 1;
 }
 
 void I_StopSong(int handle)
@@ -1109,6 +1002,7 @@ void I_StopSong(int handle)
 
    if (current_player)
       current_player->stop();
+   mus_cut = 1;
 }
 
 void I_UnRegisterSong(int handle)
@@ -1132,6 +1026,7 @@ void I_UnRegisterSong(int handle)
   }
 
    free(song_data);
+   mus_cut      = 1;
    music_handle = NULL;
    song_data    = NULL;
 }
@@ -1248,7 +1143,7 @@ int I_MusicUnserialize(const void *src, size_t size)
       uint32_t magic;
       uint32_t version;
       uint64_t target;
-      short    tmpbuf[1024];   /* 512 stereo frames per replay chunk */
+      float    tmpbuf[1024];   /* 512 stereo frames per replay chunk */
 
       if (!music_handle || !current_player)
          return 0;
@@ -1289,12 +1184,16 @@ int I_MusicUnserialize(const void *src, size_t size)
       current_player->stop();
       current_player->play(music_handle, music_last_looping);
       music_samples_played = 0;
+      mus_cut              = 1;
 
       while (music_samples_played < target)
       {
          uint64_t want  = target - music_samples_played;
          unsigned chunk = (want > 512) ? 512u : (unsigned)want;
-         current_player->render(tmpbuf, chunk);
+         if (current_player->render_float)
+            current_player->render_float(tmpbuf, chunk);
+         else
+            current_player->render(tmpbuf, chunk);
          music_samples_played += chunk;
       }
       return 1;
@@ -1522,57 +1421,14 @@ void I_ShutdownMusic(void)
    music_system_up = 0;
 }
 
-/* Recompute every sfx's 16.16 playback step for the current output rate
- * from its retained native rate.  Cheap (one 64-bit divide per sfx, no
- * lump I/O) and safe to call at any time: a channel that is mid-playback
- * keeps its cur/frac cursor and simply advances at the new step from the
- * next mixed sample on.  Channels whose sfxid still resolves are also
- * retuned so an in-flight sound doesn't keep playing at the old pitch. */
-static void I_RecalcSfxSteps(void)
-{
-   int i;
-
-   if (!sfx_steps || !sfx_orig_rate)
-      return;
-
-   for (i = 0; i < num_sfx; i++)
-   {
-      if (sfx_orig_rate[i])
-      {
-         sfx_steps[i] = STEP_FROM_RATE(sfx_orig_rate[i]);
-         if (!sfx_steps[i])
-            sfx_steps[i] = 1;
-      }
-   }
-
-   /* Retune any active channels.  step_fx may carry vanilla pitch jitter
-    * (raven / pitched_sounds) baked in at I_StartSound time; we can't
-    * recover the original pitch byte here, so recompute from the base
-    * step only.  The audible effect of dropping a one-frame pitch jitter
-    * across a rate switch is nil. */
-   for (i = 0; i < NUM_CHANNELS; i++)
-   {
-      if (channels[i].snd_start_ptr)
-      {
-         unsigned int s = sfx_steps[channels[i].sfxid];
-         channels[i].step_fx = s ? s : 1;
-      }
-   }
-}
-
-/* Set the desired audio output rate.  Clamps to a supported value.  If the
- * rate is unchanged this is a no-op.  Otherwise it retunes the SFX step
- * table in place and, if music is playing, re-inits the synth backends at
- * the new rate and resumes the current song at its saved sample position
- * (the same render-replay path the save-state code uses, which is the only
- * rate-agnostic way to resume the opaque synth/decoder state).  Returns the
- * rate in force afterwards. */
+/* Sets the output rate, snapped to one the core renders at.  Sounds
+ * that are playing go on at the new rate; the music players are brought
+ * up again at it, and the caller restarts the song (S_RestartMusic), as
+ * a player's per-song state is derived from the rate. */
 int I_SetSoundRate(int rate)
 {
    int old_rate = snd_samplerate_output;
 
-   /* Snap to the nearest supported rate so a caller passing a raw host
-    * rate (e.g. 22050 or 192000) still lands on something we render at. */
    if      (rate <= (SND_SAMPLERATE_32K + SND_SAMPLERATE_44K) / 2)
       rate = SND_SAMPLERATE_32K;
    else if (rate <= (SND_SAMPLERATE_44K + SND_SAMPLERATE_48K) / 2)
@@ -1587,36 +1443,19 @@ int I_SetSoundRate(int rate)
 
    snd_samplerate_output = rate;
 
-   /* SFX: just retune; samples are stored at native rate. */
-   I_RecalcSfxSteps();
+   if (snd_mixer_rate)
+   {
+      static voice_t keep[NUM_VOICES + NUM_FADING];
+      int i;
+      memcpy(keep, voices, sizeof(keep));
+      I_MixerSetup();
+      memcpy(voices, keep, sizeof(keep));
+      for (i = 0; i < NUM_VOICES + NUM_FADING; i++)
+         if (voices[i].pcm)
+            I_VoiceStep(&voices[i]);
+      mus_cut = 1;
+   }
 
-   /* Music: re-init every synth backend at the new rate so their internal
-    * rate-derived tables (OPL envelope/LFO scaling via Chip__Setup, the
-    * fluidsynth synth.sample-rate, the stream resampler steps, etc.) are
-    * rebuilt for the new rate.
-    *
-    * We deliberately do NOT resume the song from here.  Per-song,
-    * rate-derived state lives in each backend's registersong() (the libretro
-    * MIDI player's samples-per-MIDI-clock lm_spmc, fluidsynth's spmc, the
-    * ogg resampler's ogg_step, OPL's per-track timing), so a bare
-    * shutdown()/init()/play() would leave that state stale -> wrong tempo or
-    * pitch.  The correct, backend-agnostic resume is a full re-registration
-    * from the song lump, which the s_sound.c layer owns: the libretro layer
-    * calls S_RestartMusic() after this returns.
-    *
-    * For backends whose rate state is fully re-derived per render call and
-    * not at registersong (the MP3 resampler reads mp_samplerate_target live;
-    * the mod renderer reads mod_rate live), S_RestartMusic's early-out for
-    * non-lump tracks is harmless -- they simply keep decoding and pick up the
-    * new rate on the next render.
-    *
-    * Skipped until I_InitMusic has run (normal startup order sets the rate
-    * first), since I_InitMusic will init the backends at the new rate itself.
-    *
-    * NOTE: backends own the lifetime of the parsed song handle across
-    * shutdown(); we leave music_handle/current_player untouched so the
-    * non-lump backends above keep a valid handle.  S_RestartMusic replaces
-    * both for the lump-backed case via I_UnRegisterSong + I_RegisterSong. */
    if (music_system_up)
    {
       int i;

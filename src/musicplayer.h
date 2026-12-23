@@ -82,6 +82,8 @@ typedef struct
 
   // s16 stereo, with samplerate as specified in init.  player needs to be able to handle
   // just about anything for nsamp.  render can be called even during pause+stop.
+  /* May be NULL in a player that has render_float, which the mixer
+   * always prefers. */
   void (*render)(void *dest, unsigned nsamp);
 
   // Optional: save player-specific playback state (song position,

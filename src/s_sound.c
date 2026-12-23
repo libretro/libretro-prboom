@@ -123,6 +123,12 @@ int S_AdjustSoundParams(mobj_t *listener, degenmobj_t *source,
 
 static int S_getChannel(void *origin, sfxinfo_t *sfxinfo, int is_pickup);
 
+/* What S_AdjustSoundParams last worked out, with 8 more bits below the
+ * point: the mixer's volume and separation.  The whole-number results
+ * still decide whether a sound plays at all. */
+static int s_fine_vol, s_fine_sep;
+#define S_FINE(x) ((x) * 256)
+
 // Initializes sound stuff, including volume
 // Sets channels, SFX and music volume,
 //  allocates channel buffer, sets S_sfx lookup.
@@ -402,6 +408,7 @@ void S_Start(void)
 static void S_StartSoundAtVolume(degenmobj_t *origin, int sfx_id, int volume, int volscale)
 {
   int sep, pitch, priority, cnum, is_pickup;
+  int fvol, fsep;
   sfxinfo_t *sfx;
 
   //jff 1/22/98 return if sound is not enabled
@@ -462,17 +469,29 @@ static void S_StartSoundAtVolume(degenmobj_t *origin, int sfx_id, int volume, in
   if (!origin || origin == (degenmobj_t*)players[displayplayer].mo) {
     sep = NORM_SEP;
     volume *= 8;
+    fvol = S_FINE(volume);
+    fsep = S_FINE(NORM_SEP);
   } else
     if (!S_AdjustSoundParams(players[displayplayer].mo, origin, &volume,
                              &sep, &pitch))
       return;
     else
+    {
+      fvol = s_fine_vol;
+      fsep = s_fine_sep;
       if ( origin->x == players[displayplayer].mo->x &&
            origin->y == players[displayplayer].mo->y)
+      {
         sep = NORM_SEP;
+        fsep = S_FINE(NORM_SEP);
+      }
+    }
 
   if (volscale < 127)
+  {
     volume = volume * volscale / 127;
+    fvol = fvol * volscale / 127;
+  }
 
   /* hacks to vary the sfx pitches */
   if (raven)
@@ -563,8 +582,10 @@ static void S_StartSoundAtVolume(degenmobj_t *origin, int sfx_id, int volume, in
 
   // Assigns the handle to one of the channels in the mix/output buffer.
   { // e6y: [Fix] Crash with zero-length sounds.
-    int h = I_StartSound(sfx_id, cnum, volume, sep, pitch, priority);
-    if (h != -1) channels[cnum].handle = h;
+    int h = I_StartSound(sfx_id, cnum, fvol, fsep, pitch, priority);
+    /* A sound that did not start holds no handle: the channel is
+     * free again at the next update. */
+    channels[cnum].handle = h != -1 ? h : 0;
   }
 }
 
@@ -715,9 +736,10 @@ void S_UpdateSounds(void* listener_p)
                   S_StopChannel(cnum);
                 else
                 {
+                  int fvol = s_fine_vol;
                   if (c->volscale < 127)
-                    volume = volume * c->volscale / 127;
-                  I_UpdateSoundParams(c->handle, volume, sep, pitch);
+                    fvol = fvol * c->volscale / 127;
+                  I_UpdateSoundParams(c->handle, fvol, s_fine_sep, pitch);
                 }
         }
             }
@@ -1105,6 +1127,8 @@ int S_AdjustSoundParams(mobj_t *listener, degenmobj_t *source,
     {
       *sep = NORM_SEP;
       *vol = snd_SfxVolume;
+      s_fine_sep = S_FINE(NORM_SEP);
+      s_fine_vol = S_FINE(*vol);
       return *vol > 0;
     }
 
@@ -1121,14 +1145,24 @@ int S_AdjustSoundParams(mobj_t *listener, degenmobj_t *source,
 
   // stereo separation
   *sep = 128 - (FixedMul(S_STEREO_SWING,finesine[angle])>>FRACBITS);
+  s_fine_sep = S_FINE(128)
+             - (FixedMul(S_STEREO_SWING,finesine[angle])>>(FRACBITS-8));
 
   // volume calculation
   if (approx_dist < S_CLOSE_DIST)
+  {
     *vol = snd_SfxVolume*8;
+    s_fine_vol = S_FINE(*vol);
+  }
   else
+  {
     // distance effect
     *vol = (snd_SfxVolume * ((S_CLIPPING_DIST-approx_dist)>>FRACBITS) * 8)
       / S_ATTENUATOR;
+    s_fine_vol = (int)(((int64_t)snd_SfxVolume * 8
+                        * (S_CLIPPING_DIST-approx_dist))
+                       / ((int64_t)S_ATTENUATOR << (FRACBITS-8)));
+  }
 
   return (*vol > 0);
 }

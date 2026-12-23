@@ -125,6 +125,41 @@ current, in pixels, unjittered, and the jitter sequence is Halton (2,3)
 of 8 * (output / render)^2 steps, 8 to 64: what parallel-dc hands the
 same frontend.
 
+## Sound (libretro/libretro_sound.c, libretro/snd_mix.h)
+
+One frame of sound is mixed into one float accumulator and written once
+into what the frontend is handed, as float or as 16 bit. `snd_mix.h` is
+the kernel and knows nothing of the game; `src/snd_stream.h` brings a
+music decoder's output to the mixer's rate.
+
+- **Nothing is cut.** A voice the game stops, replaces or steals goes on
+  under a 256-sample fade (`I_VoiceLetGo`); one that runs out leaves its
+  last value to the step ring. A gain moves to its new value over a tic,
+  never at once. A song that stops, starts or pauses is faded the same
+  way (`mus_cut`).
+- **One sum, one stage that bounds it.** Music is rendered into the
+  accumulator before the voices; a music player does not clamp. The
+  limiter (`sndk_limit`) is the only thing that holds the sum under full
+  scale and leaves what is under it untouched. No clamp per voice, per
+  player or per sample is put back.
+- **Sounds play where they lie.** A DMX lump and a mono PCM `.wav` are
+  read from the locked lump, at the rate they have; anything else is
+  decoded once in `I_InitSound`. Nothing is loaded, converted or
+  allocated while the game plays, and a decoder writes into the buffer
+  it is resampled from.
+- **Positions are exact.** A voice steps in 32.32, a stream in whole
+  frames and 1/rate, and the frames a `retro_run` owes carry their
+  remainder (`I_FrameCount`). No per-call rounding, no restart at a join.
+- **16 bit is dithered**, except samples that are whole steps already,
+  so silence stays silence.
+- **The game decides what plays.** `s_sound.c`'s whole-number volume
+  still says whether a sound is heard; `s_fine_vol`/`s_fine_sep` only
+  give the mixer more bits. The sound code draws nothing from `P_Random`.
+- **The gate.** `make -C tests/sound_unit check` (the kernel, with and
+  without the vector loops) and `make -C tests/sound check IWAD=...`
+  (steps, full-scale samples, frame count, two runs alike, music), then
+  `same_frames` and `sessions`. `tools/snd_bench.c` times the kernel.
+
 ## libretro-common: RetroArch first
 
 `libretro/libretro-common/` is a copy of RetroArch's `libretro-common/`
@@ -161,6 +196,8 @@ load a game need an IWAD: `IWAD=<path to freedoom1.wad>`.
 - `sessions` - repeated load/unload, demo playback, reinit, PWAD node
   loading and save games, compared session to session.
 - `hdr_negotiate`, `hdr_rolloff` - HDR negotiation and tone mapping.
+- `sound`, `sound_unit` - the audio handed to the frontend, and the
+  mixer's kernel by itself.
 - `sc55`, `sc88` - the SC-55 and SC-88 MIDI synths.
 - `sc55_flush` - the synth player's song change, which never waits for
   its worker; a stand-in unit, so no ROMs.

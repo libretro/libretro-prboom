@@ -4682,9 +4682,8 @@ void I_Init(void)
 
 void R_InitInterpolation(void)
 {
-  /* Remembers the rate last programmed into tic_vars.sample_step so a
-   * sample-rate-only change (fps unchanged) still re-derives the step and
-   * pushes SET_SYSTEM_AV_INFO.  Initialised to 0 so the first call always
+  /* Remembers the rate last reported so a sample-rate-only change
+   * (fps unchanged) still pushes SET_SYSTEM_AV_INFO.  Initialised to 0 so the first call always
    * takes the update path. */
   static double last_sample_rate = 0.0;
   struct retro_system_av_info info;
@@ -4697,17 +4696,6 @@ void R_InitInterpolation(void)
 
      tic_vars.fps = info.timing.fps;
      tic_vars.frac_step = FRACUNIT * TICRATE / tic_vars.fps;
-     /* 16.16 fixed-point samples-per-frame.  Integer truncation here
-      * (44100 / fps) drops the fractional remainder every frame, so for
-      * any fps that does not divide the sample rate the core emits fewer
-      * than sample_rate samples per second (e.g. 120fps -> 44040/s, a
-      * 60-sample/s deficit) -- which silently forces the frontend's
-      * dynamic-rate-control resampler to stretch the stream and slowly
-      * drifts A/V sync.  Keep the fraction and let I_UpdateSound emit
-      * floor or floor+1 frames via an accumulator so the long-run rate
-      * is exact. */
-     tic_vars.sample_step = (fixed_t)(((int64_t)info.timing.sample_rate
-                                       << FRACBITS) / (int64_t)tic_vars.fps);
      last_sample_rate = info.timing.sample_rate;
 
      if (log_cb)

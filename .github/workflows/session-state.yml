@@ -34,6 +34,21 @@ jobs:
           make -C tests/sc88 check
           make -C tests/sc55_flush check
 
+      - name: Sound lanes
+        run: |
+          make -C tests/sound_unit check
+          make -C tests/sound check IWAD=$PWD/tests/load_no_frame/freedoom1.wad
+
+      - name: Sound kernel builds with mingw-w64
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends gcc-mingw-w64-x86-64 gcc-mingw-w64-i686
+          make -C tests/sound_unit clean
+          make -C tests/sound_unit all CC=x86_64-w64-mingw32-gcc
+          make -C tests/sound_unit clean
+          make -C tests/sound_unit all CC=i686-w64-mingw32-gcc
+          make -C tests/sound_unit clean
+
       - name: Rebuild under ASan/UBSan
         run: |
           make clean
@@ -58,3 +73,13 @@ jobs:
           make -C tests/sc55_flush check SAN=address,undefined
           make -C tests/sc55_flush clean
           make -C tests/sc55_flush check SAN=thread
+
+      - name: Sound lanes under ASan/UBSan
+        env:
+          ASAN_OPTIONS: detect_leaks=1:abort_on_error=1
+          UBSAN_OPTIONS: print_stacktrace=1:halt_on_error=1
+        run: |
+          make -C tests/sound_unit clean
+          make -C tests/sound_unit check SAN=address,undefined
+          make -C tests/sound clean
+          make -C tests/sound check SAN=address,undefined IWAD=$PWD/tests/load_no_frame/freedoom1.wad

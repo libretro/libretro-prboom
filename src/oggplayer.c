@@ -21,6 +21,8 @@
 
 #include <formats/rvorbis.h>
 
+#include "snd_stream.h"
+
 static rvorbis     *ogg_v;
 static const void  *ogg_data;       /* the lump (owned by the caller) */
 static int          ogg_len;
@@ -32,18 +34,8 @@ static int          ogg_looping;
 static int          ogg_playing;
 static int          ogg_paused;
 
-/* resampler state: source frames buffered, and the 16.16 read cursor */
-#define OGG_SRC_FRAMES 4096
-static short        ogg_src[OGG_SRC_FRAMES * 2]; /* interleaved s16 stereo src */
-/* Float twin of ogg_src, used only on the float-output path.  Vorbis is
- * float-native, so decoding through the float API and resampling in float
- * avoids the float->s16->float round-trip the s16 path pays.  Only one of
- * ogg_src / ogg_srcf is ever filled in a given game lifetime. */
-static float        ogg_srcf[OGG_SRC_FRAMES * 2];
-static int          ogg_src_have;   /* frames currently in ogg_src           */
-static int          ogg_src_pos;    /* next unconsumed source frame          */
-static unsigned     ogg_frac;       /* 16.16 fractional position within src  */
-static unsigned     ogg_step;       /* 16.16 src-frames per output frame      */
+/* The decoder writes into this; it is read at the output rate. */
+static snd_stream_t ogg_stream;
 /* Frames the decoder has delivered since the last (re)start or seek --
  * the decoder-side position rvorbis has no getter for.  Serialized so a
  * save state can re-seek to the same spot (accuracy within one decode
@@ -110,15 +102,11 @@ static const void *ogg_registersong(const void *data, unsigned len)
   info         = rvorbis_get_info(ogg_v);
   ogg_src_rate = info.sample_rate ? (int)info.sample_rate : ogg_rate;
   ogg_channels = info.channels > 0 ? info.channels : 2;
-  ogg_step     = (unsigned)(((unsigned long long)ogg_src_rate << 16) /
-                            (unsigned long long)(ogg_rate ? ogg_rate : 44100));
   ogg_data     = data;
   ogg_len      = (int)len;
   ogg_playing  = 0;
   ogg_paused   = 0;
-  ogg_src_have = 0;
-  ogg_src_pos  = 0;
-  ogg_frac     = 0;
+  snds_reset(&ogg_stream, (unsigned)ogg_src_rate, (unsigned)ogg_rate);
   ogg_decode_pos = 0;
   return data;
 }
@@ -139,9 +127,7 @@ static void ogg_play(const void *handle, int looping)
   ogg_paused  = 0;
   if (ogg_v)
     rvorbis_seek_start(ogg_v);
-  ogg_src_have = 0;
-  ogg_src_pos  = 0;
-  ogg_frac     = 0;
+  snds_reset(&ogg_stream, (unsigned)ogg_src_rate, (unsigned)ogg_rate);
   ogg_decode_pos = 0;
 }
 
@@ -150,136 +136,33 @@ static void ogg_stop(void)
   ogg_playing = 0;
 }
 
-/* Refill ogg_src with up to OGG_SRC_FRAMES interleaved-stereo source frames.
- * Returns the number of frames available (0 at end of stream when not
- * looping).  rvorbis returns however many it decoded; on 0 we either seek
- * back (loop) or report end. */
-static int ogg_fill(void)
+/* Decodes up to `frames` stereo frames straight into dst; 0 at the end
+ * of a stream that does not loop. */
+static int ogg_fill(float *dst, int frames)
 {
-  int got;
-  ogg_src_pos = 0;
-  ogg_src_have = 0;
-  if (!ogg_v)
-    return 0;
-  got = rvorbis_get_samples_s16_interleaved(ogg_v, 2, (int16_t *)ogg_src,
-                                            OGG_SRC_FRAMES * 2);
-  if (got <= 0)
+  int got = rvorbis_get_samples_float_interleaved(ogg_v, 2, dst, frames * 2);
+  if (got <= 0 && ogg_looping)
   {
-    if (ogg_looping)
-    {
-      rvorbis_seek_start(ogg_v);
-      ogg_decode_pos = 0;
-      got = rvorbis_get_samples_s16_interleaved(ogg_v, 2, (int16_t *)ogg_src,
-                                                OGG_SRC_FRAMES * 2);
-    }
-    if (got <= 0)
-      return 0;
+    rvorbis_seek_start(ogg_v);
+    ogg_decode_pos = 0;
+    got = rvorbis_get_samples_float_interleaved(ogg_v, 2, dst, frames * 2);
   }
-  ogg_src_have    = got;   /* get_samples_s16_interleaved returns frames */
+  if (got <= 0)
+    return 0;
   ogg_decode_pos += (unsigned)got;
   return got;
 }
 
-/* Float twin of ogg_fill: decode Vorbis straight into ogg_srcf via the
- * float API.  Shares the resampler cursor (pos/have/frac/step) with the
- * s16 path; only one fill variant runs per game lifetime. */
-static int ogg_fill_f(void)
+static void ogg_render_float(void *dest, unsigned nsamp)
 {
-  int got;
-  ogg_src_pos = 0;
-  ogg_src_have = 0;
-  if (!ogg_v)
-    return 0;
-  got = rvorbis_get_samples_float_interleaved(ogg_v, 2, ogg_srcf,
-                                              OGG_SRC_FRAMES * 2);
-  if (got <= 0)
-  {
-    if (ogg_looping)
-    {
-      rvorbis_seek_start(ogg_v);
-      ogg_decode_pos = 0;
-      got = rvorbis_get_samples_float_interleaved(ogg_v, 2, ogg_srcf,
-                                                  OGG_SRC_FRAMES * 2);
-    }
-    if (got <= 0)
-      return 0;
-  }
-  ogg_src_have    = got;   /* get_samples_float_interleaved returns frames */
-  ogg_decode_pos += (unsigned)got;
-  return got;
-}
-
-static void ogg_render(void *dest, unsigned nsamp)
-{
-  short *out = (short *)dest;
-  int    vol = ogg_volume;
-
   if (!ogg_playing || ogg_paused || !ogg_v)
   {
-    memset(dest, 0, nsamp * 4);   /* s16 stereo: 4 bytes per frame */
+    memset(dest, 0, nsamp * 8);   /* float stereo: 8 bytes per frame */
     return;
   }
-
-  while (nsamp > 0)
-  {
-    int base;
-    /* ensure the current and next source frame are available */
-    while (ogg_src_pos + (int)(ogg_frac >> 16) + 1 >= ogg_src_have)
-    {
-      /* carry any leftover position past the consumed frames, then refill */
-      int consumed = ogg_src_pos + (int)(ogg_frac >> 16);
-      if (consumed > 0 && consumed < ogg_src_have)
-      {
-        int rem = ogg_src_have - consumed, i;
-        for (i = 0; i < rem * 2; i++)
-          ogg_src[i] = ogg_src[consumed * 2 + i];
-        ogg_src_have = rem;
-        ogg_src_pos  = 0;
-        ogg_frac    &= 0xFFFF;
-      }
-      else if (consumed >= ogg_src_have)
-      {
-        ogg_src_pos = 0;
-        ogg_frac   &= 0xFFFF;
-        if (!ogg_fill())
-        {
-          memset(out, 0, nsamp * 4);
-          ogg_playing = 0;
-          return;
-        }
-      }
-      else
-      {
-        if (!ogg_fill())
-        {
-          memset(out, 0, nsamp * 4);
-          ogg_playing = 0;
-          return;
-        }
-      }
-    }
-
-    base = (ogg_src_pos + (int)(ogg_frac >> 16)) * 2;
-    {
-      /* linear interpolate between frame `base` and the next */
-      unsigned f = ogg_frac & 0xFFFF;
-      int l0 = ogg_src[base + 0], r0 = ogg_src[base + 1];
-      int l1, r1, l, r;
-      int nbase = base + 2;
-      if ((nbase >> 1) < ogg_src_have) { l1 = ogg_src[nbase + 0]; r1 = ogg_src[nbase + 1]; }
-      else                             { l1 = l0; r1 = r0; }
-      l = (int)(l0 + (((l1 - l0) * (int)f) >> 16));
-      r = (int)(r0 + (((r1 - r0) * (int)f) >> 16));
-      l = l * vol / 15;
-      r = r * vol / 15;
-      if (l >  32767) l =  32767; else if (l < -32768) l = -32768;
-      if (r >  32767) r =  32767; else if (r < -32768) r = -32768;
-      *out++ = (short)l;
-      *out++ = (short)r;
-    }
-    ogg_frac += ogg_step;
-    nsamp--;
-  }
+  snds_render(&ogg_stream, (float *)dest, (int)nsamp, ogg_fill);
+  if (ogg_stream.ended)
+    ogg_playing = 0;
 }
 
 /* Save/restore playback position so a save state (and, importantly, runahead
@@ -339,89 +222,10 @@ static int ogg_unserialize(const void *src, size_t size)
     return 0;                 /* seek failed -> defer to render-replay */
   ogg_decode_pos = (unsigned)off;
   /* drop the resampler buffer so render() refills from the sought position */
-  ogg_src_have = 0;
-  ogg_src_pos  = 0;
-  ogg_frac     = 0;
+  snds_reset(&ogg_stream, (unsigned)ogg_src_rate, (unsigned)ogg_rate);
   ogg_playing  = 1;
   ogg_paused   = 0;
   return 1;
-}
-
-/* Float mirror of ogg_render: identical resample cursor and looping
- * logic, but reads the float source (ogg_srcf, filled by ogg_fill_f),
- * interpolates and applies volume in float, and writes normalized
- * [-1,1] float stereo.  No int16 round-trip. */
-static void ogg_render_float(void *dest, unsigned nsamp)
-{
-  float *out = (float *)dest;
-  int    vol = ogg_volume;
-
-  if (!ogg_playing || ogg_paused || !ogg_v)
-  {
-    memset(dest, 0, nsamp * 8);   /* float stereo: 8 bytes per frame */
-    return;
-  }
-
-  while (nsamp > 0)
-  {
-    int base;
-    /* ensure the current and next source frame are available */
-    while (ogg_src_pos + (int)(ogg_frac >> 16) + 1 >= ogg_src_have)
-    {
-      /* carry any leftover position past the consumed frames, then refill */
-      int consumed = ogg_src_pos + (int)(ogg_frac >> 16);
-      if (consumed > 0 && consumed < ogg_src_have)
-      {
-        int rem = ogg_src_have - consumed, i;
-        for (i = 0; i < rem * 2; i++)
-          ogg_srcf[i] = ogg_srcf[consumed * 2 + i];
-        ogg_src_have = rem;
-        ogg_src_pos  = 0;
-        ogg_frac    &= 0xFFFF;
-      }
-      else if (consumed >= ogg_src_have)
-      {
-        ogg_src_pos = 0;
-        ogg_frac   &= 0xFFFF;
-        if (!ogg_fill_f())
-        {
-          memset(out, 0, nsamp * 8);
-          ogg_playing = 0;
-          return;
-        }
-      }
-      else
-      {
-        if (!ogg_fill_f())
-        {
-          memset(out, 0, nsamp * 8);
-          ogg_playing = 0;
-          return;
-        }
-      }
-    }
-
-    base = (ogg_src_pos + (int)(ogg_frac >> 16)) * 2;
-    {
-      /* linear interpolate between frame `base` and the next */
-      float f = (float)(ogg_frac & 0xFFFF) * (1.0f / 65536.0f);
-      float l0 = ogg_srcf[base + 0], r0 = ogg_srcf[base + 1];
-      float l1, r1, l, r;
-      int nbase = base + 2;
-      if ((nbase >> 1) < ogg_src_have) { l1 = ogg_srcf[nbase + 0]; r1 = ogg_srcf[nbase + 1]; }
-      else                             { l1 = l0; r1 = r0; }
-      l = l0 + (l1 - l0) * f;
-      r = r0 + (r1 - r0) * f;
-      l = l * (float)vol * (1.0f / 15.0f);
-      r = r * (float)vol * (1.0f / 15.0f);
-      if (l >  1.0f) l =  1.0f; else if (l < -1.0f) l = -1.0f;
-      if (r >  1.0f) r =  1.0f; else if (r < -1.0f) r = -1.0f;
-      *out++ = l;
-      *out++ = r;
-    }
-    ogg_frac += ogg_step;
-    nsamp--;
-  }
 }
 
 const music_player_t ogg_player =
@@ -436,7 +240,7 @@ const music_player_t ogg_player =
   ogg_unregistersong,
   ogg_play,
   ogg_stop,
-  ogg_render,
+  NULL,   /* float only */
   ogg_serialize,
   ogg_unserialize,
   ogg_render_float

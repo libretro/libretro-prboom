@@ -51,8 +51,12 @@
 
 #include <formats/rmp3.h>
 
+#include "snd_stream.h"
+
 
 static rmp3       *mp_m;          /* heap: rmp3 embeds ~30 KB of decoder */
+
+static snd_stream_t mp_stream;
 
 static int mp_looping = 0;
 static int mp_volume = 0;         /* 0-15 */
@@ -267,6 +271,7 @@ static void mp_play (const void *handle, int looping)
   mp_frame_off = 0;
   mp_playing = 1;
   mp_looping = looping;
+  snds_reset(&mp_stream, 0, (unsigned)mp_samplerate_target);
 }
 
 static void mp_stop (void)
@@ -286,230 +291,66 @@ static int mp_rewind (void)
   return 1;
 }
 
-/* Pull exactly 'want' stereo frames at the stream's native rate into
- * dest (s16 or float lane), applying the 0..15 volume and duplicating
- * mono, looping at end of stream when asked.  Returns 0 when the
- * stream ended and looping is off (dest is zero-filled from there).
+/* Decodes up to `frames` stereo frames at the stream's own rate
+ * straight into dst; 0 once the stream has ended and is not looping.
  *
- * Reads are capped so a single rmp3_read never crosses into a new MP3
- * block: whenever the buffered block is spent, the lump offset the
- * decoder will search from is recorded (mp_frame_off) and exactly one
- * frame is pulled to decode the next block.  That bounded extra call
- * per ~1152 frames is what keeps the serialize cursor (block offset +
- * intra-block position) exact at all times. */
-static int mp_pull (void *dest, unsigned want, int is_float)
+ * A read never crosses into a new MP3 block: when the buffered block is
+ * spent, the lump offset the decoder will search from is recorded
+ * (mp_frame_off) before the next is decoded, which keeps the serialize
+ * cursor (block offset + position in the block) exact. */
+static int mp_fill (float *dst, int frames)
 {
-  short *sout = (short *)dest;
-  float *fout = (float *)dest;
-  /* One MPEG block is at most 1152 frames per granule pair; a static
-   * scratch at the decoder's own max keeps the copy loop simple. */
-  static int16_t s_tmp[RMP3_MAX_SAMPLES_PER_FRAME];
-  static float   f_tmp[RMP3_MAX_SAMPLES_PER_FRAME];
+  int tries;
 
-  while (want > 0)
+  for (tries = 0; tries < 2; tries++)
   {
-    unsigned n, got, i, ch;
+    unsigned n, got, ch;
 
     if (mp_m->framesRemaining == 0)
       mp_frame_off = mp_base_off + (int)mp_m->readPos;
 
     n = mp_m->framesRemaining ? mp_m->framesRemaining : 1;
-    if (n > want)
-      n = want;
-    ch = mp_m->channels == 1 ? 1 : 2;
-    /* cap by scratch capacity in samples */
-    if (n * ch > RMP3_MAX_SAMPLES_PER_FRAME)
-      n = RMP3_MAX_SAMPLES_PER_FRAME / ch;
-
-    if (is_float)
-      got = (unsigned)rmp3_read_f32(mp_m, n, f_tmp);
-    else
-      got = (unsigned)rmp3_read_s16(mp_m, n, s_tmp);
-
-    if (got == 0)
+    if (n > (unsigned)frames)
+      n = (unsigned)frames;
+    ch  = mp_m->channels == 1 ? 1 : 2;
+    got = (unsigned)rmp3_read_f32(mp_m, n, dst);
+    if (got)
     {
-      if (mp_looping && mp_rewind())
-        continue;
-      if (is_float)
-        memset(fout, 0, (size_t)want * 2 * sizeof(float));
-      else
-        memset(sout, 0, (size_t)want * 2 * sizeof(short));
-      return 0;
+      if (ch == 1)
+      {
+        /* mono: spread over both channels where it was decoded */
+        unsigned i = got;
+        while (i--)
+          dst[i * 2] = dst[i * 2 + 1] = dst[i];
+      }
+      return (int)got;
     }
-
-    if (is_float)
-    {
-      const float g = (float)mp_volume * (1.0f / 15.0f);
-      if (ch == 2)
-        for (i = 0; i < got * 2; i++)
-          *fout++ = f_tmp[i] * g;
-      else
-        for (i = 0; i < got; i++)
-        {
-          float s = f_tmp[i] * g;
-          *fout++ = s;
-          *fout++ = s;
-        }
-    }
-    else
-    {
-      const int vol = mp_volume;
-      if (ch == 2)
-        for (i = 0; i < got * 2; i++)
-          *sout++ = (short)((int)s_tmp[i] * vol / 15);
-      else
-        for (i = 0; i < got; i++)
-        {
-          short s = (short)((int)s_tmp[i] * vol / 15);
-          *sout++ = s;
-          *sout++ = s;
-        }
-    }
-    want -= got;
+    if (!mp_looping || !mp_rewind())
+      break;
   }
-  return 1;
+  return 0;
 }
 
-static void mp_render_ex (void *dest, unsigned nsamp)
+static void mp_render_float (void *dest, unsigned nsamp)
 {
-  if (!mp_playing || mp_paused)
-  {
-    memset (dest, 0, nsamp * 4);
-    return;
-  }
-  if (!mp_pull (dest, nsamp, 0))
-    mp_playing = 0;
-}
+  unsigned src_rate;
 
-static void mp_render_ex_f (void *dest, unsigned nsamp)
-{
-  if (!mp_playing || mp_paused)
+  if (!mp_playing || mp_paused || !mp_m)
   {
     memset (dest, 0, nsamp * 8);
     return;
   }
-  if (!mp_pull (dest, nsamp, 1))
+  src_rate = mp_m->sampleRate ? mp_m->sampleRate : 44100;
+  if (mp_stream.in_rate != src_rate
+      || mp_stream.out_rate != (unsigned)mp_samplerate_target)
+  {
+    mp_stream.in_rate  = src_rate;
+    mp_stream.out_rate = (unsigned)mp_samplerate_target;
+    mp_stream.phase    = 0;
+  }
+  snds_render (&mp_stream, (float *)dest, (int)nsamp, mp_fill);
+  if (mp_stream.ended)
     mp_playing = 0;
-}
-
-/* Linear stream resampler (moved here long ago from libretro_sound.c's
- * I_ResampleStream; this is its only caller).  16-bit signed interleaved
- * stereo; body unchanged.  The (unsigned) promotion of the int16 samples
- * is deliberate: for negative samples the weighted sum wraps mod 2^32,
- * the logical >>16 keeps bits 16..31, and the int16 store truncates to
- * exactly the arithmetic-shift result -- defined behavior, bit-correct,
- * but floor rather than round.
- *
- * One fix against the inherited body: the interpolation of the final
- * output sample can land its integer cursor on the last source frame
- * and read the frame after it, which for upsampling ratios (stream
- * rate below the engine rate, e.g. a 32 kHz MP3 into a 44.1 kHz mix)
- * is one frame past the allocation -- a latent out-of-bounds read the
- * sanitizer sweep caught.  The buffer now carries a guard frame
- * duplicating the last real frame, clamping the interpolation at the
- * burst edge exactly the way the ogg backend clamps its own. */
-static void mp_resample_stream (void *dest, unsigned nsamp,
-      void (*proc)(void *dest, unsigned nsamp),
-      unsigned sratein, unsigned srateout)
-{
-   unsigned i;
-   int                   j   = 0;
-   int16_t           *sout   = dest;
-   static int16_t     *sin   = NULL;
-   static unsigned sinsamp   = 0;
-   static unsigned remainder = 0;
-   unsigned step             = (sratein << 16) / (unsigned) srateout;
-   unsigned nreq             = (step * nsamp + remainder) >> 16;
-
-   if (nreq > sinsamp)
-   {
-      sin = realloc(sin, (nreq + 2) * 4);   /* +1 carry +1 guard frame */
-      if (!sinsamp) // avoid pop when first starting stream
-         sin[0] = sin[1] = 0;
-      sinsamp = nreq;
-   }
-
-   proc (sin + 2, nreq);
-   /* guard frame: clamp interpolation at the burst edge */
-   sin[nreq * 2 + 2] = sin[nreq * 2];
-   sin[nreq * 2 + 3] = sin[nreq * 2 + 1];
-
-   for (i = 0; i < nsamp; i++)
-   {
-      *sout++ = ((unsigned) sin[j + 0] * (0x10000 - remainder) +
-            (unsigned) sin[j + 2] * remainder) >> 16;
-      *sout++ = ((unsigned) sin[j + 1] * (0x10000 - remainder) +
-            (unsigned) sin[j + 3] * remainder) >> 16;
-      remainder += step;
-      j += remainder >> 16 << 1;
-      remainder &= 0xffff;
-   }
-   sin[0] = sin[nreq * 2];
-   sin[1] = sin[nreq * 2 + 1];
-}
-
-/* Float twin: same cursor arithmetic and edge-carry scheme, but the source,
- * interpolation and output stay float end to end -- no int16 quantization
- * between rmp3's float synthesis and the float mixer.  Separate static
- * state from the s16 lane; only one lane is active per session (the output
- * format is negotiated once at init). */
-static void mp_resample_stream_f (void *dest, unsigned nsamp,
-      void (*proc)(void *dest, unsigned nsamp),
-      unsigned sratein, unsigned srateout)
-{
-   unsigned i;
-   int                   j   = 0;
-   float             *sout   = dest;
-   static float       *sin   = NULL;
-   static unsigned sinsamp   = 0;
-   static unsigned remainder = 0;
-   unsigned step             = (sratein << 16) / (unsigned) srateout;
-   unsigned nreq             = (step * nsamp + remainder) >> 16;
-
-   if (nreq > sinsamp)
-   {
-      sin = realloc(sin, (nreq + 2) * 2 * sizeof(float));
-      if (!sinsamp) /* avoid pop when first starting stream */
-         sin[0] = sin[1] = 0.0f;
-      sinsamp = nreq;
-   }
-
-   proc (sin + 2, nreq);
-   /* guard frame: clamp interpolation at the burst edge */
-   sin[nreq * 2 + 2] = sin[nreq * 2];
-   sin[nreq * 2 + 3] = sin[nreq * 2 + 1];
-
-   for (i = 0; i < nsamp; i++)
-   {
-      float w1 = (float) remainder * (1.0f / 65536.0f);
-      float w0 = 1.0f - w1;
-
-      *sout++ = sin[j + 0] * w0 + sin[j + 2] * w1;
-      *sout++ = sin[j + 1] * w0 + sin[j + 3] * w1;
-      remainder += step;
-      j += remainder >> 16 << 1;
-      remainder &= 0xffff;
-   }
-   sin[0] = sin[nreq * 2];
-   sin[1] = sin[nreq * 2 + 1];
-}
-
-static void mp_render (void *dest, unsigned nsamp)
-{
-  unsigned src_rate = (mp_m && mp_m->sampleRate) ? mp_m->sampleRate : 44100;
-  mp_resample_stream (dest, nsamp, mp_render_ex, src_rate,
-                      mp_samplerate_target);
-}
-
-/* Float render lane (render_float): decode through rmp3's native float
- * pipeline and resample in float.  The s16 lane quantizes to int16
- * before its resampler and is then widened by the mixer -- a round-trip
- * this skips. */
-static void mp_render_float (void *dest, unsigned nsamp)
-{
-  unsigned src_rate = (mp_m && mp_m->sampleRate) ? mp_m->sampleRate : 44100;
-  mp_resample_stream_f (dest, nsamp, mp_render_ex_f, src_rate,
-                        mp_samplerate_target);
 }
 
 /* Save/restore playback position so a save state (and runahead and rewind,
@@ -610,7 +451,7 @@ const music_player_t mp_player =
   mp_unregistersong,
   mp_play,
   mp_stop,
-  mp_render,
+  NULL,   /* float only */
   mp_serialize,
   mp_unserialize,
   mp_render_float

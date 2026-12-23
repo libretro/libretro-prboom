@@ -1198,7 +1198,10 @@ static void test_solo(const char *core, const char *iwad)
       press(0, 30, RETRO_DEVICE_ID_JOYPAD_START);
       press(0, 40, RETRO_DEVICE_ID_JOYPAD_A);
       press(0, 50, RETRO_DEVICE_ID_JOYPAD_A);
-      press(0, 60, RETRO_DEVICE_ID_JOYPAD_A);
+      /* LINK_SOLO_DOWN=n moves down the skills first: 2 is the hardest */
+      for (f = 0; getenv("LINK_SOLO_DOWN") && f < atoi(getenv("LINK_SOLO_DOWN")); f++)
+         press(0, 56 + f * 4, RETRO_DEVICE_ID_JOYPAD_DOWN);
+      press(0, 72, RETRO_DEVICE_ID_JOYPAD_A);
       for (f = 0; f < 400; f++)
       {
          playing[0] = f > 120;
@@ -1208,6 +1211,11 @@ static void test_solo(const char *core, const char *iwad)
          else if (ref[f] != C[0].frame_hash && !(f >= 30 && f <= 45))
             differ[pass]++;
       }
+      /* LINK_SOAK=frames plays on, for a look at a skill or a game */
+      for (f = 0; !pass && getenv("LINK_SOAK") && f < atoi(getenv("LINK_SOAK")); f++)
+         step();
+      if (!pass && getenv("LINK_SOLO_SHOT"))
+         shot(0, getenv("LINK_SOLO_SHOT"));
       expect(C[0].cmds == 0, "a single-player game sends no command");
       common_checks();
       close_all();

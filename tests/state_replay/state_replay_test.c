@@ -160,6 +160,89 @@ static bool environ_cb(unsigned cmd, void *data)
 #define SYM(h, name) do { *(void **)&name = dlsym(h, #name); \
    if (!name) { printf("FAIL: no %s\n", #name); return 2; } } while (0)
 
+
+/* STATE_REPLAY_MOD=1: a WAD whose every song is one small four-channel
+ * module, written here, so that a player which can only seek is run
+ * without a file of its own in the tree. */
+static void put32(FILE *o, unsigned long v)
+{
+   fputc((int)(v & 255), o); fputc((int)((v >> 8) & 255), o);
+   fputc((int)((v >> 16) & 255), o); fputc((int)((v >> 24) & 255), o);
+}
+
+static int write_mod_wad(const char *path)
+{
+   static const char *const more[] = {
+      "D_INTRO", "D_INTROA", "D_INTER", "D_VICTOR", "D_BUNNY", "D_RUNNIN",
+      "D_STALKS", "D_COUNTD", "D_BETWEE", "D_DOOM", "D_THE_DA", "D_SHAWN",
+      "D_DDTBLU", "D_IN_CIT", "D_DEAD", "D_STLKS2", "D_THEDA2", "D_DOOM2",
+      "D_DDTBL2", "D_RUNNI2", "D_DEAD2", "D_STLKS3", "D_ROMERO", "D_SHAWN2",
+      "D_MESSAG", "D_COUNT2", "D_DDTBL3", "D_AMPIE", "D_THEDA3", "D_ADRIAN",
+      "D_MESSG2", "D_ROMER2", "D_TENSE", "D_SHAWN3", "D_OPENIN", "D_EVIL",
+      "D_ULTIMA", "D_READ_M", "D_DM2TTL", "D_DM2INT" };
+   static const int periods[8] = { 428, 381, 339, 320, 285, 254, 226, 214 };
+   static unsigned char mod[1084 + 2 * 1024 + 4096];
+   char names[36 + 40][9];
+   unsigned char *m = mod;
+   int count = 0, e, l, i, pat, row, ch;
+   unsigned long len;
+   FILE *o;
+
+   for (e = 1; e <= 4; e++)
+      for (l = 1; l <= 9; l++)
+         sprintf(names[count++], "D_E%dM%d", e, l);
+   for (i = 0; i < (int)(sizeof(more) / sizeof(more[0])); i++)
+      strcpy(names[count++], more[i]);
+
+   memset(mod, 0, sizeof(mod));
+   memcpy(m, "replay test", 11);
+   m += 20;
+   memcpy(m, "saw", 3);                 /* the one sample: 4096 bytes */
+   m[22] = 0x08; m[23] = 0x00;          /* length in words, big-endian */
+   m[25] = 64;                          /* volume */
+   m[28] = 0x08; m[29] = 0x00;          /* it loops over its whole length */
+   m += 30;
+   for (i = 1; i < 31; i++, m += 30)
+      m[29] = 1;
+   *m++ = 4;                            /* four positions */
+   *m++ = 127;
+   m[1] = 1; m[3] = 1;                  /* patterns 0 1 0 1 */
+   m += 128;
+   memcpy(m, "M.K.", 4);
+   m += 4;
+   for (pat = 0; pat < 2; pat++)
+      for (row = 0; row < 64; row++)
+         for (ch = 0; ch < 4; ch++, m += 4)
+            if (row % 4 == ch && (row / 4 + pat) % 2 == 0)
+            {
+               int per = periods[(row / 2 + ch * 2 + pat * 3) % 8];
+               m[0] = (unsigned char)((per >> 8) & 15);
+               m[1] = (unsigned char)(per & 255);
+               m[2] = 0x10;
+            }
+   for (i = 0; i < 4096; i++)
+      m[i] = (unsigned char)(int)(60.0 * ((i % 64) / 32.0 - 1.0));
+   len = (unsigned long)(m + 4096 - mod);
+
+   if (!(o = fopen(path, "wb")))
+      return 0;
+   fwrite("PWAD", 1, 4, o);
+   put32(o, (unsigned long)count);
+   put32(o, 12 + len);
+   fwrite(mod, 1, len, o);
+   for (i = 0; i < count; i++)
+   {
+      char name[8];
+      memset(name, 0, sizeof(name));
+      memcpy(name, names[i], strlen(names[i]));
+      put32(o, 12);
+      put32(o, len);
+      fwrite(name, 1, 8, o);
+   }
+   fclose(o);
+   return 1;
+}
+
 int main(int argc, char **argv)
 {
    void (*retro_set_environment)(retro_environment_t);
@@ -216,13 +299,23 @@ int main(int argc, char **argv)
    info.path = argv[2];
    /* STATE_REPLAY_CFG="music_volume 0;sfx_volume 15" runs the game from
     * a playlist with those lines as its config, in the working
-    * directory */
-   if (getenv("STATE_REPLAY_CFG"))
+    * directory; STATE_REPLAY_PWAD=<path> adds a WAD to the playlist */
+   if (getenv("STATE_REPLAY_CFG") || getenv("STATE_REPLAY_PWAD")
+         || getenv("STATE_REPLAY_MOD"))
    {
       static char list[4096 + 32];
       char cwd[4096], iwad[4096];
       const char *c = getenv("STATE_REPLAY_CFG");
+      const char *w = getenv("STATE_REPLAY_PWAD");
       FILE *o;
+      if (!c)
+         c = "";
+      if (getenv("STATE_REPLAY_MOD"))
+      {
+         if (!write_mod_wad("replay_mod.wad"))
+            return 2;
+         w = "replay_mod.wad";
+      }
       if (!realpath(".", cwd) || !realpath(argv[2], iwad))
          return 2;
       if (!(o = fopen("replay_run.prboom.cfg", "w")))
@@ -234,6 +327,13 @@ int main(int argc, char **argv)
       if (!(o = fopen("replay_run.m3u", "w")))
          return 2;
       fprintf(o, "%s\n", iwad);
+      if (w)
+      {
+         char pwad[4096];
+         if (!realpath(w, pwad))
+            return 2;
+         fprintf(o, "%s\n", pwad);
+      }
       fclose(o);
       snprintf(list, sizeof(list), "%s/replay_run.m3u", cwd);
       info.path = list;
@@ -248,6 +348,22 @@ int main(int argc, char **argv)
    if (!size || !retro_serialize(s1, size)) { printf("FAIL: save\n"); return 2; }
    for (pass = 0; pass < 2; pass++)
    {
+      /* "runahead": the plain run starts from a load too, and one from
+       * as far on as the other run's, so that the two differ by the
+       * running ahead and nothing else; what a load alone does is the
+       * "sound" runs' to hold */
+      if (pass == 0 && runahead)
+      {
+         ahead = 1;
+         for (at = 0; at < span; at++)
+            retro_run();
+         ahead = 0;
+         if (!retro_unserialize(s1, size))
+         {
+            printf("FAIL: load state\n");
+            return 2;
+         }
+      }
       if (pass == 1)
       {
          if (!retro_unserialize(s1, size)) { printf("FAIL: load state\n"); return 2; }

@@ -424,11 +424,14 @@ int P_GetAmmoLevel(player_t *player, weapontype_t weapon)
   else
     min = 1; // Regular
 
+  /* no ammunition => always full; it is no place in ammo[] either */
+  if (ammo >= NUMAMMO)
+    return 100;
+
   current = player->ammo[ammo];
   max = player->maxammo[ammo];
 
-  if (ammo == AM_NOAMMO // no ammunition => always full
-      || current >= max // weapon is full
+  if (current >= max /* weapon is full */
       || max == 0) // avoid div-by-zero
     result = 100;
   else if (current < min) // weapon is empty

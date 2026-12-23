@@ -1794,7 +1794,10 @@ static void ST_createWidgets(void)
                 ST_AMMOX,
                 ST_AMMOY,
                 tallnum,
-                &plyr->ammo[weaponinfo[plyr->readyweapon].ammo],
+                /* a weapon with no ammunition has no place in ammo[] */
+                weaponinfo[plyr->readyweapon].ammo < NUMAMMO
+                  ? &plyr->ammo[weaponinfo[plyr->readyweapon].ammo]
+                  : &largeammo,
                 &st_statusbaron,
                 ST_AMMOWIDTH );
 

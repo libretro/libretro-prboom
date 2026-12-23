@@ -138,6 +138,33 @@ static void *song_data;
 static uint64_t music_samples_played;
 static int music_last_looping;
 
+/* What the player last gave, kept so that a load a little way back
+ * needs nothing of the player.
+ *
+ * A frontend running frames ahead loads a state after every frame, and
+ * the state is a frame or two behind where the player has got to.  No
+ * player takes kindly to being sent back that often: a decoder seeks
+ * and loses its place between samples, a synth keys its notes again.
+ * So the player is left where it is, the frames it gave from the
+ * state's position on are played from here, and it is asked for more
+ * only when they run out.  That holds while the player has played on
+ * unbroken since the state was saved: mus_epoch says so. */
+#define MUS_RING 16384   /* frames, a power of two: a third of a second at 48 kHz */
+static float    mus_ring[MUS_RING * 2];
+static uint64_t mus_made;      /* frames the player has given since it started */
+static uint64_t mus_ring_from; /* the first of them the ring can stand for */
+static uint32_t mus_epoch;     /* one more each time the player's course breaks */
+
+/* The player's course breaks here: it starts, stops, pauses or is sent
+ * elsewhere.  What was kept is no use past this, and what was still
+ * to be played from it is let go. */
+static void I_MusicBreak(void)
+{
+   mus_epoch++;
+   mus_ring_from        = mus_made;
+   music_samples_played = mus_made;
+}
+
 extern retro_audio_sample_batch_t audio_batch_cb;
 extern retro_log_printf_t log_cb;
 extern int gametic;
@@ -796,13 +823,44 @@ static void I_MixMusic(float *mix, int frames)
 
    if (music_handle && current_player)
    {
-      if (current_player->render_float)
-         current_player->render_float(mix, (unsigned)frames);
-      else
+      /* first what the player gave already, past where a load put the
+       * music; then more from the player, kept in its turn */
+      int have = 0, k;
+
+      if (music_samples_played < mus_made)
       {
-         current_player->render(snd_out16, (unsigned)frames);
-         for (i = 0; i < frames * 2; i++)
-            mix[i] = (float)snd_out16[i] * (1.0f / 32768.0f);
+         uint64_t lag = mus_made - music_samples_played;
+         have = lag < (uint64_t)frames ? (int)lag : frames;
+         for (k = 0; k < have; k++)
+         {
+            size_t at = (size_t)((music_samples_played + (uint64_t)k)
+                  & (MUS_RING - 1));
+            mix[k * 2]     = mus_ring[at * 2];
+            mix[k * 2 + 1] = mus_ring[at * 2 + 1];
+         }
+      }
+      if (have < frames)
+      {
+         float *more = mix + have * 2;
+         int    n    = frames - have;
+
+         if (current_player->render_float)
+            current_player->render_float(more, (unsigned)n);
+         else
+         {
+            current_player->render(snd_out16, (unsigned)n);
+            for (i = 0; i < n * 2; i++)
+               more[i] = (float)snd_out16[i] * (1.0f / 32768.0f);
+         }
+         for (k = 0; k < n; k++)
+         {
+            size_t at = (size_t)((mus_made + (uint64_t)k) & (MUS_RING - 1));
+            mus_ring[at * 2]     = more[k * 2];
+            mus_ring[at * 2 + 1] = more[k * 2 + 1];
+         }
+         mus_made += (uint64_t)n;
+         if (mus_made - mus_ring_from > MUS_RING)
+            mus_ring_from = mus_made - MUS_RING;
       }
       music_samples_played += (uint64_t)frames;
 
@@ -970,7 +1028,8 @@ void I_PlaySong(int handle, int looping)
   (void)handle;
   musicdies              = gametic + TICRATE * 30;
   music_last_looping     = looping;
-  music_samples_played   = 0;
+  mus_made               = 0;
+  I_MusicBreak();
 
   if (current_player)
   {
@@ -985,6 +1044,7 @@ void I_PauseSong (int handle)
    (void)handle;
    if (current_player)
       current_player->pause();
+   I_MusicBreak();
    mus_cut = 1;
 }
 
@@ -992,6 +1052,7 @@ void I_ResumeSong (int handle)
 {
    if (current_player)
       current_player->resume();
+   I_MusicBreak();
    mus_cut = 1;
 }
 
@@ -1004,6 +1065,7 @@ void I_StopSong(int handle)
 
    if (current_player)
       current_player->stop();
+   I_MusicBreak();
    mus_cut = 1;
 }
 
@@ -1028,6 +1090,7 @@ void I_UnRegisterSong(int handle)
   }
 
    free(song_data);
+   I_MusicBreak();
    mus_cut      = 1;
    music_handle = NULL;
    song_data    = NULL;
@@ -1083,8 +1146,9 @@ void I_UnRegisterSong(int handle)
  * count is the only way to resume cleanly).
  */
 #define MUSIC_GENERIC_MAGIC     0x474D5553u   /* 'GMUS' */
-#define MUSIC_GENERIC_VERSION   1u
-#define MUSIC_GENERIC_HDR_SIZE  16u
+#define MUSIC_GENERIC_VERSION   2u
+/* magic, version, the position, then mus_epoch and four bytes of 0 */
+#define MUSIC_GENERIC_HDR_SIZE  24u
 
 size_t I_MusicSerializeMaxSize(void)
 {
@@ -1118,6 +1182,8 @@ size_t I_MusicSerialize(void *dest, size_t cap)
    memcpy(p + 0, &magic,                4);
    memcpy(p + 4, &version,              4);
    memcpy(p + 8, &music_samples_played, 8);
+   memcpy(p + 16, &mus_epoch,           4);
+   memset(p + 20, 0,                    4);
 
    /* Then the backend's fast-path payload, if any.  It writes into
     * the buffer immediately after the GMUS header; on load the
@@ -1164,6 +1230,22 @@ int I_MusicUnserialize(const void *src, size_t size)
       if (magic   != MUSIC_GENERIC_MAGIC)   return 0;
       if (version != MUSIC_GENERIC_VERSION) return 0;
 
+      /* A little way back on the player's unbroken course: it is left
+       * alone and what it gave from there on is played again. */
+      {
+         uint32_t epoch;
+         memcpy(&epoch, p + 16, 4);
+         if (epoch == mus_epoch && target <= mus_made
+               && target >= mus_ring_from)
+         {
+            music_samples_played = target;
+            mus_exact            = 1;
+            return 1;
+         }
+      }
+      /* anywhere else is a break in it */
+      I_MusicBreak();
+
       /* Try the backend's fast path on the appended payload.  Same-
        * backend save/load lands here and event-replays in a few ms,
        * unchanged from the pre-wrapper world.  Cross-backend save/
@@ -1177,12 +1259,15 @@ int I_MusicUnserialize(const void *src, size_t size)
           * in the mix is whatever the saved mixer says it was */
          if (got == 2)
          {
-            music_samples_played = target;
-            mus_exact            = 1;
+            mus_made = mus_ring_from = music_samples_played = target;
+            mus_exact = 1;
             return 1;
          }
          if (got == 1)
+         {
+            mus_made = mus_ring_from = music_samples_played = target;
             return 1;
+         }
       }
 
       /* Render-replay fallback using the GMUS sample count.  This
@@ -1196,6 +1281,8 @@ int I_MusicUnserialize(const void *src, size_t size)
       current_player->stop();
       current_player->play(music_handle, music_last_looping);
       music_samples_played = 0;
+      mus_made             = 0;
+      mus_ring_from        = 0;
       mus_cut              = 1;
 
       while (music_samples_played < target)
@@ -1208,6 +1295,7 @@ int I_MusicUnserialize(const void *src, size_t size)
             current_player->render(tmpbuf, chunk);
          music_samples_played += chunk;
       }
+      mus_made = mus_ring_from = music_samples_played;
       return 1;
    }
 }

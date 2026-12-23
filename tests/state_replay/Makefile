@@ -45,12 +45,18 @@ check: all
 	   echo "run-ahead from frame $$p"; \
 	   ./state_replay_test $(CORE) $(IWAD) $$p $(SPAN) runahead || exit 1; \
 	done
+	@# its config is one empty line, which the config reader once
+	@# read for ever
+	@echo "run-ahead from frame 1000, a module for music"
+	@STATE_REPLAY_MOD=1 \
+	   ./state_replay_test $(CORE) $(IWAD) 1000 $(SPAN) runahead
 	@echo "saved at frame 1000, four render threads"
 	@STATE_REPLAY_OPT=prboom-render_threads=4 \
 	   ./state_replay_test $(CORE) $(IWAD) 1000 $(SPAN) sound
 
 clean:
 	rm -f state_replay_test replay_pass0.ppm replay_pass1.ppm \
-	   replay_pass0.raw replay_pass1.raw replay_run.m3u replay_run.prboom.cfg
+	   replay_pass0.raw replay_pass1.raw replay_run.m3u replay_run.prboom.cfg \
+	   replay_mod.wad
 
 .PHONY: all check clean

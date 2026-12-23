@@ -1004,8 +1004,28 @@ void M_LoadDefaultsFile (char *file, dbool   basedefault)
   {
     while (!rfeof(f))
     {
+      int64_t at = filestream_tell(f);
+      int     got;
+
       isstring = FALSE;
-      if (rfscanf(f, "%79s %99[^\n]\n", def, strparm) == 2)
+      got      = rfscanf(f, "%79s %99[^\n]\n", def, strparm);
+      /* A scan that takes nothing, as on a file that is all white
+       * space, would be made again for ever: the line is passed over,
+       * and with nothing left to pass over the file is done. */
+      if (got != 2 && filestream_tell(f) == at)
+      {
+        int c, any = 0;
+        while ((c = filestream_getc(f)) != EOF)
+        {
+          any = 1;
+          if (c == '\n')
+            break;
+        }
+        if (!any)
+          break;
+        continue;
+      }
+      if (got == 2)
       {
         //jff 3/3/98 skip lines not starting with an alphanum
         if (!isalnum((unsigned char)def[0]))
@@ -1107,7 +1127,8 @@ void M_LoadDefaults (void)
   i = M_CheckParm ("-baseconfig");
   if (i && i < myargc-1)
   {
-    basefile = strdup(myargv[i+1]);
+    /* read in place: a copy of the name was never freed */
+    basefile = (char *)myargv[i+1];
     lprintf (LO_CONFIRM, " default file with base values: %s\n", basefile);
     M_LoadDefaultsFile(basefile, TRUE);
   }

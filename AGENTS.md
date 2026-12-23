@@ -212,8 +212,12 @@ ever edited in this core.
   limiter keeps back, the dither, the steps dying away), with the
   game's channels and what each sound comes from, the song playing,
   and the OPL player exactly: chip, clock, callbacks, voices. A music
-  player that can only seek to a position is heard to jump; say so
-  when adding one.
+  player that can only seek to a position is heard to jump on a load
+  from far off; say so when adding one.
+- **A load a little way back leaves the music player alone.** What
+  the player last gave is kept (`mus_ring`), and a state from within
+  it on the player's unbroken course is played from there. That is
+  every load a frontend running frames ahead makes, for every player.
 - **A melt is carried on, never begun, by a load.** Its two screens
   are in no state but are kept until the next melt, so the melt a
   state was saved in is taken up again while it is the last one run.

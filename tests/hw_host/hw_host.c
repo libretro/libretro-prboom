@@ -692,6 +692,108 @@ int main(int argc, char **argv)
       fclose(f);
       return 0;
    }
+   /* mkportal=<path>: writes a PWAD whose E1M1 is a room with its floor
+    * in two halves, each a window by a pair of stacked-sector things
+    * onto a room of its own elsewhere: two portals in view at once */
+   if (argc == 2 && !strncmp(argv[1], "mkportal=", 9))
+   {
+      static const short vert[14][2] = {
+         {0, 0}, {0, 256}, {128, 256}, {128, 0}, {256, 256}, {256, 0},
+         {1024, 0}, {1024, 256}, {1280, 256}, {1280, 0},
+         {2048, 0}, {2048, 256}, {2304, 256}, {2304, 0} };
+      /* a line: its ends and its sector; the third is the two-sided one */
+      static const unsigned char line[15][3] = {
+         {0, 1, 0}, {1, 2, 0}, {2, 3, 0}, {3, 0, 0},
+         {2, 4, 1}, {4, 5, 1}, {5, 3, 1},
+         {6, 7, 2}, {7, 8, 2}, {8, 9, 2}, {9, 6, 2},
+         {10, 11, 3}, {11, 12, 3}, {12, 13, 3}, {13, 10, 3} };
+      /* a seg: where it starts, its partner, its line and its side */
+      static const int seg[16][4] = {
+         {0, -1, 0, 0}, {1, -1, 1, 0}, {2, 4, 2, 0}, {3, -1, 3, 0},
+         {3, 2, 2, 1}, {2, -1, 4, 0}, {4, -1, 5, 0}, {5, -1, 6, 0},
+         {6, -1, 7, 0}, {7, -1, 8, 0}, {8, -1, 9, 0}, {9, -1, 10, 0},
+         {10, -1, 11, 0}, {11, -1, 12, 0}, {12, -1, 13, 0}, {13, -1, 14, 0} };
+      /* a node: the line that parts it, then top bottom left right of
+       * its right and its left side, and the two children */
+      static const int node[3][14] = {
+         {128, 0, 0, 256,    256, 0, 128, 256,     256, 0, 0, 128,      -2, -1},
+         {1664, 0, 0, 256,   256, 0, 2048, 2304,   256, 0, 1024, 1280,  -4, -3},
+         {640, 0, 0, 256,    256, 0, 1024, 2304,   256, 0, 0, 256,       1, 0} };
+      static const char *const flat[4] = { "FLOOR4_8", "FLOOR4_8", "FLOOR5_2", "FLAT5_4" };
+      static const char *const wall[4] = { "STARTAN2", "STARTAN2", "BROWN96", "STONE" };
+      static const char *const names[4] = { "E1M1", "TEXTMAP", "ZNODES", "ENDMAP" };
+      static const int thing[6][4] = {     /* x, y, type, tid */
+         {32, 32, 1, 0}, {64, 128, 9077, 1}, {1088, 128, 9078, 1},
+         {192, 128, 9077, 2}, {2240, 128, 9078, 2}, {1100, 200, 2035, 0} };
+      static char map[8192];
+      unsigned char nodes[512], dir[16];
+      uint32_t len[4], pos = 12, v;
+      int n = 0, k, m = 0;
+      FILE *f = fopen(argv[1] + 9, "wb");
+      if (!f)
+         return 2;
+      m += sprintf(map + m, "namespace = \"zdoom\";\n");
+      for (k = 0; k < 14; k++)
+         m += sprintf(map + m, "vertex { x = %d.0; y = %d.0; }\n", vert[k][0], vert[k][1]);
+      for (k = 0; k < 4; k++)
+         m += sprintf(map + m, "sector { heightfloor = %d; heightceiling = %d; "
+               "texturefloor = \"%s\"; textureceiling = \"CEIL3_5\"; lightlevel = %d; }\n",
+               k < 2 ? 0 : -160, k < 2 ? 128 : 0, flat[k], k < 2 ? 160 : 255);
+      for (k = 0; k < 15; k++)
+         m += sprintf(map + m, "sidedef { sector = %d; texturemiddle = \"%s\"; }\n",
+               line[k][2], k == 2 ? "-" : wall[line[k][2]]);
+      m += sprintf(map + m, "sidedef { sector = 1; }\n");
+      for (k = 0; k < 15; k++)
+         m += sprintf(map + m, "linedef { v1 = %d; v2 = %d; sidefront = %d; %s }\n",
+               line[k][0], line[k][1], k,
+               k == 2 ? "sideback = 15; twosided = true;" : "blocking = true;");
+      for (k = 0; k < 6; k++)
+         m += sprintf(map + m, "thing { x = %d.0; y = %d.0; angle = 45; type = %d; id = %d; "
+               "skill1 = true; skill2 = true; skill3 = true; skill4 = true; "
+               "skill5 = true; single = true; }\n",
+               thing[k][0], thing[k][1], thing[k][2], thing[k][3]);
+#define P32(x) do { v = (uint32_t)(x); memcpy(nodes + n, &v, 4); n += 4; } while (0)
+#define P16(x) do { uint16_t w16 = (uint16_t)(x); memcpy(nodes + n, &w16, 2); n += 2; } while (0)
+      memcpy(nodes, "XGLN", 4); n = 4;
+      P32(14); P32(0);                /* the map's vertices, none added */
+      P32(4); P32(4); P32(4); P32(4); P32(4);
+      P32(16);
+      for (k = 0; k < 16; k++)
+      {
+         P32(seg[k][0]);
+         P32(seg[k][1] < 0 ? 0xFFFFFFFFu : (uint32_t)seg[k][1]);
+         P16(seg[k][2]);
+         nodes[n++] = (unsigned char)seg[k][3];
+      }
+      P32(3);
+      for (k = 0; k < 3; k++)
+      {
+         int q;
+         for (q = 0; q < 12; q++)
+            P16(node[k][q]);
+         for (q = 12; q < 14; q++)
+            P32(node[k][q] < 0 ? (0x80000000u | (uint32_t)(-node[k][q] - 1)) : (uint32_t)node[k][q]);
+      }
+#undef P32
+#undef P16
+      len[0] = 0; len[1] = (uint32_t)m; len[2] = (uint32_t)n; len[3] = 0;
+      fwrite("PWAD", 1, 4, f);
+      v = 4;                        fwrite(&v, 4, 1, f);
+      v = 12 + len[1] + len[2];     fwrite(&v, 4, 1, f);
+      fwrite(map, 1, len[1], f);
+      fwrite(nodes, 1, len[2], f);
+      for (k = 0; k < 4; k++)
+      {
+         memset(dir, 0, sizeof(dir));
+         memcpy(dir, &pos, 4);
+         memcpy(dir + 4, &len[k], 4);
+         strncpy((char *)dir + 8, names[k], 8);
+         fwrite(dir, 1, sizeof(dir), f);
+         pos += len[k];
+      }
+      fclose(f);
+      return 0;
+   }
    if (argc < 3)
    {
       fprintf(stderr, "usage: hw_host <core> <content> [frames=N] [dump=a,b] [out=prefix] [option=value]\n");

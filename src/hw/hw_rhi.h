@@ -43,7 +43,17 @@ enum hw_state
 #define HW_VIEW_3D    0
 #define HW_VIEW_2D    1
 #define HW_VIEW_SKY   2
-#define HW_VIEW_COUNT 3
+/* What sector portals show: scenes of their own, each from the view's
+ * camera moved by the portal's displacement, drawn in the 3D viewport
+ * after the view's opaque part and behind all of it, in a slice of the
+ * depth range each.  The view leaves a portal's window undrawn, so the
+ * scene shows there; HW_VIEW_SEAL + n is the view's own transform
+ * again, for the window drawn to the depth alone once its scene is in,
+ * which keeps the next scene out of it. */
+#define HW_VIEW_PORTAL  3
+#define HW_PORTAL_VIEWS 4
+#define HW_VIEW_SEAL    (HW_VIEW_PORTAL + HW_PORTAL_VIEWS)
+#define HW_VIEW_COUNT   (HW_VIEW_SEAL + HW_PORTAL_VIEWS)
 
 typedef struct hw_batch
 {

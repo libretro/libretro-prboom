@@ -54,6 +54,11 @@ GLOW_HOLES ?= 24
 # software's, as the model 8.  The software run is a check of its own:
 # it used to write outside the picture for a model off the centre.
 VOX_FAR    ?= 20
+# a room whose floor is two windows, each onto a room of its own by a
+# pair of stacked-sector things, entered from the menu: drawn as the
+# room's own floor the frame is 24 per mille away from software's
+PORTAL_FAR   ?= 8
+PORTAL_PRESS ?= 3@100,8@140,8@180,8@220
 # a new game, then the menu opened and shut and the automap opened and
 # shut: the 2D layer must follow, and the automap must have the lines the
 # view saw
@@ -154,6 +159,18 @@ check: all
 	      || { grep '^against' check_cmp.txt; cat check.log; echo "FAILED: $$r against the software renderer, voxel models"; exit 1; }; \
 	   grep -c '^against' check_cmp.txt | grep -q '^5$$' || { echo "FAILED: $$r compared too few frames"; exit 1; }; \
 	done; \
+	./hw_host mkportal=check_portal.wad; \
+	printf '%s\n%s\n' "$(abspath $(IWAD))" check_portal.wad > check_portal.m3u; \
+	./hw_host $(CORE) check_portal.m3u frames=402 dump=400 out=check_psw $(SAME) press=$(PORTAL_PRESS) \
+	   prboom-renderer=software >/dev/null 2>check.log \
+	   || { cat check.log; echo "FAILED: software reference, sector portals"; exit 1; }; \
+	for r in gl1 arb2 es2 es3 es31 vulkan; do \
+	   VK_ICD_FILENAMES=$(LVP) ./hw_host $(CORE) check_portal.m3u frames=402 dump=400 out=check_pcmp \
+	      $(SAME) press=$(PORTAL_PRESS) prboom-renderer=$$r prboom-render_threads=4 misses=0 \
+	      against=check_psw bar=0 far=$(PORTAL_FAR) holes=8 2>check.log >check_cmp.txt \
+	      || { grep '^against' check_cmp.txt; cat check.log; echo "FAILED: $$r against the software renderer, sector portals"; exit 1; }; \
+	   grep -c '^against' check_cmp.txt | grep -q '^1$$' || { echo "FAILED: $$r compared no frame"; exit 1; }; \
+	done; \
 	./hw_host $(CORE) $(IWAD) frames=$(UI_FRAMES) dump=$(UI_DUMP) out=check_uisw $(SAME) press=$(UI_PRESS) \
 	   prboom-renderer=software >/dev/null 2>check.log \
 	   || { cat check.log; echo "FAILED: software reference for the menu and automap"; exit 1; }; \
@@ -167,7 +184,7 @@ check: all
 clean:
 	rm -f hw_host check_*.ppm check_*.txt check.log check_nopnames.wad \
 	   check_lights.wad check_lights.m3u check_glow.wad check_glow.m3u \
-	   check_vox.wad check_vox.m3u
-	rm -rf check_nopnames check_lights check_glow check_vox
+	   check_vox.wad check_vox.m3u check_portal.wad check_portal.m3u
+	rm -rf check_nopnames check_lights check_glow check_vox check_portal
 
 .PHONY: all check clean

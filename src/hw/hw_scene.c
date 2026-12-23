@@ -38,6 +38,7 @@
 #include "../u_brightmap.h"
 #include "../u_dynlight.h"
 #include "../u_voxel.h"
+#include "../p_sectorportal.h"
 #include "../p_skybox.h"
 #include "../u_zanimdefs.h"
 
@@ -1951,6 +1952,67 @@ void HW_SceneCollect(void)
       hw_visit(0);
 }
 
+/* the portal a sector's floor or ceiling is a window of, if it is one
+ * this renderer draws: a displacement, the rooms-over-rooms kind */
+static const secportal_t *hw_portal(int secnum, int ceiling)
+{
+   const secportal_t *sp = ceiling ? ceilingportals : floorportals;
+   if (!sector_portals_active || !sp || secnum < 0 || secnum >= numsectors)
+      return NULL;
+   sp += secnum;
+   if (!sp->active || sp->absolute || sp->horizon)
+      return NULL;
+   return sp;
+}
+
+/* the portals of the scene being drawn, by displacement, for the
+ * threads that draw it */
+static fixed_t portal_group[HW_PORTAL_VIEWS][3];
+static int     portal_groups;
+
+static int hw_portal_group(const secportal_t *sp)
+{
+   int g;
+   for (g = 0; g < portal_groups; g++)
+      if (portal_group[g][0] == sp->dx && portal_group[g][1] == sp->dy
+            && portal_group[g][2] == sp->dz)
+         return g;
+   return -1;
+}
+
+int HW_ScenePortals(fixed_t (*moved)[3], int max)
+{
+   int k, n = 0;
+   portal_groups = 0;
+   if (!sector_portals_active)
+      return 0;
+   for (k = 0; k < hw_num_vis_subs; k++)
+   {
+      const sector_t *sec = subsectors[hw_vis_subs[k]].sector;
+      int side;
+      for (side = 0; side < 2; side++)
+      {
+         const secportal_t *sp = hw_portal((int)(sec - sectors), side);
+         int g;
+         /* seen from its own side only */
+         if (!sp || (side ? viewz >= sec->ceilingheight : viewz <= sec->floorheight))
+            continue;
+         for (g = 0; g < n; g++)
+            if (moved[g][0] == sp->dx && moved[g][1] == sp->dy && moved[g][2] == sp->dz)
+               break;
+         if (g < n || n == max)
+            continue;
+         moved[n][0] = sp->dx; moved[n][1] = sp->dy; moved[n][2] = sp->dz;
+         n++;
+      }
+   }
+   if (n > HW_PORTAL_VIEWS)
+      n = HW_PORTAL_VIEWS;
+   memcpy(portal_group, moved, sizeof(portal_group[0]) * (size_t)n);
+   portal_groups = n;
+   return n;
+}
+
 int HW_SceneSkyCamera(fixed_t *x, fixed_t *y, fixed_t *z, unsigned *angle)
 {
    if (!sky_found)
@@ -2851,10 +2913,39 @@ void HW_SceneSubsectors(hw_ctx_t *c, int first, int last, int step)
       const ffloor_t *ff;
       int ex = hw_view.extralight << 4;
 
-      hw_plane(c, num, front, 0, front->floorpic, floorlight + ex,
-            front->floor_xoffs, front->floor_yoffs, HW_ST_OPAQUE, 255);
-      hw_plane(c, num, front, 1, front->ceilingpic, ceilinglight + ex,
-            front->ceiling_xoffs, front->ceiling_yoffs, HW_ST_OPAQUE, 255);
+      /* A portal's plane is a window in the view itself: left out, or
+       * see-through as far as the portal says.  Inside a portal's or a
+       * skybox's scene it is the flat it was given. */
+      {
+         int side;
+         for (side = 0; side < 2; side++)
+         {
+            const secportal_t *sp = c->view == HW_VIEW_3D
+               ? hw_portal((int)(sub->sector - sectors), side) : NULL;
+            int st = HW_ST_OPAQUE, al = 255, g = sp ? hw_portal_group(sp) : -1;
+            if (g >= 0)
+            {
+               /* the window: to the depth alone after its scene, and
+                * over that the flat as far as the portal lets it show */
+               c->view = HW_VIEW_SEAL + g;
+               if (side)
+                  hw_plane(c, num, front, 1, front->ceilingpic, 255, 0, 0, HW_ST_SKYMASK, 255);
+               else
+                  hw_plane(c, num, front, 0, front->floorpic, 255, 0, 0, HW_ST_SKYMASK, 255);
+               c->view = HW_VIEW_3D;
+               if (sp->alpha <= 0)
+                  continue;
+               st = HW_ST_TRANS;
+               al = sp->alpha > 255 ? 255 : sp->alpha;
+            }
+            if (side)
+               hw_plane(c, num, front, 1, front->ceilingpic, ceilinglight + ex,
+                     front->ceiling_xoffs, front->ceiling_yoffs, st, al);
+            else
+               hw_plane(c, num, front, 0, front->floorpic, floorlight + ex,
+                     front->floor_xoffs, front->floor_yoffs, st, al);
+         }
+      }
 
       for (ff = sub->sector->ffloors; ff; ff = ff->next)
       {

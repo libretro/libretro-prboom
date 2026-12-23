@@ -142,8 +142,21 @@ and two caps, textured with the run's own column of the model's
 texture (`HW_TK_VOXEL`, made with the level's other textures), and
 KVX's face flags and the side seen from leave most of them out.
 
-What the hardware renderers do not draw yet, and software does: sector
-and line portals, the screen wipe and HDR output
+Sector portals of the rooms-over-rooms kind (a displacement: stacked
+sector things, Sector_SetPortal types 0 and 1) are scenes of their own
+(`HW_VIEW_PORTAL`), up to four a frame, each the level again from the
+camera its displacement moves the view's to. They are drawn after the
+view's opaque part and behind all of it, a slice of the far end of the
+depth range each, so a scene shows only where the view drew nothing:
+the view leaves a portal's window out. Once a scene is in, its window
+is drawn to the depth alone (`HW_VIEW_SEAL`), which keeps the next
+scene out of it. No renderer knows of any of this beyond the count of
+views. Changing `HW_VIEW_COUNT` or anything else in `hw_rhi.h` needs
+the renderers' objects rebuilt: the Makefile tracks no headers.
+
+What the hardware renderers do not draw yet, and software does: line
+portals, sector portals that are a skybox camera or a horizon, the
+screen wipe and HDR output
 (Color Format's HDR entry gives way to 24-bit while a hardware renderer
 draws). A Boom colormap is drawn as the colour that best
 fits it, not through the map itself. Each is a renderer feature to add

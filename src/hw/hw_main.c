@@ -222,8 +222,8 @@ void HW_LevelLoaded(void)
       nv = 4u * 1024u * 1024u;
    hw_set_capacity(nv);
    reset_pending = 1;
-   if (sector_portals_active || line_portals_active)
-      hw_log("prboom: this level uses portals, which the %s renderer does not draw yet\n",
+   if (line_portals_active)
+      hw_log("prboom: this level uses line portals, which the %s renderer does not draw yet\n",
             hw_be->name);
 }
 
@@ -408,6 +408,16 @@ static void mat_depth_range(float *m, float a, float b)
 }
 
 #define HW_SKY_DEPTH (1.0f / 16.0f)   /* the far end of the depth range, for the skybox scene */
+#define HW_PORTAL_DEPTH (1.0f / 4.0f) /* and when portals' scenes share it */
+
+/* a transform's depth, 0 to 1 of the window's range, into lo to hi of it */
+static void hw_depth_slice(float *m, float lo, float hi)
+{
+   if (hw_caps & HW_CAP_DEPTH_ZERO_ONE)
+      mat_depth_range(m, hi - lo, lo);
+   else
+      mat_depth_range(m, hi - lo, lo + hi - 1.0f);
+}
 
 static void hw_ortho(float *m, float w, float h)
 {
@@ -524,7 +534,10 @@ void HW_RenderPlayerView(player_t *player)
    float sx, sy, jx = 0.0f, jy = 0.0f, unjit[16];
    fixed_t sky_x = 0, sky_y = 0, sky_z = 0;
    unsigned sky_angle = 0;
-   int has_sky;
+   int has_sky, num_portals, back_n;
+   float back_depth, back_slice;
+   static int portals_was;
+   fixed_t portal_moved[HW_PORTAL_VIEWS][3];
    static int sky_was;
    int y, slices, i;
    hw_job_t jobs[HW_MAX_SLICES];
@@ -619,11 +632,22 @@ void HW_RenderPlayerView(player_t *player)
     * range and the skybox scene, built below, to the far end, so the one
     * draws over the other without a clear in between. */
    has_sky = HW_SceneSkyCamera(&sky_x, &sky_y, &sky_z, &sky_angle);
+   num_portals = HW_ScenePortals(portal_moved, HW_PORTAL_VIEWS);
+   /* the far end is cut into a slice a scene: the portals' nearest
+    * first in the order they are drawn last, the skybox behind them */
+   back_n     = num_portals + (has_sky ? 1 : 0);
+   back_depth = num_portals ? HW_PORTAL_DEPTH : HW_SKY_DEPTH;
+   back_slice = back_n ? back_depth / (float)back_n : 0.0f;
+   if (back_n)
+   {
+      hw_depth_slice(unjit, 0.0f, 1.0f - back_depth);
+      hw_depth_slice(frame.mvp[HW_VIEW_3D], 0.0f, 1.0f - back_depth);
+   }
+   if (num_portals != portals_was)
+      reset_pending = 1;
+   portals_was = num_portals;
    if (has_sky)
    {
-      float zn = (hw_caps & HW_CAP_DEPTH_ZERO_ONE) ? 0.0f : -1.0f;
-      mat_depth_range(unjit, 1.0f - HW_SKY_DEPTH, HW_SKY_DEPTH * zn);
-      mat_depth_range(frame.mvp[HW_VIEW_3D], 1.0f - HW_SKY_DEPTH, HW_SKY_DEPTH * zn);
       if (!sky_was)
          reset_pending = 1;
    }
@@ -679,7 +703,6 @@ void HW_RenderPlayerView(player_t *player)
       hw_view_t keep = hw_view;
       fixed_t kx = viewx, ky = viewy, kz = viewz;
       angle_t ka = viewangle;
-      float zf = 1.0f;
       viewx = sky_x; viewy = sky_y; viewz = sky_z;
       viewangle = ka + (angle_t)sky_angle;
       hw_view.x = HW_F(viewx);
@@ -691,7 +714,7 @@ void HW_RenderPlayerView(player_t *player)
       hw_view.rx = (float)sin(hw_view.yaw);
       hw_view.ry = -(float)cos(hw_view.yaw);
       hw_view_matrix(frame.mvp[HW_VIEW_SKY], jx, jy, (float)frame.vp_w, (float)frame.vp_h);
-      mat_depth_range(frame.mvp[HW_VIEW_SKY], HW_SKY_DEPTH, zf * (1.0f - HW_SKY_DEPTH));
+      hw_depth_slice(frame.mvp[HW_VIEW_SKY], 1.0f - back_slice, 1.0f);
       frame.lightplane[HW_VIEW_SKY][0] = hw_view.fx;
       frame.lightplane[HW_VIEW_SKY][1] = hw_view.fy;
       frame.lightplane[HW_VIEW_SKY][2] = 0.0f;
@@ -704,6 +727,42 @@ void HW_RenderPlayerView(player_t *player)
       HW_SceneThings(&ctx[0]);
       ctx[0].view = HW_VIEW_3D;
       viewx = kx; viewy = ky; viewz = kz; viewangle = ka;
+      hw_view = keep;
+   }
+   for (i = 0; i < num_portals; i++)
+   {
+      /* what a sector portal shows: the level again from the camera the
+       * portal's displacement moves it to, behind all of the view */
+      hw_view_t keep = hw_view;
+      fixed_t kx = viewx, ky = viewy, kz = viewz;
+      int view = HW_VIEW_PORTAL + i;
+      viewx += portal_moved[i][0];
+      viewy += portal_moved[i][1];
+      viewz += portal_moved[i][2];
+      hw_view.x = HW_F(viewx);
+      hw_view.y = HW_F(viewy);
+      hw_view.z = HW_F(viewz);
+      hw_view_matrix(frame.mvp[view], jx, jy, (float)frame.vp_w, (float)frame.vp_h);
+      {
+         float lo = 1.0f - back_depth + back_slice * (float)(num_portals - 1 - i);
+         hw_depth_slice(frame.mvp[view], lo, lo + back_slice);
+      }
+      /* and the view's own transform, for the window's seal */
+      memcpy(frame.mvp[HW_VIEW_SEAL + i], frame.mvp[HW_VIEW_3D], sizeof(frame.mvp[0]));
+      memcpy(frame.lightplane[HW_VIEW_SEAL + i], frame.lightplane[HW_VIEW_3D],
+            sizeof(frame.lightplane[0]));
+      frame.lightplane[view][0] = hw_view.fx;
+      frame.lightplane[view][1] = hw_view.fy;
+      frame.lightplane[view][2] = 0.0f;
+      frame.lightplane[view][3] = -(hw_view.fx * hw_view.x + hw_view.fy * hw_view.y);
+      hw_scene_skybox = 1;
+      HW_SceneCollect();
+      hw_scene_skybox = 0;
+      ctx[0].view = view;
+      HW_SceneSubsectors(&ctx[0], 0, hw_num_vis_subs, 1);
+      HW_SceneThings(&ctx[0]);
+      ctx[0].view = HW_VIEW_3D;
+      viewx = kx; viewy = ky; viewz = kz;
       hw_view = keep;
    }
    ctx[0].seq = 1000.0f;
@@ -834,13 +893,29 @@ static void hw_overlay_update(const void *screen, unsigned w, unsigned h, unsign
    overlay_frames++;
 }
 
+static int hw_prim_rank(const hw_prim_t *p)
+{
+   if (p->state == HW_ST_SKYBG)
+      return 0;
+   if (p->view == HW_VIEW_SKY)
+      return 1;
+   if (p->view >= HW_VIEW_SEAL)
+      return 4 + 2 * (int)(p->view - HW_VIEW_SEAL);
+   if (p->view >= HW_VIEW_PORTAL)
+      return 3 + 2 * (int)(p->view - HW_VIEW_PORTAL);
+   if (p->view == HW_VIEW_2D)
+      return 101;
+   return (p->state == HW_ST_TRANS || p->state == HW_ST_ADD) ? 100 : 2;
+}
+
 static int hw_prim_cmp(const void *pa, const void *pb)
 {
    const hw_prim_t *a = *(const hw_prim_t * const *)pa;
    const hw_prim_t *b = *(const hw_prim_t * const *)pb;
-   /* the sky first, then the skybox scene whole, then the view */
-   int ra = a->state == HW_ST_SKYBG ? 0 : a->view == HW_VIEW_SKY ? 1 : 2;
-   int rb = b->state == HW_ST_SKYBG ? 0 : b->view == HW_VIEW_SKY ? 1 : 2;
+   /* the sky first, then the skybox scene whole, then the view's opaque
+    * part, each portal's scene and its window's seal, what the view
+    * blends over them all, and the 2D layer */
+   int ra = hw_prim_rank(a), rb = hw_prim_rank(b);
    if (ra != rb)
       return ra - rb;
    if (a->state != b->state)
@@ -858,6 +933,8 @@ static int hw_prim_cmp(const void *pa, const void *pb)
             return a->order < b->order ? -1 : 1;
          break;
       default:
+         if (a->view != b->view)
+            return (int)a->view - (int)b->view;
          if (a->texref != b->texref)
             return a->texref < b->texref ? -1 : 1;
          break;

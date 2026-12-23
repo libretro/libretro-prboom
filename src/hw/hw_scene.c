@@ -432,6 +432,79 @@ static void sub_fill(const weld_t *w, int num, const int *ring, int m)
 #define POCKET_MAX 384.0 /* how far apart the two sides of a pocket may be */
 #define GAP_WIDE  4.0    /* a gap is a sliver: its area over its length */
 
+/* v lies beside the edge a-b, on the side (nx,ny) points to or on it,
+ * no further off than a sliver is wide */
+static int gap_near(const weld_t *w, int a, int b, int v, double nx, double ny)
+{
+   double ex = w->x[b] - w->x[a], ey = w->y[b] - w->y[a];
+   double el = sqrt(ex * ex + ey * ey);
+   double px = w->x[v] - w->x[a], py = w->y[v] - w->y[a];
+   double t, d;
+   if (el <= 0.0)
+      return 0;
+   t = (px * ex + py * ey) / el;
+   d = px * nx + py * ny;
+   return t > -ZIP_MAP && t < el + ZIP_MAP && d > -WELD_OWN && d < ZIP_MAP;
+}
+
+/* A corner another leaf has on one of a ring's edges joins the ring, so
+ * the fan made of it meets that leaf edge for edge.  ring[] holds
+ * GAP_MAX * 4 + 2. */
+static int gap_join(const weld_t *w, const int *ea, const int *eb, unsigned emask,
+      const int *oa, const int *ob, int no, const int *loop, int n, int *ring)
+{
+   int i, rn = 0;
+   for (i = 0; i < n; i++)
+   {
+      int p = loop[i], q = loop[(i + 1) % n], from = rn, e;
+      double ex = w->x[q] - w->x[p], ey = w->y[q] - w->y[p];
+      double el = sqrt(ex * ex + ey * ey);
+      ring[rn++] = p;
+      /* an edge a leaf already has whole is met as it is */
+      if (el <= 0.0 || ea[edge_slot(ea, eb, emask, q, p)] >= 0
+            || ea[edge_slot(ea, eb, emask, p, q)] >= 0)
+         continue;
+      for (e = 0; e < no * 2 && rn < GAP_MAX * 4; e++)
+      {
+         int v = (e & 1) ? ob[e >> 1] : oa[e >> 1], j, at;
+         double px, py, t;
+         if (v == p || v == q)
+            continue;
+         px = w->x[v] - w->x[p];
+         py = w->y[v] - w->y[p];
+         t  = (px * ex + py * ey) / el;
+         if (t <= 0.0 || t >= el || fabs(px * ey - py * ex) / el > WELD_OWN)
+            continue;
+         for (j = from + 1, at = rn; j < rn; j++)
+         {
+            double qx = w->x[ring[j]] - w->x[p], qy = w->y[ring[j]] - w->y[p];
+            if (ring[j] == v)
+            {
+               at = -1;
+               break;
+            }
+            if ((qx * ex + qy * ey) / el > t)
+            {
+               at = j;
+               break;
+            }
+         }
+         if (at < 0)
+            continue;
+         memmove(ring + at + 1, ring + at, sizeof(int) * (size_t)(rn - at));
+         ring[at] = v;
+         rn++;
+      }
+      if (rn >= GAP_MAX * 4)
+      {
+         /* too many to join: the ring as it was */
+         memcpy(ring, loop, sizeof(int) * (size_t)n);
+         return n;
+      }
+   }
+   return rn;
+}
+
 /* The mesh, checked and closed.  Every edge of every ring must be
  * answered by the same edge of a neighbour, run the other way, or lie
  * along a one-sided wall.
@@ -592,7 +665,7 @@ static int sub_close(weld_t *w, const int *vid, const int *fr,
     * edges' own direction, a gap's boundary comes out as a loop */
    for (pass = 0; pass < no; pass++)
    {
-      int loop[GAP_MAX + 2], n = 0, cur, closed = 0;
+      int loop[GAP_MAX + 2], ring[GAP_MAX * 4 + 2], rn = 0, n = 0, cur, closed = 0;
       double area = 0.0, len = 0.0;
       if (oused[pass])
          continue;
@@ -679,16 +752,17 @@ static int sub_close(weld_t *w, const int *vid, const int *fr,
             owner = (int)(R_PointInSubsector((fixed_t)(cx / n * 65536.0),
                      (fixed_t)(cy / n * 65536.0)) - subsectors);
          }
-         sub_fill(w, owner, loop, n);
+         rn = gap_join(w, ea, eb, emask, oa, ob, no, loop, n, ring);
+         sub_fill(w, owner, ring, rn);
       }
       /* the fan's own edges answer the ones around the gap */
-      for (i = 0; i < n; i++)
+      for (i = 0; i < rn; i++)
       {
-         unsigned h = edge_slot(ea, eb, emask, loop[i], loop[(i + 1) % n]);
+         unsigned h = edge_slot(ea, eb, emask, ring[i], ring[(i + 1) % rn]);
          if (ea[h] < 0)
          {
-            ea[h] = loop[i];
-            eb[h] = loop[(i + 1) % n];
+            ea[h] = ring[i];
+            eb[h] = ring[(i + 1) % rn];
          }
       }
    }
@@ -702,6 +776,7 @@ static int sub_close(weld_t *w, const int *vid, const int *fr,
       const float *xy;
       double mx, my, nx, ny, nl;
       int q, np = 0, nh = 0, pts[GAP_MAX], hull[GAP_MAX], start, cur, j;
+      int joined[GAP_MAX * 4 + 2], nj;
       if (ea[edge_slot(ea, eb, emask, ob[i], oa[i])] >= 0 || sub_count[osub[i]] < 3)
          continue;
       xy = sub_xy + sub_first[osub[i]] * 2;
@@ -762,21 +837,22 @@ static int sub_close(weld_t *w, const int *vid, const int *fr,
       } while (pts[cur] != pts[start] && nh < GAP_MAX);
       if (nh < 3)
          continue;
-      sub_fill(w, q, hull, nh);
-      for (j = 0; j < nh; j++)
+      nj = gap_join(w, ea, eb, emask, oa, ob, no, hull, nh, joined);
+      sub_fill(w, q, joined, nj);
+      for (j = 0; j < nj; j++)
       {
-         unsigned h = edge_slot(ea, eb, emask, hull[j], hull[(j + 1) % nh]);
+         unsigned h = edge_slot(ea, eb, emask, joined[j], joined[(j + 1) % nj]);
          if (ea[h] < 0)
          {
-            ea[h] = hull[j];
-            eb[h] = hull[(j + 1) % nh];
+            ea[h] = joined[j];
+            eb[h] = joined[(j + 1) % nj];
          }
          /* either way round answers */
-         h = edge_slot(ea, eb, emask, hull[(j + 1) % nh], hull[j]);
+         h = edge_slot(ea, eb, emask, joined[(j + 1) % nj], joined[j]);
          if (ea[h] < 0)
          {
-            ea[h] = hull[(j + 1) % nh];
-            eb[h] = hull[j];
+            ea[h] = joined[(j + 1) % nj];
+            eb[h] = joined[j];
          }
       }
    }
@@ -787,6 +863,7 @@ static int sub_close(weld_t *w, const int *vid, const int *fr,
    for (i = 0; i < no; i++)
    {
       int j, best = -1, quad[4];
+      int joined[GAP_MAX * 4 + 2], nj;
       double bd = POCKET_MAX * POCKET_MAX;
       if (ea[edge_slot(ea, eb, emask, ob[i], oa[i])] >= 0)
          continue;
@@ -821,15 +898,16 @@ static int sub_close(weld_t *w, const int *vid, const int *fr,
          if (!map_inside(cx, cy))
             continue;
          owner = (int)(R_PointInSubsector((fixed_t)(cx * 65536.0), (fixed_t)(cy * 65536.0)) - subsectors);
-         sub_fill(w, owner, quad, 4);
+         nj = gap_join(w, ea, eb, emask, oa, ob, no, quad, 4, joined);
+         sub_fill(w, owner, joined, nj);
       }
-      for (k = 0; k < 4; k++)
+      for (k = 0; k < nj; k++)
       {
-         unsigned h = edge_slot(ea, eb, emask, quad[k], quad[(k + 1) % 4]);
+         unsigned h = edge_slot(ea, eb, emask, joined[k], joined[(k + 1) % nj]);
          if (ea[h] < 0)
          {
-            ea[h] = quad[k];
-            eb[h] = quad[(k + 1) % 4];
+            ea[h] = joined[k];
+            eb[h] = joined[(k + 1) % nj];
          }
       }
    }
@@ -942,14 +1020,47 @@ static int sub_close(weld_t *w, const int *vid, const int *fr,
          }
          if (!map_inside(mx + nx * 0.75, my + ny * 0.75))
             continue;
-         /* nor is it a hole when the leaf the BSP gives the far side has
-          * a polygon lying over it: two leaves overlapping in a sliver */
+         /* nor when the far side lies behind a wall of the leaf the BSP
+          * gives it: the leaf runs on past its own wall there, into a
+          * pocket between the backs of walls that nothing looks into */
          {
-            double px = mx + nx * 0.1, py = my + ny * 0.1;
+            double px = mx + nx * 0.75, py = my + ny * 0.75;
             int q = (int)(R_PointInSubsector((fixed_t)(px * 65536.0),
                      (fixed_t)(py * 65536.0)) - subsectors);
-            int in = 0, j;
+            int behind = 0;
             if (q >= 0 && q < numsubsectors)
+               for (k = 0; k < subsectors[q].numlines && !behind; k++)
+               {
+                  const seg_t *sg = &segs[subsectors[q].firstline + k];
+                  double x1 = sg->v1->x / 65536.0, y1 = sg->v1->y / 65536.0;
+                  double ex = sg->v2->x / 65536.0 - x1, ey = sg->v2->y / 65536.0 - y1;
+                  double el = sqrt(ex * ex + ey * ey);
+                  double t;
+                  if (sg->backsector || el <= 0.0)
+                     continue;
+                  if ((ex * (py - y1) - ey * (px - x1)) / el > WELD_OWN)
+                     behind = 1;
+                  /* or the edge itself does, beside that wall */
+                  t = ((mx - x1) * ex + (my - y1) * ey) / el;
+                  if (t > 0.0 && t < el
+                        && (ex * (my - y1) - ey * (mx - x1)) / el > WELD_OWN)
+                     behind = 1;
+               }
+            if (behind)
+               continue;
+         }
+         /* nor is it a hole when a leaf the BSP gives the far side has a
+          * polygon lying over it: two leaves overlapping in a sliver */
+         {
+            double px = mx + nx * 0.1, py = my + ny * 0.1;
+            int in = 0, j, t;
+            for (t = 0; t < 2 && !in; t++)
+            {
+               double fx = mx + nx * (t ? 0.75 : 0.1), fy = my + ny * (t ? 0.75 : 0.1);
+               int q = (int)(R_PointInSubsector((fixed_t)(fx * 65536.0),
+                        (fixed_t)(fy * 65536.0)) - subsectors);
+               if (q < 0 || q >= numsubsectors || q == osub[i])
+                  continue;
                for (k = 0, j = fr_count[q] - 1; k < fr_count[q]; j = k++)
                {
                   double x1 = w->x[fr[fr_first[q] + k]], y1 = w->y[fr[fr_first[q] + k]];
@@ -958,8 +1069,49 @@ static int sub_close(weld_t *w, const int *vid, const int *fr,
                         && px < x1 + (py - y1) * (x2 - x1) / (y2 - y1))
                      in = !in;
                }
+            }
             if (in)
                continue;
+         }
+         /* last: one or two corners of other leaves across a sliver from
+          * the edge, joined to it by their own edges, close it with a fan */
+         {
+            int a = oa[i], b = ob[i], v1 = -1, v2 = -1, ring[4], rn = 0;
+            unsigned h, h2;
+            for (h = 0; h < esize && rn == 0; h++)
+            {
+               if (ea[h] != b || eb[h] == a
+                     || !gap_near(w, a, b, eb[h], nx, ny))
+                  continue;
+               v1 = eb[h];
+               if (ea[edge_slot(ea, eb, emask, v1, a)] >= 0)
+               {
+                  ring[0] = b; ring[1] = a; ring[2] = v1;
+                  rn = 3;
+                  break;
+               }
+               for (h2 = 0; h2 < esize; h2++)
+               {
+                  if (ea[h2] != v1 || eb[h2] == b || eb[h2] == a
+                        || !gap_near(w, a, b, eb[h2], nx, ny))
+                     continue;
+                  v2 = eb[h2];
+                  if (ea[edge_slot(ea, eb, emask, v2, a)] >= 0)
+                  {
+                     ring[0] = b; ring[1] = a; ring[2] = v2; ring[3] = v1;
+                     rn = 4;
+                     break;
+                  }
+               }
+            }
+            if (rn)
+            {
+               sub_fill(w, osub[i], ring, rn);
+               h = edge_slot(ea, eb, emask, b, a);
+               ea[h] = b;
+               eb[h] = a;
+               continue;
+            }
          }
          hw_mesh_open++;
       }
@@ -1196,6 +1348,44 @@ static void sub_finish(void)
       if (n < 3)
          continue;
       m = ring_join(&w, n);
+      /* a corner twice running, or a step out and straight back, holds
+       * no floor */
+      for (i = 0; m >= 3 && i < m; )
+      {
+         int prev = fin_out[(i + m - 1) % m], next = fin_out[(i + 1) % m];
+         if (fin_out[i] == next || prev == next)
+         {
+            int at = fin_out[i] == next ? i : (i + 1) % m;
+            if (prev == next && fin_out[i] != next)
+            {
+               /* drop the tip and one of the twins */
+               memmove(fin_out + i, fin_out + i + 1, sizeof(int) * (size_t)(m - i - 1));
+               m--;
+               at = i % (m ? m : 1);
+            }
+            if (m >= 1)
+            {
+               memmove(fin_out + at, fin_out + at + 1, sizeof(int) * (size_t)(m - at - 1));
+               m--;
+            }
+            i = 0;
+            continue;
+         }
+         i++;
+      }
+      if (m < 3)
+         continue;
+      /* nor does a ring folded flat or inside out */
+      {
+         double area = 0.0;
+         for (i = 0; i < m; i++)
+         {
+            int p = fin_out[i], q = fin_out[(i + 1) % m];
+            area += w.x[p] * w.y[q] - w.x[q] * w.y[p];
+         }
+         if (area * 0.5 < 0.02)
+            continue;
+      }
       if (fr_n + m > fr_cap)
       {
          fr_cap = (fr_n + m) * 2 + 4096;

@@ -3393,6 +3393,17 @@ static bool old_input[MAX_BUTTON_BINDS];
  * how many bytes are actually valid -- 0 means "no music state". */
 #define MUSIC_STATE_RESERVED 512
 
+/* hexen/p_anim.c */
+#define STATE_HEXEN_WORDS 160
+#define STATE_INTERP_WORDS 4
+int  P_HexenAnimStateSave(int *out, int cap);
+void P_HexenAnimStateLoad(const int *in, int count);
+/* hexen/p_lightning.c */
+int  P_LightningStateCount(void);
+int  P_LightningStateGet(int i);
+void P_LightningStatePut(int i, int level);
+void P_LightningStateSky(void);
+
 struct extra_serialize {
   uint32_t extra_size;
   uint32_t gametic;
@@ -3466,6 +3477,18 @@ struct extra_serialize {
   /* Each player's attacker, rainmakers and poisoner, as entries of the
    * object table (-1 for none): a savegame drops them */
   int32_t  player_refs[MAXPLAYERS][4];
+  /* Hexen: animated flats, sky scroll and lightning */
+  /* the demo playing, if one is: 0 in a state from before this */
+  int32_t  demo_state[G_DEMO_STATE_WORDS];
+  char     demo_name[8];
+  int32_t  hexen_count;
+  /* movers being smoothed and where each was a tic ago: a table of
+   * this many entries after the thinker order */
+  uint32_t interp_count;
+  /* Hexen: the light each sector lit by a flash goes back to, one word
+   * a sector, after that table */
+  uint32_t flash_count;
+  int32_t  hexen_anim[STATE_HEXEN_WORDS];
 };
 
 #define STATE_MOBJ_WORDS 5
@@ -3580,7 +3603,7 @@ size_t retro_serialize_size(void)
       nthinkers++;
     {
       size_t est = nthinkers * (sizeof(mobj_t) + 64) * 2
-                 + (size_t)numsectors * 64
+                 + (size_t)numsectors * 96
                  + (size_t)numlines * 64
                  + 0x10000;
       if (est > need)
@@ -3779,6 +3802,36 @@ bool retro_serialize(void *data_, size_t size)
         extra->order_count = count;
         head += count;
      }
+     {
+        /* left out when there is no room: those movers are then drawn
+         * unsmoothed until the next tic */
+        unsigned char *out = (unsigned char *) data_ + head;
+        uint32_t count = (uint32_t)R_InterpolationsCount(), k;
+        if ((size_t)count * STATE_INTERP_WORDS * sizeof(int32_t) > (size - head) / 4)
+           count = 0;
+        for (k = 0; k < count; k++)
+        {
+           int32_t e[STATE_INTERP_WORDS];
+           R_InterpolationGet((int)k, e);
+           memcpy(out + (size_t)k * sizeof(e), e, sizeof(e));
+        }
+        extra->interp_count = count;
+        head += (size_t)count * sizeof(int32_t) * STATE_INTERP_WORDS;
+     }
+     if (hexen)
+     {
+        unsigned char *out = (unsigned char *) data_ + head;
+        uint32_t count = (uint32_t)P_LightningStateCount(), k;
+        if ((size_t)count * sizeof(int32_t) > (size - head) / 4)
+           return false;
+        for (k = 0; k < count; k++)
+        {
+           int32_t level = P_LightningStateGet((int)k);
+           memcpy(out + (size_t)k * sizeof(level), &level, sizeof(level));
+        }
+        extra->flash_count = count;
+        head += (size_t)count * sizeof(int32_t);
+     }
   }
   extra->prev_count = prevs;
 
@@ -3803,6 +3856,14 @@ bool retro_serialize(void *data_, size_t size)
   extra->wipegamestate = (int32_t)wipegamestate;
   HU_MessageSave(extra->hu_message);
   extra->melting = D_MeltRunning();
+  if (hexen && gamestate == GS_LEVEL)
+  {
+     int words[STATE_HEXEN_WORDS], n, k;
+     n = P_HexenAnimStateSave(words, STATE_HEXEN_WORDS);
+     for (k = 0; k < n; k++)
+        extra->hexen_anim[k] = words[k];
+     extra->hexen_count = n;
+  }
   memcpy(extra->rng, &rng, sizeof(rng));
   extra->fuzz[0] = R_FuzzPos(-1);
   extra->fuzz[1] = R_FuzzPosTC(-1);
@@ -3842,6 +3903,7 @@ bool retro_serialize(void *data_, size_t size)
     extra->music_state_size = (uint32_t)n;
   }
   extra->demo_offset = G_DemoReadOffset();
+  G_DemoStateSave(extra->demo_state, extra->demo_name);
   {
      int face[ST_FACE_WORDS], p, n;
      ST_FaceSave(face);
@@ -3865,7 +3927,7 @@ bool retro_unserialize(const void *data_, size_t size)
   struct extra_serialize header;
   const struct extra_serialize *extra = &header;
   int gameless = 0;
-  size_t head, prev_at = 0, order_at = 0;
+  size_t head, prev_at = 0, order_at = 0, interp_at = 0, flash_at = 0;
   if (size < sizeof(header))
     return false;
   memcpy(&header, data_, sizeof(header));
@@ -3884,6 +3946,14 @@ bool retro_unserialize(const void *data_, size_t size)
       return false;
     order_at = head;
     head    += extra->order_count;
+    if (extra->interp_count > (size - head) / (STATE_INTERP_WORDS * sizeof(int32_t)))
+      return false;
+    interp_at = head;
+    head     += (size_t)extra->interp_count * STATE_INTERP_WORDS * sizeof(int32_t);
+    if (extra->flash_count > (size - head) / sizeof(int32_t))
+      return false;
+    flash_at = head;
+    head    += (size_t)extra->flash_count * sizeof(int32_t);
   }
   if (size < head)
     return false;
@@ -3977,6 +4047,38 @@ bool retro_unserialize(const void *data_, size_t size)
      HU_MessageLoad(extra->hu_message);
      if (!extra->melting)
         D_MeltEnd();
+     if (!gameless && gamestate == GS_LEVEL && interp_at)
+     {
+        const unsigned char *in = (const unsigned char *) data_ + interp_at;
+        uint32_t k;
+        R_StopAllInterpolations();
+        for (k = 0; k < extra->interp_count; k++)
+        {
+           int32_t e[STATE_INTERP_WORDS];
+           memcpy(e, in + (size_t)k * sizeof(e), sizeof(e));
+           R_InterpolationPut(e);
+        }
+     }
+     if (hexen && !gameless && extra->hexen_count > 0
+           && extra->hexen_count <= STATE_HEXEN_WORDS)
+     {
+        int words[STATE_HEXEN_WORDS], k;
+        for (k = 0; k < extra->hexen_count; k++)
+           words[k] = extra->hexen_anim[k];
+        P_HexenAnimStateLoad(words, extra->hexen_count);
+        if (flash_at)
+        {
+           const unsigned char *in = (const unsigned char *) data_ + flash_at;
+           uint32_t n;
+           for (n = 0; n < extra->flash_count; n++)
+           {
+              int32_t level;
+              memcpy(&level, in + (size_t)n * sizeof(level), sizeof(level));
+              P_LightningStatePut((int)n, level);
+           }
+        }
+        P_LightningStateSky();
+     }
      if (gameless)
         memcpy(&rng, extra->rng, sizeof(rng));
      if (extra->fuzz[0] >= 0) R_FuzzPos(extra->fuzz[0]);
@@ -4008,7 +4110,10 @@ bool retro_unserialize(const void *data_, size_t size)
          extra->music_state_size <= sizeof extra->music_state)
         (void)I_MusicUnserialize(extra->music_state, extra->music_state_size);
 
-     G_SetDemoReadOffset(extra->demo_offset);
+     if (extra->demo_state[0])
+        G_DemoStateLoad(extra->demo_state, extra->demo_name);
+     else
+        G_SetDemoReadOffset(extra->demo_offset);
      {
         int face[ST_FACE_WORDS], p, n;
         for (n = 0; n < ST_FACE_WORDS; n++)

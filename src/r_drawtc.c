@@ -359,20 +359,20 @@ static void R_InitTransStateTC(void)
  * filtered (Linear/Rounded UV) and dithered (LinearZ) paths blend several
  * palette weights / two colormaps per pixel and cannot use one table. */
 static const lighttable_t *tc_composed_cm  = NULL;
-static const uint32_t     *tc_composed_pal = NULL;
+static unsigned      tc_composed_pal = 0;
 static uint32_t            tc_composed_lut[256];
 
 /* Worker-private composed-table caches; see R_ScratchComposedColormap. */
 const uint32_t *R_ScratchComposedColormapTC(wallscratch_t *ws,
                                             const lighttable_t *colormap)
 {
-   if (colormap != ws->cm_tc || V_PaletteTC != ws->pal_tc)
+   if (colormap != ws->cm_tc || V_PaletteSerial != ws->pal_tc)
    {
       int i;
       for (i = 0; i < 256; i++)
          ws->lut_tc[i] = V_PaletteTC[ colormap[i]*64 + (64-1) ];
       ws->cm_tc  = colormap;
-      ws->pal_tc = V_PaletteTC;
+      ws->pal_tc = V_PaletteSerial;
    }
    return ws->lut_tc;
 }
@@ -387,25 +387,25 @@ const uint32_t *R_SpanComposedColormapTC(const draw_span_vars_t *dsvars,
 
 const uint32_t *R_ScratchComposedPaletteTC(wallscratch_t *ws)
 {
-   if (V_PaletteTC != ws->nolight_pal_tc)
+   if (V_PaletteSerial != ws->nolight_pal_tc)
    {
       int i;
       for (i = 0; i < 256; i++)
          ws->nolight_lut_tc[i] = V_PaletteTC[ i*64 + (64-1) ];
-      ws->nolight_pal_tc = V_PaletteTC;
+      ws->nolight_pal_tc = V_PaletteSerial;
    }
    return ws->nolight_lut_tc;
 }
 
 static INLINE const uint32_t *R_GetComposedColormapTC(const lighttable_t *colormap)
 {
-   if (colormap != tc_composed_cm || V_PaletteTC != tc_composed_pal)
+   if (colormap != tc_composed_cm || V_PaletteSerial != tc_composed_pal)
    {
       int i;
       for (i = 0; i < 256; i++)
          tc_composed_lut[i] = V_PaletteTC[ colormap[i]*64 + (64-1) ];
       tc_composed_cm  = colormap;
-      tc_composed_pal = V_PaletteTC;
+      tc_composed_pal = V_PaletteSerial;
    }
    return tc_composed_lut;
 }
@@ -417,17 +417,17 @@ static INLINE const uint32_t *R_GetComposedColormapTC(const lighttable_t *colorm
  * one table keyed solely on V_PaletteTC (rebuilt on a palette/gamma/video-
  * mode change).  Speeds HUD/status-bar/menu blits and the title/inter-
  * mission background-cache builds, which all run through this column. */
-static const uint32_t *tc_composed_nolight_pal = NULL;
+static unsigned  tc_composed_nolight_pal = 0;
 static uint32_t        tc_composed_nolight_lut[256];
 
 static INLINE const uint32_t *R_GetComposedPaletteTC(void)
 {
-   if (V_PaletteTC != tc_composed_nolight_pal)
+   if (V_PaletteSerial != tc_composed_nolight_pal)
    {
       int i;
       for (i = 0; i < 256; i++)
          tc_composed_nolight_lut[i] = V_PaletteTC[ i*64 + (64-1) ];
-      tc_composed_nolight_pal = V_PaletteTC;
+      tc_composed_nolight_pal = V_PaletteSerial;
    }
    return tc_composed_nolight_lut;
 }
@@ -436,7 +436,7 @@ static INLINE const uint32_t *R_GetComposedPaletteTC(void)
  * teardown so the next wad set builds its own table. */
 void R_ResetComposedPaletteTC(void)
 {
-   tc_composed_nolight_pal = NULL;
+   tc_composed_nolight_pal = 0;
 }
 
 

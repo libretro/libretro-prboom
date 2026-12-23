@@ -373,7 +373,7 @@ void V_DrawBackground(const char* flatname, int scrn)
    * E2END), exactly as R_GetComposedColormap keys its LUT. */
   static uint8_t  *bg_cache       = NULL;
   static int       bg_flatnum     = -1;
-  static const uint16_t *bg_pal   = NULL;
+  static unsigned  bg_pal   = 0;
   static int       bg_w           = -1;
   static int       bg_h           = -1;
   const  size_t    surf_bytes     = (size_t)SURFACE_BYTE_PITCH * SCREENHEIGHT;
@@ -387,7 +387,7 @@ void V_DrawBackground(const char* flatname, int scrn)
 
   /* Fast path: the cached background is still valid -- copy it straight
    * into the requested screen and we are done. */
-  if (bg_cache && flatnum == bg_flatnum && V_Palette16 == bg_pal &&
+  if (bg_cache && flatnum == bg_flatnum && V_PaletteSerial == bg_pal &&
       SCREENWIDTH == bg_w && SCREENHEIGHT == bg_h)
   {
     memcpy(screens[scrn].data, bg_cache, surf_bytes);
@@ -436,7 +436,7 @@ void V_DrawBackground(const char* flatname, int scrn)
       bg_cache   = nc;
       memcpy(bg_cache, screens[scrn].data, surf_bytes);
       bg_flatnum = flatnum;
-      bg_pal     = V_Palette16;
+      bg_pal     = V_PaletteSerial;
       bg_w       = SCREENWIDTH;
       bg_h       = SCREENHEIGHT;
     }
@@ -1122,7 +1122,7 @@ void V_DrawNumPatchFullScreenCached(int scrn, int lump, int cm)
 {
   static uint8_t        *fs_cache  = NULL;
   static int             fs_lump   = -1;
-  static const uint16_t *fs_pal    = NULL;
+  static unsigned  fs_pal    = 0;
   static int             fs_cm     = -2;
   static int             fs_w      = -1;
   static int             fs_h      = -1;
@@ -1133,7 +1133,7 @@ void V_DrawNumPatchFullScreenCached(int scrn, int lump, int cm)
     return;
 
   /* Fast path: cached image still valid -> straight copy. */
-  if (fs_cache && lump == fs_lump && V_Palette16 == fs_pal && cm == fs_cm &&
+  if (fs_cache && lump == fs_lump && V_PaletteSerial == fs_pal && cm == fs_cm &&
       SCREENWIDTH == fs_w && SCREENHEIGHT == fs_h)
   {
     memcpy(screens[scrn].data, fs_cache, surf_bytes);
@@ -1161,7 +1161,7 @@ void V_DrawNumPatchFullScreenCached(int scrn, int lump, int cm)
       fs_cache = nc;
       memcpy(fs_cache, screens[scrn].data, surf_bytes);
       fs_lump  = lump;
-      fs_pal   = V_Palette16;
+      fs_pal   = V_PaletteSerial;
       fs_cm    = cm;
       fs_w     = SCREENWIDTH;
       fs_h     = SCREENHEIGHT;
@@ -1176,6 +1176,18 @@ void V_DrawNumPatchFullScreenCached(int scrn, int lump, int cm)
 }
 
 uint16_t *V_Palette16 = NULL;
+/* Goes up whenever what V_Palette16 and V_PaletteTC hold changes, and
+ * is never 0.  What is made from the palette and kept is keyed on
+ * this, not on the address: the blended palette's two blocks come
+ * round again with other contents, and something not drawn for a
+ * frame would take the old ones for current. */
+unsigned V_PaletteSerial = 1;
+
+static void V_PaletteChanged(void)
+{
+  if (++V_PaletteSerial == 0)
+    V_PaletteSerial = 1;
+}
 static uint16_t *Palettes16 = NULL;
 static int currentPaletteIndex = 0;
 
@@ -1376,6 +1388,7 @@ void V_UpdateTrueColorPalette(void) {
   }
 
   V_Palette16 = Palettes16 + paletteNum*256*VID_NUMCOLORWEIGHTS;
+  V_PaletteChanged();
   if (PalettesTC)
     V_PaletteTC = PalettesTC + paletteNum*256*VID_NUMCOLORWEIGHTS;
 
@@ -1392,6 +1405,7 @@ void V_DestroyTrueColorPalette(void)
     if (Palettes16) free(Palettes16);
     Palettes16 = NULL;
     V_Palette16 = NULL;
+    V_PaletteChanged();
     if (PalettesTC) free(PalettesTC);
     PalettesTC = NULL;
     V_PaletteTC = NULL;
@@ -1473,6 +1487,7 @@ void V_SetRawPalette(const char *lump_name)
   W_UnlockLumpNum(lump);
 
   V_Palette16 = RawPalette16;
+  V_PaletteChanged();
   if (RawPaletteTC)
     V_PaletteTC = RawPaletteTC;
 }
@@ -1513,6 +1528,8 @@ void V_SetPaletteBlend(int pal1, int pal2, fixed_t t)
   if (pal1 == last_pal1 && pal2 == last_pal2 && t == last_t &&
       usegamma == last_gamma && BlendPal16[blend_flip])
   {
+    if (V_Palette16 != BlendPal16[blend_flip])
+      V_PaletteChanged();
     V_Palette16 = BlendPal16[blend_flip];
     if (BlendPalTC[blend_flip])
       V_PaletteTC = BlendPalTC[blend_flip];
@@ -1583,6 +1600,7 @@ void V_SetPaletteBlend(int pal1, int pal2, fixed_t t)
   W_UnlockLumpNum(pplump);
   if (gtlump != -1)
     W_UnlockLumpNum(gtlump);
+  V_PaletteChanged();
   V_Palette16 = BlendPal16[blend_flip];
   if (BlendPalTC[blend_flip])
     V_PaletteTC = BlendPalTC[blend_flip];

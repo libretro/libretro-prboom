@@ -20,8 +20,9 @@ ifneq ($(SAN),)
 CFLAGS += -fsanitize=$(SAN) -fno-omit-frame-pointer
 endif
 
-# frames run before the save: the title page, then points in each demo
-POINTS ?= 150 400 1000 1500
+# frames run before the save: the title page, points in the first demo,
+# and one near its end, whose load lands after the demo is over
+POINTS ?= 150 400 1000 1500 12300
 SPAN   ?= 300
 
 all: state_replay_test
@@ -35,6 +36,9 @@ check: all
 	   echo "saved at frame $$p"; \
 	   ./state_replay_test $(CORE) $(IWAD) $$p $(SPAN) || exit 1; \
 	done
+	@echo "saved at frame 1000, four render threads"
+	@STATE_REPLAY_OPT=prboom-render_threads=4 \
+	   ./state_replay_test $(CORE) $(IWAD) 1000 $(SPAN)
 
 clean:
 	rm -f state_replay_test replay_pass0.ppm replay_pass1.ppm

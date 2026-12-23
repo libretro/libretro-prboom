@@ -97,6 +97,8 @@ typedef enum
 // contains the weighted versions of each palette color for filtering
 // operations
 extern uint16_t *V_Palette16;
+/* key what is made from the palette on this, not on its address */
+extern unsigned V_PaletteSerial;
 /* Truecolor palette, same [colour*64 + weight] layout with the active
  * 32-bit format's native channel width.  NULL unless VID_TRUECOLOR. */
 extern uint32_t *V_PaletteTC;

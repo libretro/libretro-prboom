@@ -446,7 +446,7 @@ static uint16_t       *wi_bg_cache      = NULL;
 static char            wi_bg_cache_name[9] = {0};
 static int             wi_bg_cache_w    = -1;
 static int             wi_bg_cache_h    = -1;
-static const uint16_t *wi_bg_cache_pal  = NULL;
+static unsigned  wi_bg_cache_pal  = 0;
 
 void WI_FreeBackgroundCache(void)
 {
@@ -455,7 +455,7 @@ void WI_FreeBackgroundCache(void)
   wi_bg_cache_name[0] = 0;
   wi_bg_cache_w       = -1;
   wi_bg_cache_h       = -1;
-  wi_bg_cache_pal     = NULL;
+  wi_bg_cache_pal     = 0;
 }
 
 static void WI_slamBackground(void)
@@ -490,7 +490,7 @@ static void WI_slamBackground(void)
         || strcmp(wi_bg_cache_name, name)
         || wi_bg_cache_w   != SCREENWIDTH
         || wi_bg_cache_h   != SCREENHEIGHT
-        || wi_bg_cache_pal != V_Palette16)
+        || wi_bg_cache_pal != V_PaletteSerial)
     {
       unsigned char *saved_data     = screens[FB].data;
       uint16_t      *saved_short_tl  = drawvars.short_topleft;
@@ -517,7 +517,7 @@ static void WI_slamBackground(void)
         strcpy(wi_bg_cache_name, name);
         wi_bg_cache_w   = SCREENWIDTH;
         wi_bg_cache_h   = SCREENHEIGHT;
-        wi_bg_cache_pal = V_Palette16;
+        wi_bg_cache_pal = V_PaletteSerial;
       }
       else
       {

@@ -826,6 +826,9 @@ void ST_Ticker(void)
 }
 
 int st_palette = 0;
+/* the palette call last made, for a save state: 1 plain or 2 blended,
+ * then its arguments */
+static int st_pal_last[4];
 
 static void ST_doPaletteStuff(void)
 {
@@ -880,9 +883,11 @@ static void ST_doPaletteStuff(void)
         hi = level_max;
 
       /* level 0 is the base palette; level L is the Lth flash palette */
-      V_SetPaletteBlend(lo ? start - 1 + lo : 0,
-                        hi ? start - 1 + hi : 0,
-                        pos & (FRACUNIT - 1));
+      st_pal_last[0] = 2;
+      st_pal_last[1] = lo ? start - 1 + lo : 0;
+      st_pal_last[2] = hi ? start - 1 + hi : 0;
+      st_pal_last[3] = pos & (FRACUNIT - 1);
+      V_SetPaletteBlend(st_pal_last[1], st_pal_last[2], st_pal_last[3]);
       st_palette = -2;      /* poison the cache: contents change per frame */
       st_firsttime = TRUE;  /* the status bar bakes the palette at draw */
       return;
@@ -915,6 +920,8 @@ static void ST_doPaletteStuff(void)
         palette = 0;
 
   if (palette != st_palette) {
+    st_pal_last[0] = 1;
+    st_pal_last[1] = palette;
     V_SetPalette(st_palette = palette); // CPhipps - use new palette function
 
     // have to redraw the entire status bar when the palette changes
@@ -1992,6 +1999,9 @@ void ST_FaceSave(int *out)
   }
   for (i = 0; i < NUMWEAPONS; i++)
     out[14 + i] = oldweaponsowned[i];
+  /* 0 in the first for a state from before these */
+  for (i = 0; i < 4; i++)
+    out[14 + NUMWEAPONS + i] = st_pal_last[i];
 }
 
 void ST_FaceLoad(const int *in)
@@ -2021,7 +2031,26 @@ void ST_FaceLoad(const int *in)
   st_palette = -1;
   if (gamestate == GS_LEVEL && plyr)
   {
-    ST_doPaletteStuff();
+    /* the palette that was up when saved, where the state says: it is
+     * a tic behind what the loaded player works out to */
+    const int *pal = in + 14 + NUMWEAPONS;
+
+    if (pal[0] == 1)
+    {
+      st_pal_last[0] = 1;
+      st_pal_last[1] = pal[1];
+      V_SetPalette(st_palette = pal[1]);
+    }
+    else if (pal[0] == 2)
+    {
+      for (i = 0; i < 4; i++)
+        st_pal_last[i] = pal[i];
+      V_SetPaletteBlend(pal[1], pal[2], pal[3]);
+      st_palette   = -2;
+      st_firsttime = TRUE;
+    }
+    else
+      ST_doPaletteStuff();
     /* and what the ammo widget points at: the ready weapon's */
     if (weaponinfo[plyr->readyweapon].ammo == AM_NOAMMO)
       w_ready.num = &largeammo;

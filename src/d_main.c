@@ -233,7 +233,7 @@ extern int     showMessages;
 static uint16_t   *frozen_cache       = NULL;
 static int         frozen_cache_w     = -1;
 static int         frozen_cache_h     = -1;
-static const uint16_t *frozen_cache_pal = NULL;
+static unsigned  frozen_cache_pal = 0;
 static dbool       frozen_cache_valid = FALSE;
 
 void D_Display (void)
@@ -375,7 +375,7 @@ void D_Display (void)
           && frozen_cache
           && frozen_cache_w   == SCREENWIDTH
           && frozen_cache_h   == SCREENHEIGHT
-          && frozen_cache_pal == V_Palette16)
+          && frozen_cache_pal == V_PaletteSerial)
       {
         /* Fast path: copy the previously composed frozen frame back. */
         memcpy(screens[0].data, frozen_cache, fb_bytes);
@@ -418,7 +418,7 @@ void D_Display (void)
             memcpy(frozen_cache, screens[0].data, fb_bytes);
             frozen_cache_w     = SCREENWIDTH;
             frozen_cache_h     = SCREENHEIGHT;
-            frozen_cache_pal   = V_Palette16;
+            frozen_cache_pal   = V_PaletteSerial;
             frozen_cache_valid = TRUE;
           }
         }
@@ -572,7 +572,7 @@ static uint16_t   *page_cache       = NULL;
 static const char *page_cache_name  = NULL;
 static int         page_cache_w     = -1;
 static int         page_cache_h     = -1;
-static const uint16_t *page_cache_pal = NULL;
+static unsigned  page_cache_pal = 0;
 
 void D_InvalidateFrozenView(void)
 {
@@ -586,13 +586,13 @@ void D_FreePageCache(void)
   page_cache_name = NULL;
   page_cache_w    = -1;
   page_cache_h    = -1;
-  page_cache_pal  = NULL;
+  page_cache_pal  = 0;
 
   free(frozen_cache);
   frozen_cache       = NULL;
   frozen_cache_w     = -1;
   frozen_cache_h     = -1;
-  frozen_cache_pal   = NULL;
+  frozen_cache_pal   = 0;
   frozen_cache_valid = FALSE;
 }
 
@@ -617,7 +617,7 @@ static void D_PageDrawer(void)
         || page_cache_name != pagename
         || page_cache_w    != SCREENWIDTH
         || page_cache_h    != SCREENHEIGHT
-        || page_cache_pal  != V_Palette16)
+        || page_cache_pal  != V_PaletteSerial)
     {
       /* (Re)build the cache.  Render the stretched image once into the
        * persistent page_cache by temporarily pointing screens[0] and the
@@ -652,7 +652,7 @@ static void D_PageDrawer(void)
         page_cache_name = pagename;
         page_cache_w    = SCREENWIDTH;
         page_cache_h    = SCREENHEIGHT;
-        page_cache_pal  = V_Palette16;
+        page_cache_pal  = V_PaletteSerial;
       }
       else
       {

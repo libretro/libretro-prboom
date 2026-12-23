@@ -3836,6 +3836,77 @@ void G_SetDemoReadOffset(uint32_t offset)
   demo_p = demobuffer + offset;
 }
 
+/* The whole of a demo's playback for a save state: whether one plays,
+ * which lump, how far it has been read and how its tics are read.  A
+ * state is loaded over whatever plays at that moment -- another demo,
+ * or none -- so the position alone is not enough. */
+void G_DemoStateSave(int32_t *out, char *name)
+{
+  int i;
+
+  for (i = 0; i < G_DEMO_STATE_WORDS; i++)
+    out[i] = 0;
+  memset(name, 0, 8);
+  out[0] = 1;
+  out[2] = usergame;
+  if (!demoplayback || !demobuffer || !demo_p || demolumpnum < 0)
+    return;
+  out[0] = 2;
+  out[1] = (int32_t)(demo_p - demobuffer);
+  out[3] = netgame;
+  out[4] = netdemo;
+  out[5] = longtics;
+  out[6] = demover;
+  memcpy(name, lumpinfo[demolumpnum].name, 8);
+}
+
+void G_DemoStateLoad(const int32_t *in, const char *name)
+{
+  char lump[9];
+  int  num;
+
+  if (in[0] == 1)
+  {
+    /* saved with no demo playing */
+    if (demoplayback)
+    {
+      if (demolumpnum != -1)
+      {
+        W_UnlockLumpNum(demolumpnum);
+        demolumpnum = -1;
+      }
+      demoplayback = FALSE;
+      netdemo      = FALSE;
+      netgame      = FALSE;
+    }
+    usergame = in[2];
+    return;
+  }
+  if (in[0] != 2)
+    return;
+
+  memcpy(lump, name, 8);
+  lump[8] = 0;
+  num = W_CheckNumForName(lump);
+  if (num < 0 || in[1] <= 0 || in[1] > W_LumpLength(num))
+    return;
+  if (!demoplayback || demolumpnum != num)
+  {
+    if (demoplayback && demolumpnum != -1)
+      W_UnlockLumpNum(demolumpnum);
+    demolumpnum = num;
+    demobuffer  = W_CacheLumpNum(num);
+    demolength  = W_LumpLength(num);
+  }
+  demo_p       = demobuffer + in[1];
+  demoplayback = TRUE;
+  usergame     = in[2];
+  netgame      = in[3];
+  netdemo      = in[4];
+  longtics     = in[5];
+  demover      = in[6];
+}
+
 /* G_Deinit
  *
  * Reset session-spanning g_game state.  Called from D_DoomDeinit.

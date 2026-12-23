@@ -112,8 +112,34 @@ static bool environ_cb(unsigned cmd, void *data)
          *(bool *)data = true;
          return true;
       case RETRO_ENVIRONMENT_GET_VARIABLE:
-         ((struct retro_variable *)data)->value = NULL;
+      {
+         /* STATE_REPLAY_OPT="key=value,key=value" sets core options */
+         struct retro_variable *var = (struct retro_variable *)data;
+         const char *opt = getenv("STATE_REPLAY_OPT");
+         static char val[8][64];
+         static int  slot;
+         size_t klen = var->key ? strlen(var->key) : 0;
+
+         var->value = NULL;
+         while (opt && klen)
+         {
+            if (!strncmp(opt, var->key, klen) && opt[klen] == '=')
+            {
+               size_t n = strcspn(opt + klen + 1, ",");
+               char *out = val[slot++ & 7];
+               if (n > 63)
+                  n = 63;
+               memcpy(out, opt + klen + 1, n);
+               out[n] = 0;
+               var->value = out;
+               return true;
+            }
+            opt = strchr(opt, ',');
+            if (opt)
+               opt++;
+         }
          return false;
+      }
       case RETRO_ENVIRONMENT_GET_VARIABLE_UPDATE:
          *(bool *)data = false;
          return true;

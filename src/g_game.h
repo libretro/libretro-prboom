@@ -87,6 +87,9 @@ void G_ScaleMovementToFramerate (void);
 
 /* Demo read position, saved and restored with the rest of the state. */
 uint32_t G_DemoReadOffset(void);
+#define G_DEMO_STATE_WORDS 8
+void G_DemoStateSave(int32_t *out, char *name);
+void G_DemoStateLoad(const int32_t *in, const char *name);
 void G_SetDemoReadOffset(uint32_t offset);
 void G_DoNewGame(void);
 void G_DoReborn(int playernum);

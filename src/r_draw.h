@@ -169,19 +169,19 @@ typedef struct wallscratch_s
 {
    /* 16bpp composed colormap+palette cache */
    const lighttable_t *cm;
-   const uint16_t     *pal;
+   unsigned      pal;
    uint16_t            lut[256];
    /* 16bpp composed palette (no colormap) cache */
-   const uint16_t     *nolight_pal;
+   unsigned      nolight_pal;
    uint16_t            nolight_lut[256];
    /* 16bpp tint tables */
    uint16_t            tintbuf[256];
    uint16_t            pool[WALL_TINT_POOL][256];
    /* truecolor equivalents (r_drawtc.c) */
    const lighttable_t *cm_tc;
-   const uint32_t     *pal_tc;
+   unsigned      pal_tc;
    uint32_t            lut_tc[256];
-   const uint32_t     *nolight_pal_tc;
+   unsigned      nolight_pal_tc;
    uint32_t            nolight_lut_tc[256];
    uint32_t            tintbuf_tc[256];
    uint32_t            pool_tc[WALL_TINT_POOL][256];

@@ -282,3 +282,50 @@ void P_AnimateHexenSurfaces(void)
     }
   }
 }
+
+/* What the animated flats, the scrolling skies and the lightning are
+ * doing, for a save state: none of it is in a savegame, and the first
+ * and the last draw random numbers.  Returns the words used, 0 when
+ * there is no room. */
+int P_HexenAnimStateSave(int *out, int cap)
+{
+  extern int NextLightningFlash, LightningFlash;
+  extern int Sky1ColumnOffset, Sky2ColumnOffset;
+  int i, n = 0;
+
+  if (cap < 5 + AnimDefCount * 2)
+    return 0;
+  out[n++] = AnimDefCount;
+  out[n++] = NextLightningFlash;
+  out[n++] = LightningFlash;
+  out[n++] = Sky1ColumnOffset;
+  out[n++] = Sky2ColumnOffset;
+  for (i = 0; i < AnimDefCount; i++)
+  {
+    out[n++] = AnimDefs[i].tics;
+    out[n++] = AnimDefs[i].currentFrameDef;
+  }
+  return n;
+}
+
+void P_HexenAnimStateLoad(const int *in, int count)
+{
+  extern int NextLightningFlash, LightningFlash;
+  extern int Sky1ColumnOffset, Sky2ColumnOffset;
+  int i, n = 5;
+
+  /* another map's, or none: left as the level set them up */
+  if (count < 5 || in[0] != AnimDefCount || count < 5 + AnimDefCount * 2)
+    return;
+  NextLightningFlash = in[1];
+  LightningFlash     = in[2];
+  Sky1ColumnOffset   = in[3];
+  Sky2ColumnOffset   = in[4];
+  for (i = 0; i < AnimDefCount; i++)
+  {
+    AnimDefs[i].tics = in[n++];
+    if (in[n] >= AnimDefs[i].startFrameDef && in[n] <= AnimDefs[i].endFrameDef)
+      AnimDefs[i].currentFrameDef = in[n];
+    n++;
+  }
+}

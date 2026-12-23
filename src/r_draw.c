@@ -119,7 +119,7 @@ int  viewheight;
  * filtered (Linear/Rounded UV) and dithered (LinearZ) paths blend several
  * palette weights / two colormaps per pixel and cannot use one table. */
 static const lighttable_t *composed_cm  = NULL;
-static const uint16_t     *composed_pal = NULL;
+static unsigned      composed_pal = 0;
 static uint16_t            composed_lut[256];
 
 /* Worker-private variants of the composed-table caches below.  Same keying
@@ -128,38 +128,38 @@ static uint16_t            composed_lut[256];
 const uint16_t *R_ScratchComposedColormap(wallscratch_t *ws,
                                           const lighttable_t *colormap)
 {
-   if (colormap != ws->cm || V_Palette16 != ws->pal)
+   if (colormap != ws->cm || V_PaletteSerial != ws->pal)
    {
       int i;
       for (i = 0; i < 256; i++)
          ws->lut[i] = V_Palette16[ colormap[i]*64 + (64-1) ];
       ws->cm  = colormap;
-      ws->pal = V_Palette16;
+      ws->pal = V_PaletteSerial;
    }
    return ws->lut;
 }
 
 const uint16_t *R_ScratchComposedPalette(wallscratch_t *ws)
 {
-   if (V_Palette16 != ws->nolight_pal)
+   if (V_PaletteSerial != ws->nolight_pal)
    {
       int i;
       for (i = 0; i < 256; i++)
          ws->nolight_lut[i] = V_Palette16[ i*64 + (64-1) ];
-      ws->nolight_pal = V_Palette16;
+      ws->nolight_pal = V_PaletteSerial;
    }
    return ws->nolight_lut;
 }
 
 static INLINE const uint16_t *R_GetComposedColormap(const lighttable_t *colormap)
 {
-   if (colormap != composed_cm || V_Palette16 != composed_pal)
+   if (colormap != composed_cm || V_PaletteSerial != composed_pal)
    {
       int i;
       for (i = 0; i < 256; i++)
          composed_lut[i] = V_Palette16[ colormap[i]*64 + (64-1) ];
       composed_cm  = colormap;
-      composed_pal = V_Palette16;
+      composed_pal = V_PaletteSerial;
    }
    return composed_lut;
 }
@@ -171,17 +171,17 @@ static INLINE const uint16_t *R_GetComposedColormap(const lighttable_t *colormap
  * one table keyed solely on V_Palette16 (rebuilt on a palette/gamma/video-
  * mode change).  Speeds HUD/status-bar/menu blits and the title/inter-
  * mission background-cache builds, which all run through this column. */
-static const uint16_t *composed_nolight_pal = NULL;
+static unsigned  composed_nolight_pal = 0;
 static uint16_t        composed_nolight_lut[256];
 
 static INLINE const uint16_t *R_GetComposedPalette(void)
 {
-   if (V_Palette16 != composed_nolight_pal)
+   if (V_PaletteSerial != composed_nolight_pal)
    {
       int i;
       for (i = 0; i < 256; i++)
          composed_nolight_lut[i] = V_Palette16[ i*64 + (64-1) ];
-      composed_nolight_pal = V_Palette16;
+      composed_nolight_pal = V_PaletteSerial;
    }
    return composed_nolight_lut;
 }
@@ -191,7 +191,7 @@ static INLINE const uint16_t *R_GetComposedPalette(void)
  * otherwise keep the previous wad set's table.  Teardown drops the key. */
 void R_ResetComposedPalette(void)
 {
-   composed_nolight_pal = NULL;
+   composed_nolight_pal = 0;
 }
 
 const uint16_t *R_SpanComposedColormap(const draw_span_vars_t *dsvars,
@@ -7128,14 +7128,14 @@ void R_DrawSpan(draw_span_vars_t *dsvars) {
 uint16_t R_FlatAverageColor565(int picnum)
 {
    static int       lastpic = -1;
-   static uint16_t *lastpal = NULL;
+   static unsigned  lastpal = 0;
    static uint16_t  lastcol = 0;
    const uint8_t   *flat;
    unsigned long    sr = 0, sg = 0, sb = 0, n = 0;
    int              i, synthetic;
    int              lump = firstflat + flattranslation[picnum];
 
-   if (picnum == lastpic && V_Palette16 == lastpal)
+   if (picnum == lastpic && V_PaletteSerial == lastpal)
       return lastcol;
 
    synthetic = R_IsSyntheticFlat(picnum);
@@ -7158,7 +7158,7 @@ uint16_t R_FlatAverageColor565(int picnum)
       n = 1;
    lastcol = (uint16_t)(((sr / n) << 11) | ((sg / n) << 5) | (sb / n));
    lastpic = picnum;
-   lastpal = V_Palette16;
+   lastpal = V_PaletteSerial;
    return lastcol;
 }
 

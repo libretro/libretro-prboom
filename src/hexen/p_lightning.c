@@ -42,6 +42,7 @@ int   NextLightningFlash;
 int   LightningFlash;
 
 static int *LightningLightLevels;
+static int  LightningSectors;   /* how many levels that holds */
 
 static void P_LightningFlash(void)
 {
@@ -161,7 +162,8 @@ void P_InitLightning(void)
     return;
   }
 
-  LightningFlash = 0;
+  LightningFlash   = 0;
+  LightningSectors = 0;
   secCount = 0;
   for (i = 0; i < numsectors; i++)
   {
@@ -180,6 +182,7 @@ void P_InitLightning(void)
   }
 
   LightningLightLevels = (int *) Z_Malloc(secCount * sizeof(int), PU_LEVEL, 0);
+  LightningSectors     = secCount;
   NextLightningFlash = ((P_Random(pr_heretic) & 15) + 5) * 35; /* no flash at start */
 }
 
@@ -192,4 +195,30 @@ void P_UpdateLightning(void)
     P_LightningFlash();
   else
     NextLightningFlash--;
+}
+
+/* A flash under way, for a save state: the light each lit sector goes
+ * back to, and the flash sky.  Neither is in a savegame, and a load
+ * sets the level up again with the levels unset. */
+int P_LightningStateCount(void)
+{
+  return (LevelHasLightning && LightningFlash > 0) ? LightningSectors : 0;
+}
+
+int P_LightningStateGet(int i)
+{
+  return LightningLightLevels[i];
+}
+
+void P_LightningStatePut(int i, int level)
+{
+  if (LevelHasLightning && i >= 0 && i < LightningSectors)
+    LightningLightLevels[i] = level;
+}
+
+/* after NextLightningFlash and LightningFlash are back */
+void P_LightningStateSky(void)
+{
+  if (LevelHasLightning)
+    skytexture = LightningFlash > 0 ? Sky2Texture : Sky1Texture;
 }

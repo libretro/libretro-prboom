@@ -364,6 +364,84 @@ static void R_StopInterpolation(interpolation_type_e type, void *posptr)
   }
 }
 
+/* The movers being smoothed and where each was a tic ago, for a save
+ * state.  A load sets the level up again, which empties this list, and
+ * the frames up to the next tic would draw those movers unsmoothed.
+ * Four words an entry: kind, index, the two old values; the index is
+ * -1 for what cannot be named, which a load skips. */
+int R_InterpolationsCount(void)
+{
+  return movement_smooth ? numinterpolations : 0;
+}
+
+void R_InterpolationGet(int i, int32_t *out)
+{
+  long idx = -1;
+
+  switch (curipos[i].type)
+  {
+    case INTERP_SectorFloor:
+    case INTERP_SectorCeiling:
+    case INTERP_FloorPanning:
+    case INTERP_CeilingPanning:
+    case INTERP_SectorLight:
+      idx = (long)((sector_t*)curipos[i].address - sectors);
+      if (idx >= numsectors)
+        idx = -1;
+      break;
+    case INTERP_Vertex:
+      idx = (long)((vertex_t*)curipos[i].address - vertexes);
+      if (idx >= numvertexes)
+        idx = -1;
+      break;
+    case INTERP_WallPanning:
+      idx = (long)((side_t*)curipos[i].address - sides);
+      if (idx >= numsides)
+        idx = -1;
+      break;
+  }
+  out[0] = (int32_t)curipos[i].type;
+  out[1] = idx < 0 ? -1 : (int32_t)idx;
+  out[2] = oldipos[i][0];
+  out[3] = oldipos[i][1];
+}
+
+void R_InterpolationPut(const int32_t *in)
+{
+  int   type = in[0], idx = in[1], was = numinterpolations;
+  void *at   = NULL;
+
+  if (!movement_smooth || idx < 0)
+    return;
+  switch (type)
+  {
+    case INTERP_SectorFloor:
+    case INTERP_SectorCeiling:
+    case INTERP_FloorPanning:
+    case INTERP_CeilingPanning:
+    case INTERP_SectorLight:
+      if (idx < numsectors)
+        at = &sectors[idx];
+      break;
+    case INTERP_Vertex:
+      if (idx < numvertexes)
+        at = &vertexes[idx];
+      break;
+    case INTERP_WallPanning:
+      if (idx < numsides)
+        at = &sides[idx];
+      break;
+  }
+  if (!at)
+    return;
+  R_SetInterpolation((interpolation_type_e)type, at);
+  if (numinterpolations > was)
+  {
+    oldipos[was][0] = in[2];
+    oldipos[was][1] = in[3];
+  }
+}
+
 void R_StopAllInterpolations(void)
 {
   int i;

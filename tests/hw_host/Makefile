@@ -39,6 +39,10 @@ LVP    ?= /usr/share/vulkan/icd.d/lvp_icd.json
 # and lifts to have moved, at a wide view
 LONG      ?= 2032
 LONG_DUMP ?= 1260,1400,1540,1890,2030
+# with a light on the player, the monsters and their shots: without the
+# lights drawn the frames are 105 and 155 per mille away from software's,
+# with them 69 at most, and that is a monster's sprite seen close
+LIGHT_FAR ?= 85
 # a new game, then the menu opened and shut and the automap opened and
 # shut: the 2D layer must follow, and the automap must have the lines the
 # view saw
@@ -103,6 +107,18 @@ check: all
 	      || { grep '^against' check_cmp.txt; cat check.log; echo "FAILED: $$r against the software renderer"; exit 1; }; \
 	   grep -c '^against' check_cmp.txt | grep -q '^5$$' || { echo "FAILED: $$r compared too few frames"; exit 1; }; \
 	done; \
+	./hw_host mklights=check_lights.wad; \
+	printf '%s\n%s\n' "$(abspath $(IWAD))" check_lights.wad > check_lights.m3u; \
+	./hw_host $(CORE) check_lights.m3u frames=$(LONG) dump=$(LONG_DUMP) out=check_lsw $(SAME) \
+	   prboom-renderer=software >/dev/null 2>check.log \
+	   || { cat check.log; echo "FAILED: software reference, dynamic lights"; exit 1; }; \
+	for r in gl1 arb2 es2 es3 es31 vulkan; do \
+	   VK_ICD_FILENAMES=$(LVP) ./hw_host $(CORE) check_lights.m3u frames=$(LONG) dump=$(LONG_DUMP) out=check_lcmp \
+	      $(SAME) prboom-renderer=$$r prboom-render_threads=4 misses=0 \
+	      against=check_lsw bar=0 far=$(LIGHT_FAR) holes=8 2>check.log >check_cmp.txt \
+	      || { grep '^against' check_cmp.txt; cat check.log; echo "FAILED: $$r against the software renderer, dynamic lights"; exit 1; }; \
+	   grep -c '^against' check_cmp.txt | grep -q '^5$$' || { echo "FAILED: $$r compared too few frames"; exit 1; }; \
+	done; \
 	./hw_host $(CORE) $(IWAD) frames=$(UI_FRAMES) dump=$(UI_DUMP) out=check_uisw $(SAME) press=$(UI_PRESS) \
 	   prboom-renderer=software >/dev/null 2>check.log \
 	   || { cat check.log; echo "FAILED: software reference for the menu and automap"; exit 1; }; \
@@ -114,7 +130,8 @@ check: all
 	echo "hw_host: all renderers passed"
 
 clean:
-	rm -f hw_host check_*.ppm check_*.txt check.log check_nopnames.wad
-	rm -rf check_nopnames
+	rm -f hw_host check_*.ppm check_*.txt check.log check_nopnames.wad \
+	   check_lights.wad check_lights.m3u
+	rm -rf check_nopnames check_lights
 
 .PHONY: all check clean

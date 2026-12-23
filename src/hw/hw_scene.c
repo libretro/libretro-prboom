@@ -34,6 +34,7 @@
 #include "../r_decal.h"
 #include "../u_decaldef.h"
 #include "../r_dynlight.h"
+#include "../vid_mode.h"
 #include "../u_brightmap.h"
 #include "../p_skybox.h"
 #include "../u_zanimdefs.h"
@@ -1990,6 +1991,215 @@ static void hw_put(hw_vertex_t *v, float x, float y, float z, float tu, float tv
    v->pad0 = v->pad1 = 0;
 }
 
+
+/* --- dynamic lights ---------------------------------------------------- */
+
+/* A light raises the light level of what it reaches by
+ * strength * (1 - d^2 / r^2), as the software renderer has it, and a
+ * coloured one adds its hue on top.  Here the lit part of a wall or a
+ * plane is drawn again over it, added, with the surface's own texture
+ * and that much brightness in the vertex colours, and once more in
+ * the plain hue for a light that has one.  The patch a light covers
+ * is cut into LIGHT_CELLS squares a side, so that the colours, which
+ * run straight between vertices, follow the falloff's curve. */
+#define LIGHT_CELLS 4
+#define LIGHT_IN    14           /* corners a polygon comes with, at most */
+#define LIGHT_POLY  (LIGHT_IN + 8)
+#define LIGHT_LIFT  0.2f     /* off the surface, towards the view */
+/* Added light draws the same in any order, so what a light adds is
+ * ordered for the fewest changes of texture: after every sprite that
+ * is added, the hues together and each texture's patches together. */
+#define LIGHT_ORDER (-1.0e6f)
+
+typedef struct hw_lvert
+{
+   float p, q;               /* in the surface's own plane */
+   float x, y, z, u, v;
+} hw_lvert_t;
+
+/* keeps what is on the side of `at` that `keep` names (1: greater) */
+static int light_clip(const hw_lvert_t *in, int n, int axis, float at,
+      int keep, hw_lvert_t *out)
+{
+   int i, m = 0;
+   for (i = 0; i < n; i++)
+   {
+      const hw_lvert_t *a = &in[i], *b = &in[(i + 1) % n];
+      float da = (axis ? a->q : a->p) - at;
+      float db = (axis ? b->q : b->p) - at;
+      if (!keep)
+      {
+         da = -da;
+         db = -db;
+      }
+      if (da >= 0.0f && m < LIGHT_POLY)
+         out[m++] = *a;
+      if (((da > 0.0f && db < 0.0f) || (da < 0.0f && db > 0.0f))
+            && m < LIGHT_POLY)
+      {
+         float t = da / (da - db);
+         hw_lvert_t *o = &out[m++];
+         o->p = a->p + (b->p - a->p) * t;
+         o->q = a->q + (b->q - a->q) * t;
+         o->x = a->x + (b->x - a->x) * t;
+         o->y = a->y + (b->y - a->y) * t;
+         o->z = a->z + (b->z - a->z) * t;
+         o->u = a->u + (b->u - a->u) * t;
+         o->v = a->v + (b->v - a->v) * t;
+      }
+   }
+   return m;
+}
+
+/* A flat, convex polygon that has just been drawn, x y z u v a corner,
+ * and the unit normal on the side it is seen from. */
+/* how dark a light level leaves a point that far ahead of the view,
+ * 0 (full brightness) to 31: HW_LightFactor's, with the level not yet
+ * cut into its sixteen steps, so that a light's edge is not either */
+static float light_dark(float level, float dist)
+{
+   float dark;
+   if (level > 255.0f)
+      level = 255.0f;
+   if (dist < 1.0f)
+      dist = 1.0f;
+   dark = (15.0f - level * (1.0f / 16.0f)) * 4.0f - 1280.0f / dist;
+   return dark < 0.0f ? 0.0f : dark > 31.0f ? 31.0f : dark;
+}
+
+static void hw_light_poly(hw_ctx_t *c, unsigned ref, const float *xyzuv,
+      int n, float nx, float ny, float nz, float order, int light)
+{
+   hw_lvert_t poly[LIGHT_POLY], a[LIGHT_POLY], b[LIGHT_POLY];
+   float e1[3], e2[3], len, pmin, pmax, qmin, qmax;
+   int   count = R_DynLightsActive(), i, k;
+
+   if (n < 3 || n > LIGHT_IN || hw_view.fullbright)
+      return;
+   /* two axes in the plane: along the first edge, and across it */
+   e1[0] = xyzuv[5] - xyzuv[0];
+   e1[1] = xyzuv[6] - xyzuv[1];
+   e1[2] = xyzuv[7] - xyzuv[2];
+   len   = (float)sqrt(e1[0] * e1[0] + e1[1] * e1[1] + e1[2] * e1[2]);
+   if (len < 0.001f)
+      return;
+   e1[0] /= len; e1[1] /= len; e1[2] /= len;
+   e2[0] = ny * e1[2] - nz * e1[1];
+   e2[1] = nz * e1[0] - nx * e1[2];
+   e2[2] = nx * e1[1] - ny * e1[0];
+   pmin = qmin = 1e30f;
+   pmax = qmax = -1e30f;
+   for (i = 0; i < n; i++)
+   {
+      const float *s = xyzuv + i * 5;
+      float dx = s[0] - xyzuv[0], dy = s[1] - xyzuv[1], dz = s[2] - xyzuv[2];
+      hw_lvert_t *o = &poly[i];
+      o->p = dx * e1[0] + dy * e1[1] + dz * e1[2];
+      o->q = dx * e2[0] + dy * e2[1] + dz * e2[2];
+      o->x = s[0]; o->y = s[1]; o->z = s[2]; o->u = s[3]; o->v = s[4];
+      if (o->p < pmin) pmin = o->p;
+      if (o->p > pmax) pmax = o->p;
+      if (o->q < qmin) qmin = o->q;
+      if (o->q > qmax) qmax = o->q;
+   }
+
+   for (k = 0; k < count; k++)
+   {
+      float pos[3], radius, strength, rgb[3], tint[3], h, reff, fp, fq, lo, cell;
+      float dx, dy, dz;
+      int   ci, cj, hued;
+
+      R_DynLightGet(k, pos, &radius, &strength, rgb);
+      dx = pos[0] - xyzuv[0]; dy = pos[1] - xyzuv[1]; dz = pos[2] - xyzuv[2];
+      h  = dx * nx + dy * ny + dz * nz;
+      /* behind the surface it lights nothing of it */
+      if (h <= 0.0f || h >= radius)
+         continue;
+      reff = (float)sqrt(radius * radius - h * h);
+      fp   = dx * e1[0] + dy * e1[1] + dz * e1[2];
+      fq   = dx * e2[0] + dy * e2[1] + dz * e2[2];
+      if (fp + reff <= pmin || fp - reff >= pmax
+            || fq + reff <= qmin || fq - reff >= qmax)
+         continue;
+
+      /* the colour's hue over the grey every light adds */
+      lo = rgb[0] < rgb[1] ? (rgb[0] < rgb[2] ? rgb[0] : rgb[2])
+                           : (rgb[1] < rgb[2] ? rgb[1] : rgb[2]);
+      tint[0] = rgb[0] - lo;
+      tint[1] = rgb[1] - lo;
+      tint[2] = rgb[2] - lo;
+      hued    = tint[0] + tint[1] + tint[2] > 0.01f;
+
+      cell = reff * 2.0f / (float)LIGHT_CELLS;
+      for (ci = 0; ci < LIGHT_CELLS; ci++)
+      {
+         float p0 = fp - reff + cell * (float)ci, p1 = p0 + cell;
+         float np = fp < p0 ? p0 - fp : (fp > p1 ? fp - p1 : 0.0f);
+         if (p1 <= pmin || p0 >= pmax)
+            continue;
+         for (cj = 0; cj < LIGHT_CELLS; cj++)
+         {
+            float q0 = fq - reff + cell * (float)cj, q1 = q0 + cell;
+            float nq = fq < q0 ? q0 - fq : (fq > q1 ? fq - q1 : 0.0f);
+            hw_vertex_t *v, *t = NULL;
+            int m, j;
+
+            if (q1 <= qmin || q0 >= qmax || np * np + nq * nq >= reff * reff)
+               continue;
+            m = light_clip(poly, n, 0, p0, 1, a);
+            m = light_clip(a, m, 0, p1, 0, b);
+            m = light_clip(b, m, 1, q0, 1, a);
+            m = light_clip(a, m, 1, q1, 0, b);
+            if (m < 3)
+               continue;
+            /* never at the cost of the scene itself: the last quarter
+             * of the frame's room is left to it */
+            if (c->vcount + (unsigned)m * 2u > c->vcap - c->vcap / 4
+                  || c->nprims + 2u > c->pcap - c->pcap / 4)
+               return;
+            v = HW_Alloc(c, ref, HW_ST_ADD, c->view, (unsigned)m, order);
+            if (hued)
+               t = HW_Alloc(c, HW_TEX_WHITE, HW_ST_ADD, c->view, (unsigned)m,
+                     LIGHT_ORDER);
+            if (!v || (hued && !t))
+               return;
+            for (j = 0; j < m; j++)
+            {
+               float lx = b[j].x - pos[0], ly = b[j].y - pos[1], lz = b[j].z - pos[2];
+               float f  = 1.0f - (lx * lx + ly * ly + lz * lz) / (radius * radius);
+               int   ch;
+               float g, ahead;
+               f = f > 0.0f ? f * strength : 0.0f;
+               /* the brightness the raised light level is worth here,
+                * over what the surface was drawn with */
+               ahead = (b[j].x - hw_view.x) * hw_view.fx
+                     + (b[j].y - hw_view.y) * hw_view.fy;
+               g = (light_dark((float)light, ahead)
+                     - light_dark((float)light + f, ahead)) * (1.0f / 32.0f);
+               hw_put(v + j, b[j].x + nx * LIGHT_LIFT, b[j].y + ny * LIGHT_LIFT,
+                     b[j].z + nz * LIGHT_LIFT, b[j].u, b[j].v, 255, 255, 255);
+               v[j].r = (unsigned char)(g * (float)hw_view.cm[0] + 0.5f);
+               v[j].g = (unsigned char)(g * (float)hw_view.cm[1] + 0.5f);
+               v[j].b = (unsigned char)(g * (float)hw_view.cm[2] + 0.5f);
+               if (!t)
+                  continue;
+               /* the hue: 256 levels of it are a channel's whole range */
+               hw_put(t + j, b[j].x + nx * LIGHT_LIFT, b[j].y + ny * LIGHT_LIFT,
+                     b[j].z + nz * LIGHT_LIFT, 0.0f, 0.0f, 255, 255, 255);
+               for (ch = 0; ch < 3; ch++)
+               {
+                  unsigned char *to = ch == 0 ? &t[j].r : ch == 1 ? &t[j].g : &t[j].b;
+                  g = f * tint[ch] * (1.0f / 256.0f);
+                  if (g > 1.0f)
+                     g = 1.0f;
+                  *to = (unsigned char)(g * (float)hw_view.cm[ch] + 0.5f);
+               }
+            }
+         }
+      }
+   }
+}
+
 typedef struct hw_wallpos
 {
    float x1, y1, x2, y2;
@@ -2069,6 +2279,28 @@ static void hw_wall_piece(hw_ctx_t *c, unsigned ref, int state, float dist,
    int i, n = 0;
    if (zta < zba) zta = zba;
    if (ztb < zbb) ztb = zbb;
+   /* what the lights add goes over an opaque or a masked wall */
+   if ((state == HW_ST_OPAQUE || state == HW_ST_MASKED) && !bright
+         && R_DynLightsActive())
+   {
+      float q[20], wx = yb - ya, wy = xa - xb;
+      float wl = (float)sqrt(wx * wx + wy * wy);
+      if (wl > 0.001f)
+      {
+         wx /= wl; wy /= wl;
+         /* the side the view is on */
+         if ((hw_view.x - xa) * wx + (hw_view.y - ya) * wy < 0.0f)
+         {
+            wx = -wx; wy = -wy;
+         }
+         q[0]  = xa; q[1]  = ya; q[2]  = zta; q[3]  = ua; q[4]  = (anchor - zta) / th;
+         q[5]  = xb; q[6]  = yb; q[7]  = ztb; q[8]  = ub; q[9]  = (anchor - ztb) / th;
+         q[10] = xb; q[11] = yb; q[12] = zbb; q[13] = ub; q[14] = (anchor - zbb) / th;
+         q[15] = xa; q[16] = ya; q[17] = zba; q[18] = ua; q[19] = (anchor - zba) / th;
+         hw_light_poly(c, ref, q, 4, wx, wy, 0.0f,
+               LIGHT_ORDER - 1.0f - (float)(ref & 0xffffu), light);
+      }
+   }
    if (!nl && !nr)
    {
       v = HW_Alloc(c, ref, state, c->view, 4, dist);
@@ -2356,6 +2588,45 @@ static void hw_plane_fan(hw_ctx_t *c, const float *xy, int n, const sector_t *se
          z = HW_F(P_PlaneZatPoint(slope, (fixed_t)(x * 65536.0f), (fixed_t)(y * 65536.0f)));
       hw_put(v + i, x, y, z, (x + ox) / tw, (-y + oy) / th, light, 0, alpha);
    }
+   /* what the lights add, over an opaque plane: the polygon a few
+    * corners at a time, each piece a fan about the first */
+   if (state == HW_ST_OPAQUE && R_DynLightsActive())
+   {
+      float q[LIGHT_IN * 5], nx = 0.0f, ny = 0.0f, nz = ceiling ? -1.0f : 1.0f;
+      float order = LIGHT_ORDER - 1.0f - (float)(ref & 0xffffu);
+      int   at;
+      for (at = 1; at < n - 1; at += LIGHT_IN - 2)
+      {
+         int m = 0, k;
+         for (k = -1; k < LIGHT_IN - 1 && at + k < n; k++)
+         {
+            int   src = k < 0 ? 0 : at + k;
+            float x = xy[src * 2], y = xy[src * 2 + 1], z = h;
+            if (slope)
+               z = HW_F(P_PlaneZatPoint(slope, (fixed_t)(x * 65536.0f), (fixed_t)(y * 65536.0f)));
+            q[m * 5]     = x; q[m * 5 + 1] = y; q[m * 5 + 2] = z;
+            q[m * 5 + 3] = (x + ox) / tw; q[m * 5 + 4] = (-y + oy) / th;
+            m++;
+         }
+         if (m < 3)
+            break;
+         if (slope)
+         {
+            /* three corners give a slope's normal; it faces as the plane does */
+            float ax = q[5] - q[0], ay = q[6] - q[1], az = q[7] - q[2];
+            float bx = q[(m - 1) * 5] - q[0], by = q[(m - 1) * 5 + 1] - q[1], bz = q[(m - 1) * 5 + 2] - q[2];
+            float cx = ay * bz - az * by, cy = az * bx - ax * bz, cz = ax * by - ay * bx;
+            float cl = (float)sqrt(cx * cx + cy * cy + cz * cz);
+            if (cl > 0.001f)
+            {
+               if ((cz < 0.0f) != (ceiling != 0))
+                  cl = -cl;
+               nx = cx / cl; ny = cy / cl; nz = cz / cl;
+            }
+         }
+         hw_light_poly(c, ref, q, m, nx, ny, nz, order, light);
+      }
+   }
    if (state == HW_ST_OPAQUE && pic < numflats && U_BrightmaskForFlat(pic))
    {
       hw_vertex_t *b = HW_Alloc(c, HW_TEXREF(HW_TK_FLATBRIGHT, pic), HW_ST_TRANS, c->view, (unsigned)n,
@@ -2446,7 +2717,7 @@ void HW_SceneThings(hw_ctx_t *c)
       const hw_texinfo_t *ti;
       fixed_t fx, fy, fz;
       float x, y, z, dist, scale = 1.0f, left, u0 = 0.0f, u1 = 1.0f;
-      float x0, y0, x1, y1, zt, zb;
+      float x0, y0, x1, y1, zt, zb, hue[3];
       int lump, flip, frame, light, bright, state = HW_ST_MASKED, alpha = 255;
       unsigned char shade = 255;
       hw_vertex_t *v;
@@ -2506,9 +2777,16 @@ void HW_SceneThings(hw_ctx_t *c)
 
       light  = thing->subsector->sector->lightlevel + (hw_view.extralight << 4);
       /* a dynamic light reaching the thing raises the whole sprite */
+      hue[0] = hue[1] = hue[2] = 0.0f;
       if (R_DynLightsActive())
+      {
          light += R_DynLightBoost(fx >> FRACBITS, fy >> FRACBITS,
                (fz + (thing->height >> 1)) >> FRACBITS);
+         /* and what the software renderer adds of the lights' hue */
+         hue[0] = (float)(dl_tint_r >> DL_TINT_SHIFT) / (float)VID_CMAX_R;
+         hue[1] = (float)(dl_tint_g >> DL_TINT_SHIFT) / (float)VID_CMAX_G;
+         hue[2] = (float)(dl_tint_b >> DL_TINT_SHIFT) / (float)VID_CMAX_B;
+      }
       bright = (thing->frame & FF_FULLBRIGHT) ? 255 : 0;
       if (raven && (thing->flags & (MF_SHADOW | MF_ALTSHADOW)))
       {
@@ -2554,6 +2832,32 @@ void HW_SceneThings(hw_ctx_t *c)
                b[i].bright = 255;
                b[i].r = hw_view.cm[0]; b[i].g = hw_view.cm[1]; b[i].b = hw_view.cm[2];
             }
+      }
+      /* the hue, added over the sprite through its own texture: the
+       * nearest a renderer that only multiplies a texture comes to the
+       * flat colour the software renderer adds */
+      if (shade && state != HW_ST_ADD && !hw_view.fullbright
+            && hue[0] + hue[1] + hue[2] > 0.01f)
+      {
+         hw_vertex_t *t = HW_Alloc(c, HW_TEXREF(HW_TK_HANDLE, ti->handle),
+               HW_ST_ADD, c->view, 4, dist);
+         if (t)
+         {
+            hw_put(t + 0, x0, y0, zt, u0, 0.0f, 255, 255, alpha);
+            hw_put(t + 1, x0, y0, zb, u0, 1.0f, 255, 255, alpha);
+            hw_put(t + 2, x1, y1, zb, u1, 1.0f, 255, 255, alpha);
+            hw_put(t + 3, x1, y1, zt, u1, 0.0f, 255, 255, alpha);
+            for (i = 0; i < 4; i++)
+            {
+               float g;
+               g = hue[0] > 1.0f ? 1.0f : hue[0];
+               t[i].r = (unsigned char)(g * (float)hw_view.cm[0] + 0.5f);
+               g = hue[1] > 1.0f ? 1.0f : hue[1];
+               t[i].g = (unsigned char)(g * (float)hw_view.cm[1] + 0.5f);
+               g = hue[2] > 1.0f ? 1.0f : hue[2];
+               t[i].b = (unsigned char)(g * (float)hw_view.cm[2] + 0.5f);
+            }
+         }
       }
    }
 }

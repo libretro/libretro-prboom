@@ -19,6 +19,10 @@ void R_CollectDynLights(void);
 /* Non-zero if any light is active this frame (renderer fast-out). */
 int R_DynLightsActive(void);
 
+/* Light i of this frame's, 0 to R_DynLightsActive() - 1. */
+void R_DynLightGet(int i, float *pos, float *radius, float *strength,
+                   float *rgb);
+
 /* Light-level boost (0..) at a world point given in map units. */
 int R_DynLightBoost(int wx, int wy, int wz);
 

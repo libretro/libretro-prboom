@@ -26,6 +26,7 @@ typedef struct
   int radius;                   /* map units */
   int64_t r2;                 /* radius^2   */
   int strength;                 /* 0..DL_MAX_BOOST */
+  float fr, fg, fb;             /* its colour as the definition has it */
   int cr, cg, cb;               /* chroma (colour minus grey) in 565 channels */
 } active_light_t;
 
@@ -94,6 +95,7 @@ void R_CollectDynLights(void)
       a->radius = rad;
       a->r2     = (int64_t)rad * rad;
       a->strength = (int)(d->strength * DL_MAX_BOOST + 0.5f);
+      a->fr = d->r; a->fg = d->g; a->fb = d->b;
       /* Chroma = colour minus its grey (min) component, in the ACTIVE
        * format's channel units.  A white/grey light has zero chroma, so it
        * adds no tint and leaves the output identical to the luma-only path;
@@ -119,6 +121,23 @@ void R_CollectDynLights(void)
 int R_DynLightsActive(void)
 {
   return num_active;
+}
+
+/* One of this frame's lights, for a renderer that lights surfaces
+ * itself: where it is and how far it reaches (map units), the light
+ * level it adds at its centre, and its colour, 0 to 1. */
+void R_DynLightGet(int i, float *pos, float *radius, float *strength,
+                   float *rgb)
+{
+  const active_light_t *a = &active[i];
+  pos[0]    = (float)a->x;
+  pos[1]    = (float)a->y;
+  pos[2]    = (float)a->z;
+  *radius   = (float)a->radius;
+  *strength = (float)a->strength;
+  rgb[0]    = a->fr;
+  rgb[1]    = a->fg;
+  rgb[2]    = a->fb;
 }
 
 int R_DynLightBoost(int wx, int wy, int wz)

@@ -526,6 +526,43 @@ int main(int argc, char **argv)
       fclose(f);
       return 0;
    }
+   /* mklights=<path>: writes a PWAD whose GLDEFS gives the player, the
+    * commoner monsters, their shots and the lamps a coloured light, for
+    * the run with dynamic lights */
+   if (argc == 2 && !strncmp(argv[1], "mklights=", 9))
+   {
+      static const char *const sprites[] = {
+         "PLAY", "POSS", "SPOS", "TROO", "BAL1", "PUFF", "MISL", "BAR1",
+         "CAND", "CBRA", "COLU", "TLMP", "TLP2", "TBLU", "TGRN", "TRED",
+         "PISF", "SHTF" };
+      static char text[8192];
+      size_t len = 0, k;
+      unsigned char dir[16];
+      uint32_t v;
+      int fr;
+      FILE *f = fopen(argv[1] + 9, "wb");
+      if (!f)
+         return 2;
+      len += (size_t)sprintf(text + len,
+            "pointlight L1 { color 1.0 0.3 0.1 size 96 }\n"
+            "pointlight L2 { color 0.2 0.4 1.0 size 128 }\n");
+      for (k = 0; k < sizeof(sprites) / sizeof(sprites[0]); k++)
+         for (fr = 0; fr < 8; fr++)
+            len += (size_t)sprintf(text + len,
+                  "object X%s { frame %s%c { light L%d } }\n", sprites[k],
+                  sprites[k], 'A' + fr, 1 + (fr & 1));
+      fwrite("PWAD", 1, 4, f);
+      v = 1;                    fwrite(&v, 4, 1, f);
+      v = 12 + (uint32_t)len;   fwrite(&v, 4, 1, f);
+      fwrite(text, 1, len, f);
+      memset(dir, 0, sizeof(dir));
+      v = 12;                   memcpy(dir, &v, 4);
+      v = (uint32_t)len;        memcpy(dir + 4, &v, 4);
+      memcpy(dir + 8, "GLDEFS", 6);
+      fwrite(dir, 1, sizeof(dir), f);
+      fclose(f);
+      return 0;
+   }
    if (argc < 3)
    {
       fprintf(stderr, "usage: hw_host <core> <content> [frames=N] [dump=a,b] [out=prefix] [option=value]\n");

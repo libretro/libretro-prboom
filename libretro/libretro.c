@@ -2183,6 +2183,21 @@ void retro_run(void)
          retro_set_rumble_touch(0, 0.0f);
    }
 
+   /* the scale option does nothing while the frontend's upscaler sets
+    * the size: it is hidden for as long */
+   {
+      static int scale_hidden = -1;
+      int hide = HW_Upscaling();
+      if (hide != scale_hidden)
+      {
+         struct retro_core_option_display display;
+         display.key     = "prboom-hw_scale";
+         display.visible = !hide;
+         environ_cb(RETRO_ENVIRONMENT_SET_CORE_OPTIONS_DISPLAY, &display);
+         scale_hidden = hide;
+      }
+   }
+
    in_retro_run = false;
 }
 

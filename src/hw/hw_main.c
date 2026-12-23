@@ -54,6 +54,7 @@ unsigned hw_caps;
 hw_view_t hw_view;
 unsigned hw_stream_spills;
 const struct retro_hw_render_upscaler_interface *hw_upscaler;
+static int hw_upscaling;   /* the last frame's size was the upscaler's */
 
 static enum hw_renderer renderer = HW_R_SOFTWARE;
 static int context_up, level_pending, scene_ready;
@@ -120,6 +121,11 @@ const hw_backend_t *HW_Select(enum hw_renderer r)
       renderer = HW_R_SOFTWARE;
    hw_active = 0;
    return hw_be;
+}
+
+int HW_Upscaling(void)
+{
+   return hw_upscaling;
 }
 
 void HW_SetScale(int scale)
@@ -259,6 +265,7 @@ void HW_ContextDestroy(void)
       hw_be->deinit();
    context_up  = 0;
    hw_upscaler = NULL;
+   hw_upscaling = 0;
    hw_overlay_free();
    cap_v = 0;
    if (gamestate == GS_LEVEL)
@@ -446,6 +453,7 @@ static void hw_frame_start(void)
    if (level_pending && gamestate == GS_LEVEL)
       HW_LevelLoaded();
 
+   hw_upscaling = 0;
    if (hw_upscaler)
    {
       struct retro_hw_upscaler_request req;
@@ -457,6 +465,7 @@ static void hw_frame_start(void)
          w = req.render_width;
          h = req.render_height;
          frame.upscale = 1;
+         hw_upscaling  = 1;
          /* a longer jitter sequence the further the output is from the
           * render size, as parallel-dc does: 8 * ratio^2, 8 to 64 */
          jitter_phase = (unsigned)ceil(8.0f * ratio * ratio);

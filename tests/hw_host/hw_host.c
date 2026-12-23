@@ -191,6 +191,13 @@ static bool environment(unsigned cmd, void *data)
             return *(void **)data != NULL;
          }
          return false;
+      case RETRO_ENVIRONMENT_SET_CORE_OPTIONS_DISPLAY:
+      {
+         const struct retro_core_option_display *d = (const struct retro_core_option_display *)data;
+         if (d && d->key)
+            printf("option %s %s\n", d->key, d->visible ? "shown" : "hidden");
+         return true;
+      }
       case RETRO_ENVIRONMENT_GET_HW_RENDER_UPSCALER_INTERFACE:
          if (up_w && have_hw && hw.context_type == RETRO_HW_CONTEXT_VULKAN)
          {

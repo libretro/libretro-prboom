@@ -75,6 +75,10 @@ check: all
 	VK_ICD_FILENAMES=$(LVP) ./hw_host $(CORE) $(IWAD) frames=$(FRAMES) out=check_up \
 	   prboom-renderer=vulkan misses=0 upscale=480x300 2>check.log | tee check_up.txt \
 	   || { cat check.log; echo "FAILED: vulkan under the upscaler"; exit 1; }; \
+	grep -q '^option prboom-hw_scale hidden' check_up.txt \
+	   || { echo "FAILED: the scale option stayed on show under the upscaler"; exit 1; }; \
+	grep -q '^option prboom-hw_scale shown' check_vk.txt \
+	   || { echo "FAILED: the scale option is not on show without the upscaler"; exit 1; }; \
 	grep -q '^upscaler: $(FRAMES) frames with inputs, 0 ' check_up.txt \
 	   || { echo "FAILED: frames reached the upscaler without their inputs"; exit 1; }; \
 	VK_ICD_FILENAMES=$(LVP) ./hw_host $(CORE) $(IWAD) frames=$(FRAMES) driver=vulkan misses=0 \

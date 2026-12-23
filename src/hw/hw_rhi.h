@@ -160,6 +160,7 @@ struct player_s;
 #define HW_RenderPlayerView(p) ((void)(p))
 #define HW_FinishFrame(s, w, h, p, ow, oh) 0
 #define HW_SetScale(s) ((void)(s))
+#define HW_Upscaling() 0
 #define HW_Reset() ((void)0)
 #else
 /* 1 while a hardware renderer draws the game */
@@ -180,6 +181,7 @@ void HW_RenderPlayerView(struct player_s *player);
 int  HW_FinishFrame(const void *screen, unsigned width, unsigned height,
       unsigned pitch, unsigned *out_w, unsigned *out_h);
 void HW_SetScale(int scale);
+int  HW_Upscaling(void);        /* the frontend's upscaler sets the 3D view's size */
 void HW_Reset(void);             /* a cut: the upscaler's history is void */
 /* counters reported at unload and gated by the test hosts */
 extern unsigned hw_tex_misses;

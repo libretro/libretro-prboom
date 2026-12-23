@@ -392,6 +392,19 @@ void G_BuildTiccmd(ticcmd_t* cmd)
       cmd->buttons |= BT_USE;
     }
 
+  /* Dead, a click of the mouse's fire button starts again, as Use does.
+   * It has to be a fresh click: the button held through the death, as it
+   * is when dying with the trigger down, restarts nothing. */
+  {
+    static int fire_held = 1;
+    if (players[consoleplayer].playerstate != PST_DEAD)
+      fire_held = 1;
+    else if (!mousebuttons[mousebfire])
+      fire_held = 0;
+    else if (!fire_held)
+      cmd->buttons |= BT_USE;
+  }
+
   /* Hexen jump: stage the request in the arti byte's top bit; P_MovePlayer
    * turns it into upward momentum when the player is on the ground. */
   if (hexen && gamekeydown[key_jump])

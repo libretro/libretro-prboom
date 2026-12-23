@@ -250,6 +250,8 @@ load a game need an IWAD: `IWAD=<path to freedoom1.wad>`.
   the first frame after load.
 - `sessions` - repeated load/unload, demo playback, reinit, PWAD node
   loading and save games, compared session to session.
+- `dead_click` - the left mouse button starting a dead player again on
+  the RetroKeyboard/Mouse device, in a map the test writes.
 - `hdr_negotiate`, `hdr_rolloff` - HDR negotiation and tone mapping.
 - `sound`, `sound_unit` - the audio handed to the frontend, and the
   mixer's kernel by itself.

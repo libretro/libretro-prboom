@@ -53,6 +53,8 @@ static int hw_scale_option = 1;
 #include "../src/v_video.h"
 #include "../src/st_stuff.h"
 #include "../src/hu_stuff.h"
+#include "../src/p_setup.h"
+#include "../src/m_random.h"
 #include "../src/w_wad.h"
 #include "../src/r_draw.h"
 #include "../src/r_main.h"
@@ -3431,8 +3433,12 @@ struct extra_serialize {
      fixed_t sx, sy;
      int32_t state;      /* index into states[], -1 for none */
   } psp_old[MAXPLAYERS][NUMPSPRITES];
-  /* Where each map object was a tic ago, three words apiece in thinker
-   * order, between the link state and the savegame */
+  /* For each map object, in thinker order: where it was a tic ago, and
+   * its place in its sector's list and in its blockmap cell's (-1 when
+   * in none).  Five words apiece, between the link state and the
+   * savegame.  A load links the objects in afresh, and those lists'
+   * order decides which of two sprites is drawn in front and which of
+   * two things is struck first. */
   uint32_t prev_count;
   /* The tic the level began at.  A savegame keeps only its low byte's
    * worth, and works it out from the tic counter of the moment. */
@@ -3445,11 +3451,99 @@ struct extra_serialize {
   int32_t  wipegamestate;
   /* The message at the top of the screen */
   uint8_t  hu_message[HU_MESSAGE_STATE];
+  /* The order the thinkers ran in, a byte apiece (1 for a map object),
+   * after the previous positions.  A savegame brings the objects back
+   * first and the rest after, and the order decides who draws which
+   * random number. */
+  uint32_t order_count;
+  /* Where the fuzz effect is in its table, in each drawer */
+  int32_t  fuzz[2];
+  /* Whether a melt was running */
+  int32_t  melting;
+  /* The random numbers' place, for a state with no savegame in it: the
+   * title sequence draws on them too (a melt's columns) */
+  uint8_t  rng[sizeof(rng_t)];
 };
+
+#define STATE_MOBJ_WORDS 5
+
+static void state_put(void *table, size_t entry, int word, int32_t v)
+{
+   memcpy((char *)table + (entry * STATE_MOBJ_WORDS + (size_t)word) * sizeof(int32_t), &v, sizeof(v));
+}
+
+static int32_t state_get(const void *table, size_t entry, int word)
+{
+   int32_t v;
+   memcpy(&v, (const char *)table + (entry * STATE_MOBJ_WORDS + (size_t)word) * sizeof(int32_t), sizeof(v));
+   return v;
+}
+
+/* p_spec.h cannot be had here: it names a door type close */
+void P_AnimatePics(void);
 
 static dbool state_is_mobj(const thinker_t *th)
 {
    return th->function.arg1 == (void (*)(void *))P_MobjThinker;
+}
+
+/* a thinker a savegame carries: not one on its way out */
+static dbool state_is_live(const thinker_t *th)
+{
+   return th->function.arg1
+      && th->function.arg1 != (void (*)(void *))P_RemoveThinkerDelayed;
+}
+
+/* Puts the loaded thinkers back in the order the bytes at order[] give.
+ * Left as they are when the two do not tally. */
+static thinker_t **state_order_scratch;
+static size_t      state_order_cap;
+
+static void state_restore_order(const unsigned char *order, uint32_t count)
+{
+   thinker_t *th, *prev;
+   size_t n = 0, mobjs = 0, others = 0, want_mobjs = 0, im, io, i;
+
+   for (th = thinkercap.next; th != &thinkercap; th = th->next)
+   {
+      if (!state_is_live(th))
+         return;
+      n++;
+      if (state_is_mobj(th))
+         mobjs++;
+   }
+   for (i = 0; i < count; i++)
+      if (order[i])
+         want_mobjs++;
+   if (n != count || mobjs != want_mobjs || !n)
+      return;
+   if (n > state_order_cap)
+   {
+      thinker_t **grown = (thinker_t **)realloc(state_order_scratch, n * sizeof(*grown));
+      if (!grown)
+         return;
+      state_order_scratch = grown;
+      state_order_cap     = n;
+   }
+   /* objects from the front, the rest from the back of the scratch */
+   others = n - mobjs;
+   im = 0;
+   io = mobjs;
+   for (th = thinkercap.next; th != &thinkercap; th = th->next)
+      state_order_scratch[state_is_mobj(th) ? im++ : io++] = th;
+   (void)others;
+   im   = 0;
+   io   = mobjs;
+   prev = &thinkercap;
+   for (i = 0; i < n; i++)
+   {
+      th = state_order_scratch[order[i] ? im++ : io++];
+      prev->next = th;
+      th->prev   = prev;
+      prev       = th;
+   }
+   prev->next      = &thinkercap;
+   thinkercap.prev = prev;
 }
 
 
@@ -3492,6 +3586,79 @@ size_t retro_serialize_size(void)
      + (hexen ? 0x400000 : need);
 }
 
+/* Each sector's and each blockmap cell's list of objects, put back in
+ * the order the table gives (archiveNum is the object's entry). */
+static const void *state_rank_table;
+static int         state_rank_word;
+
+static int state_rank_cmp(const void *a, const void *b)
+{
+   const mobj_t *ma = *(const mobj_t *const *)a, *mb = *(const mobj_t *const *)b;
+   int32_t ra = state_get(state_rank_table, (size_t)ma->archiveNum, state_rank_word);
+   int32_t rb = state_get(state_rank_table, (size_t)mb->archiveNum, state_rank_word);
+   return (ra > rb) - (ra < rb);
+}
+
+static void state_restore_lists(const void *table, size_t n)
+{
+   int k, pass;
+   if (n > state_order_cap)
+   {
+      thinker_t **grown = (thinker_t **)realloc(state_order_scratch, n * sizeof(*grown));
+      if (!grown)
+         return;
+      state_order_scratch = grown;
+      state_order_cap     = n;
+   }
+   state_rank_table = table;
+   for (pass = 0; pass < 2; pass++)
+   {
+      int lists = pass ? (blocklinks ? bmapwidth * bmapheight : 0) : numsectors;
+      state_rank_word = pass ? 4 : 3;
+      for (k = 0; k < lists; k++)
+      {
+         mobj_t **head = pass ? &blocklinks[k] : &sectors[k].thinglist;
+         mobj_t **scratch = (mobj_t **)state_order_scratch;
+         mobj_t *mo, **link;
+         size_t count = 0, i;
+         int sorted = 1;
+         int32_t last = -1;
+         for (mo = *head; mo && count < n; mo = pass ? mo->bnext : mo->snext)
+         {
+            int32_t r;
+            if (!state_is_mobj(&mo->thinker) || (size_t)mo->archiveNum >= n)
+               break;
+            r = state_get(table, (size_t)mo->archiveNum, state_rank_word);
+            if (r < last)
+               sorted = 0;
+            last = r;
+            scratch[count++] = mo;
+         }
+         /* one it does not know, or nothing to do: left as it is */
+         if (mo || sorted || count < 2)
+            continue;
+         qsort(scratch, count, sizeof(*scratch), state_rank_cmp);
+         link = head;
+         for (i = 0; i < count; i++)
+         {
+            mo = scratch[i];
+            *link = mo;
+            if (pass)
+            {
+               mo->bprev = link;
+               link = &mo->bnext;
+            }
+            else
+            {
+               mo->sprev = link;
+               link = &mo->snext;
+            }
+         }
+         *link = NULL;
+      }
+   }
+}
+
 bool retro_serialize(void *data_, size_t size)
 {
   unsigned i;
@@ -3509,23 +3676,62 @@ bool retro_serialize(void *data_, size_t size)
   if (gamestate == GS_LEVEL && thinkercap.next)
   {
      thinker_t *th;
-     fixed_t *out;
+     char *out;
+     size_t entry = 0;
      for (th = thinkercap.next; th != &thinkercap; th = th->next)
         if (state_is_mobj(th))
            prevs++;
-     if (size < head + (size_t)prevs * 3 * sizeof(fixed_t))
+     if (size < head + (size_t)prevs * STATE_MOBJ_WORDS * sizeof(fixed_t))
         return false;
-     out = (fixed_t *)((char *) data_ + head);
+     out = (char *) data_ + head;
      for (th = thinkercap.next; th != &thinkercap; th = th->next)
         if (state_is_mobj(th))
         {
-           const mobj_t *mo = (const mobj_t *)th;
-           fixed_t v[3];
-           v[0] = mo->PrevX; v[1] = mo->PrevY; v[2] = mo->PrevZ;
-           memcpy(out, v, sizeof(v));
-           out += 3;
+           mobj_t *mo = (mobj_t *)th;
+           mo->archiveNum = (int)entry;
+           state_put(out, entry, 0, mo->PrevX);
+           state_put(out, entry, 1, mo->PrevY);
+           state_put(out, entry, 2, mo->PrevZ);
+           state_put(out, entry, 3, -1);
+           state_put(out, entry, 4, -1);
+           entry++;
         }
-     head += (size_t)prevs * 3 * sizeof(fixed_t);
+     {
+        int k;
+        for (k = 0; k < numsectors; k++)
+        {
+           mobj_t *mo;
+           int32_t rank = 0;
+           for (mo = sectors[k].thinglist; mo; mo = mo->snext)
+              if (state_is_mobj(&mo->thinker))
+                 state_put(out, (size_t)mo->archiveNum, 3, rank++);
+        }
+        if (blocklinks)
+           for (k = 0; k < bmapwidth * bmapheight; k++)
+           {
+              mobj_t *mo;
+              int32_t rank = 0;
+              for (mo = blocklinks[k]; mo; mo = mo->bnext)
+                 if (state_is_mobj(&mo->thinker))
+                    state_put(out, (size_t)mo->archiveNum, 4, rank++);
+           }
+     }
+     head += (size_t)prevs * STATE_MOBJ_WORDS * sizeof(fixed_t);
+     {
+        unsigned char *order = (unsigned char *) data_ + head;
+        uint32_t count = 0;
+        for (th = thinkercap.next; th != &thinkercap; th = th->next)
+           if (state_is_live(th))
+              count++;
+        if (size < head + count)
+           return false;
+        count = 0;
+        for (th = thinkercap.next; th != &thinkercap; th = th->next)
+           if (state_is_live(th))
+              order[count++] = state_is_mobj(th) ? 1 : 0;
+        extra->order_count = count;
+        head += count;
+     }
   }
   extra->prev_count = prevs;
 
@@ -3549,6 +3755,10 @@ bool retro_serialize(void *data_, size_t size)
   extra->basetic     = basetic;
   extra->wipegamestate = (int32_t)wipegamestate;
   HU_MessageSave(extra->hu_message);
+  extra->melting = D_MeltRunning();
+  memcpy(extra->rng, &rng, sizeof(rng));
+  extra->fuzz[0] = R_FuzzPos(-1);
+  extra->fuzz[1] = R_FuzzPosTC(-1);
   {
      int seq, tic, adv;
      D_PageSave(&seq, &tic, &adv, extra->page_name);
@@ -3608,7 +3818,7 @@ bool retro_unserialize(const void *data_, size_t size)
   struct extra_serialize header;
   const struct extra_serialize *extra = &header;
   int gameless = 0;
-  size_t head, prev_at = 0;
+  size_t head, prev_at = 0, order_at = 0;
   if (size < sizeof(header))
     return false;
   memcpy(&header, data_, sizeof(header));
@@ -3619,10 +3829,14 @@ bool retro_unserialize(const void *data_, size_t size)
     if (extra->link_size != D_LinkStateSize() || size < head + extra->link_size)
       return false;
     head += extra->link_size;
-    if (extra->prev_count > (size - head) / (3 * sizeof(fixed_t)))
+    if (extra->prev_count > (size - head) / (STATE_MOBJ_WORDS * sizeof(fixed_t)))
       return false;
     prev_at = head;
-    head   += (size_t)extra->prev_count * 3 * sizeof(fixed_t);
+    head   += (size_t)extra->prev_count * STATE_MOBJ_WORDS * sizeof(fixed_t);
+    if (extra->order_count > size - head)
+      return false;
+    order_at = head;
+    head    += extra->order_count;
   }
   if (size < head)
     return false;
@@ -3647,12 +3861,25 @@ bool retro_unserialize(const void *data_, size_t size)
      if (!ret)
         return false;
 
+     /* animated flats and textures show what they did at the last tic */
+     if (leveltime > 0)
+     {
+        leveltime--;
+        P_AnimatePics();
+        leveltime++;
+     }
+
+     if (order_at && thinkercap.next)
+        state_restore_order((const unsigned char *) data_ + order_at,
+              extra->order_count);
+
      /* the objects come back in the order they were saved in: each is
       * drawn from where it was, as the saved run drew it */
      if (prev_at && thinkercap.next)
      {
         thinker_t *th;
         uint32_t n = 0;
+        size_t entry = 0;
         const char *in = (const char *) data_ + prev_at;
         for (th = thinkercap.next; th != &thinkercap; th = th->next)
            if (state_is_mobj(th))
@@ -3662,11 +3889,14 @@ bool retro_unserialize(const void *data_, size_t size)
               if (state_is_mobj(th))
               {
                  mobj_t *mo = (mobj_t *)th;
-                 fixed_t v[3];
-                 memcpy(v, in, sizeof(v));
-                 in += sizeof(v);
-                 mo->PrevX = v[0]; mo->PrevY = v[1]; mo->PrevZ = v[2];
+                 mo->archiveNum = (int)entry;
+                 mo->PrevX = state_get(in, entry, 0);
+                 mo->PrevY = state_get(in, entry, 1);
+                 mo->PrevZ = state_get(in, entry, 2);
+                 entry++;
               }
+        if (n == extra->prev_count)
+           state_restore_lists(in, n);
      }
 
      if (viewplayer && viewplayer->mo)
@@ -3686,6 +3916,12 @@ bool retro_unserialize(const void *data_, size_t size)
      basetic = extra->basetic;
      wipegamestate = (gamestate_t)extra->wipegamestate;
      HU_MessageLoad(extra->hu_message);
+     if (!extra->melting)
+        D_MeltEnd();
+     if (gameless)
+        memcpy(&rng, extra->rng, sizeof(rng));
+     if (extra->fuzz[0] >= 0) R_FuzzPos(extra->fuzz[0]);
+     if (extra->fuzz[1] >= 0) R_FuzzPosTC(extra->fuzz[1]);
      D_PageLoad(extra->page_seq, extra->page_tic, extra->page_advance, extra->page_name);
      gameaction = extra->gameaction;
      turnheld = extra->turnheld;

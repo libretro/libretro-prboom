@@ -687,9 +687,10 @@ static void ST_updateFaceWidget(void)
 
 int sts_traditional_keys; // killough 2/28/98: traditional status bar keys
 
+static int  largeammo = 1994; // means "n/a"
+
 static void ST_updateWidgets(void)
 {
-  static int  largeammo = 1994; // means "n/a"
   int         i;
 
   // must redirect the pointer if the ready weapon has changed.
@@ -1978,8 +1979,10 @@ void ST_FaceSave(int *out)
   out[4] = st_randomnumber;
   out[5] = st_face_lastattackdown;
   out[6] = st_face_priority;
+  out[7] = HealthMarker;
+  out[8] = ChainWiggle;
   for (i = 0; i < NUMWEAPONS; i++)
-    out[7 + i] = oldweaponsowned[i];
+    out[9 + i] = oldweaponsowned[i];
 }
 
 void ST_FaceLoad(const int *in)
@@ -1992,11 +1995,21 @@ void ST_FaceLoad(const int *in)
   st_randomnumber        = in[4];
   st_face_lastattackdown = in[5];
   st_face_priority       = in[6];
+  HealthMarker           = in[7];
+  ChainWiggle            = in[8];
   for (i = 0; i < NUMWEAPONS; i++)
-    oldweaponsowned[i] = in[7 + i];
+    oldweaponsowned[i] = in[9 + i];
   /* the palette in use is worked out again from the loaded player, now:
    * the frame before the next tic is drawn with it too */
   st_palette = -1;
   if (gamestate == GS_LEVEL && plyr)
+  {
     ST_doPaletteStuff();
+    /* and what the ammo widget points at: the ready weapon's */
+    if (weaponinfo[plyr->readyweapon].ammo == AM_NOAMMO)
+      w_ready.num = &largeammo;
+    else
+      w_ready.num = &plyr->ammo[weaponinfo[plyr->readyweapon].ammo];
+    w_ready.data = plyr->readyweapon;
+  }
 }

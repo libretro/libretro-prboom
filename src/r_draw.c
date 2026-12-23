@@ -7367,3 +7367,12 @@ void R_WallTintReplay(void)
       }
    }
 }
+
+/* where the fuzz effect is in its table: drawn from, so a save state
+ * carries it */
+int R_FuzzPos(int set)
+{
+   if (set >= 0)
+      fuzzpos = set % FUZZTABLE;
+   return fuzzpos;
+}

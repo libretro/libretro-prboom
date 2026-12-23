@@ -1266,4 +1266,6 @@ void P_AddAmbientSfx(int sequence);
 void P_InitAmbientSound(void);
 void P_AmbientSound(void);
 
+void P_AnimatePics(void);
+
 #endif

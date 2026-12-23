@@ -212,7 +212,8 @@ int main(int argc, char **argv)
                      size_t j = k;
                      while (j < zs && (snap[0][j] != snap[1][j] || (j + 8 < zs && memcmp(snap[0] + j, snap[1] + j, 8))))
                         j++;
-                     printf("  snap %d: bytes %lu..%lu differ\n", at, (unsigned long)k, (unsigned long)(j - 1));
+                     printf("  snap %d: bytes %lu..%lu differ: %02x %02x -> %02x %02x (from %lu)\n", at, (unsigned long)k, (unsigned long)(j - 1),
+                           snap[0][k & ~(size_t)1], snap[0][k | 1], snap[1][k & ~(size_t)1], snap[1][k | 1], (unsigned long)(k & ~(size_t)1));
                      runs++;
                      k = j;
                   }
@@ -234,7 +235,16 @@ int main(int argc, char **argv)
             size_t j = i;
             while (j < size && (s1[j] != s2[j] || (j + 8 < size && memcmp(s1 + j, s2 + j, 8))))
                j++;
-            printf("  bytes %lu..%lu differ\n", (unsigned long)i, (unsigned long)(j - 1));
+            printf("  bytes %lu..%lu differ", (unsigned long)i, (unsigned long)(j - 1));
+            if (j - i <= 8)
+            {
+               size_t q;
+               printf(":");
+               for (q = i; q < j; q++) printf(" %02x", s1[q]);
+               printf(" ->");
+               for (q = i; q < j; q++) printf(" %02x", s2[q]);
+            }
+            printf("\n");
             runs++;
             i = j;
          }

@@ -2721,10 +2721,33 @@ static int      levelTimeCount;
 dbool         levelFragLimit;      // Ty 03/18/98 Added -frags support
 int             levelFragLimitCount; // Ty 03/18/98 Added -frags support
 
+/* Which picture each animated flat and texture shows at leveltime.  Also
+ * called by a state load, for the tic before: the tables are worked out
+ * a tic at a time and are in no savegame. */
+void P_AnimatePics(void)
+{
+  anim_t *anim;
+  int     pic, i;
+
+  for (anim = anims ; anim < lastanim ; anim++)
+  {
+    for (i=anim->basepic ; i<anim->basepic+anim->numpics ; i++)
+    {
+      pic = anim->basepic + ( (leveltime/anim->speed + i)%anim->numpics );
+      if (anim->istexture)
+        texturetranslation[i] = pic;
+      else
+        flattranslation[i] = pic;
+    }
+  }
+
+  /* ZDoom ANIMDEFS frame-list animations */
+  if (U_ZAnimPresent)
+    U_UpdateZAnims();
+}
+
 void P_UpdateSpecials (void)
 {
-  anim_t*     anim;
-  int         pic;
   int         i;
 
   /* Heretic: advance the ambient-sound sequencer once per tic. */
@@ -2771,22 +2794,7 @@ void P_UpdateSpecials (void)
       G_ExitLevel();
   }
 
-  // Animate flats and textures globally
-  for (anim = anims ; anim < lastanim ; anim++)
-  {
-    for (i=anim->basepic ; i<anim->basepic+anim->numpics ; i++)
-    {
-      pic = anim->basepic + ( (leveltime/anim->speed + i)%anim->numpics );
-      if (anim->istexture)
-        texturetranslation[i] = pic;
-      else
-        flattranslation[i] = pic;
-    }
-  }
-
-  /* ZDoom ANIMDEFS frame-list animations */
-  if (U_ZAnimPresent)
-    U_UpdateZAnims();
+  P_AnimatePics();
 
   // Check buttons (retriggerable switches) and change texture on timeout
   for (i = 0; i < MAXBUTTONS; i++)

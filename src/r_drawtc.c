@@ -6293,3 +6293,12 @@ void R_InitBufferTC(void)
     tc_fuzzoffset[i] = tc_fuzzoffset_seed[i] * SURFACE_SHORT_PITCH;
   R_InitTransStateTC();
 }
+
+/* where the fuzz effect is in its table: drawn from, so a save state
+ * carries it */
+int R_FuzzPosTC(int set)
+{
+   if (set >= 0)
+      tc_fuzzpos = set % TC_FUZZTABLE;
+   return tc_fuzzpos;
+}

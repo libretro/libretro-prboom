@@ -245,4 +245,8 @@ void R_TintLUT(uint16_t *dst, const uint16_t *src, int ar, int ag, int ab);
 void R_ResetComposedPalette(void);
 void R_ResetComposedPaletteTC(void);
 
+/* the fuzz effect's place in its table: set when not negative, and read */
+int R_FuzzPos(int set);
+int R_FuzzPosTC(int set);
+
 #endif

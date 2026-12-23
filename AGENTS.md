@@ -196,14 +196,18 @@ ever edited in this core.
   and link play rest on it. Whatever a frame is drawn from goes into the
   state, in `struct extra_serialize` when a savegame has no place for
   it: the status bar face, the message on show, where each object and
-  weapon sprite was a tic ago, the title sequence's place, `basetic`.
+  weapon sprite was a tic ago, the title sequence's place, `basetic`,
+  the fuzz effect's place in its table, the order the thinkers ran in
+  and each object's place in its sector's and blockmap cell's lists.
   A static that outlives a load is a bug waiting for one.
 - **The same world is the same bytes.** Links a load makes again are
   left out of what is written.
 - `make -C tests/state_replay check IWAD=...` saves at four points of
   the title sequence, loads, and compares the picture frame for frame.
   Not yet held to it: sound after a load, a state saved in the middle
-  of a melt, and Heretic, whose states do not load.
+  of a melt (its two screens are not in a state; a load from outside a
+  melt ends one), and Hexen. A savegame is read by the compatibility
+  level it was written at, not the one the game is then run at.
 
 ## Tests
 

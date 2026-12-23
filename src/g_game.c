@@ -2150,6 +2150,7 @@ static int G_DoLoadGameFromSaveBuffer(int length)
   int isok;
   int  i;
   int savegame_compatibility = -1;
+  int written_level = 0;
 
   gameaction = ga_nothing;
 
@@ -2220,10 +2221,19 @@ static int G_DoLoadGameFromSaveBuffer(int length)
   save_p += strlen((const char*)save_p)+1;
 
   compatibility_level = (savegame_compatibility >= prboom_4_compatibility) ? *save_p : savegame_compatibility;
-  if (raven) /* raven ignores compat gates; old saves may carry mbf21 */
+  /* the level the save was written at decides what it holds, whatever
+   * level the game is then run at */
+  written_level = compatibility_level;
+  /* raven ignores compat gates; old saves may carry mbf21.  A demo's
+   * own level stays: the random numbers go by it, and a state loaded
+   * while one plays must carry on as the demo does. */
+  if (raven && compatibility_level >= boom_compatibility_compatibility)
     compatibility_level = best_compatibility;
   if (savegame_compatibility < prboom_6_compatibility)
+  {
     compatibility_level = map_old_comp_levels[compatibility_level];
+    written_level       = map_old_comp_levels[written_level];
+  }
   save_p++;
 
   gameskill = *save_p++;
@@ -2268,7 +2278,7 @@ static int G_DoLoadGameFromSaveBuffer(int length)
   save_p += sizeof leveltime;
 
   /* cph - total episode time */
-  if (compatibility_level >= prboom_2_compatibility) {
+  if (written_level >= prboom_2_compatibility) {
     memcpy(&totalleveltimes, save_p, sizeof totalleveltimes);
     save_p += sizeof totalleveltimes;
   }

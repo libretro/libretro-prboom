@@ -77,5 +77,7 @@ extern const char *wad_files[MAXLOADFILES], *deh_files[MAXLOADFILES];
 /* the title sequence's place, in a save state */
 void D_PageSave(int *seq, int *tic, int *advance, char name[16]);
 void D_PageLoad(int seq, int tic, int advance, const char name[16]);
+int  D_MeltRunning(void);
+void D_MeltEnd(void);
 
 #endif

@@ -107,7 +107,7 @@ extern int sts_traditional_keys;  // display keys the traditional way
 
 extern int st_palette;    // cph 2006/04/06 - make palette visible
 /* the face's state in a save state */
-#define ST_FACE_WORDS (7 + NUMWEAPONS)
+#define ST_FACE_WORDS (9 + NUMWEAPONS)
 void ST_FaceSave(int *out);
 void ST_FaceLoad(const int *in);
 

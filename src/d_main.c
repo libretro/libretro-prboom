@@ -511,6 +511,19 @@ void D_PageSave(int *seq, int *tic, int *advance, char name[16])
   }
 }
 
+/* Is a melt running?  A state from outside one ends it: its two screens
+ * are not in a state, so a melt is only ever carried on, never begun,
+ * by a load. */
+int D_MeltRunning(void)
+{
+  return in_d_wipe;
+}
+
+void D_MeltEnd(void)
+{
+  in_d_wipe = FALSE;
+}
+
 void D_PageLoad(int seq, int tic, int advance, const char name[16])
 {
   demosequence = seq;

@@ -52,6 +52,7 @@ static int hw_scale_option = 1;
 #include "../src/s_sound.h"
 #include "../src/v_video.h"
 #include "../src/st_stuff.h"
+#include "../src/hu_stuff.h"
 #include "../src/w_wad.h"
 #include "../src/r_draw.h"
 #include "../src/r_main.h"
@@ -3422,7 +3423,35 @@ struct extra_serialize {
   uint32_t demo_offset;
   /* The link game's state, between this struct and the savegame */
   uint32_t link_size;
+  /* What is drawn but is no part of a savegame: the status bar face,
+   * and where each weapon sprite was a tic ago */
+  int32_t  st_face[ST_FACE_WORDS];
+  struct
+  {
+     fixed_t sx, sy;
+     int32_t state;      /* index into states[], -1 for none */
+  } psp_old[MAXPLAYERS][NUMPSPRITES];
+  /* Where each map object was a tic ago, three words apiece in thinker
+   * order, between the link state and the savegame */
+  uint32_t prev_count;
+  /* The tic the level began at.  A savegame keeps only its low byte's
+   * worth, and works it out from the tic counter of the moment. */
+  int32_t  basetic;
+  /* Where the title sequence stands */
+  int32_t  page_seq, page_tic, page_advance;
+  char     page_name[16];
+  /* The state the last melt led to: one differing from gamestate means
+   * a melt is due, so a load must not leave the later run's here */
+  int32_t  wipegamestate;
+  /* The message at the top of the screen */
+  uint8_t  hu_message[HU_MESSAGE_STATE];
 };
+
+static dbool state_is_mobj(const thinker_t *th)
+{
+   return th->function.arg1 == (void (*)(void *))P_MobjThinker;
+}
+
 
 size_t retro_serialize_size(void)
 {
@@ -3468,6 +3497,7 @@ bool retro_serialize(void *data_, size_t size)
   unsigned i;
   struct extra_serialize *extra = data_;
   size_t head = sizeof(*extra) + D_LinkStateSize();
+  uint32_t prevs = 0;
 
   if (size < head)
      return false;
@@ -3475,6 +3505,29 @@ bool retro_serialize(void *data_, size_t size)
   memset(extra, 0, sizeof(*extra));
   extra->link_size = (uint32_t)D_LinkStateSize();
   D_LinkStateSave((char *) data_ + sizeof(*extra));
+
+  if (gamestate == GS_LEVEL && thinkercap.next)
+  {
+     thinker_t *th;
+     fixed_t *out;
+     for (th = thinkercap.next; th != &thinkercap; th = th->next)
+        if (state_is_mobj(th))
+           prevs++;
+     if (size < head + (size_t)prevs * 3 * sizeof(fixed_t))
+        return false;
+     out = (fixed_t *)((char *) data_ + head);
+     for (th = thinkercap.next; th != &thinkercap; th = th->next)
+        if (state_is_mobj(th))
+        {
+           const mobj_t *mo = (const mobj_t *)th;
+           fixed_t v[3];
+           v[0] = mo->PrevX; v[1] = mo->PrevY; v[2] = mo->PrevZ;
+           memcpy(out, v, sizeof(v));
+           out += 3;
+        }
+     head += (size_t)prevs * 3 * sizeof(fixed_t);
+  }
+  extra->prev_count = prevs;
 
   if (gamestate == GS_LEVEL)
   {
@@ -3493,6 +3546,14 @@ bool retro_serialize(void *data_, size_t size)
   }
 
   extra->gametic     = gametic;
+  extra->basetic     = basetic;
+  extra->wipegamestate = (int32_t)wipegamestate;
+  HU_MessageSave(extra->hu_message);
+  {
+     int seq, tic, adv;
+     D_PageSave(&seq, &tic, &adv, extra->page_name);
+     extra->page_seq = seq; extra->page_tic = tic; extra->page_advance = adv;
+  }
   extra->gameticfrac = tic_vars.frac;
   extra->gameaction  = gameaction;
   extra->turnheld    = turnheld;
@@ -3524,6 +3585,20 @@ bool retro_serialize(void *data_, size_t size)
     extra->music_state_size = (uint32_t)n;
   }
   extra->demo_offset = G_DemoReadOffset();
+  {
+     int face[ST_FACE_WORDS], p, n;
+     ST_FaceSave(face);
+     for (n = 0; n < ST_FACE_WORDS; n++)
+        extra->st_face[n] = face[n];
+     for (p = 0; p < MAXPLAYERS; p++)
+        for (n = 0; n < NUMPSPRITES; n++)
+        {
+           extra->psp_old[p][n].sx    = psp_oldpos[p][n].sx;
+           extra->psp_old[p][n].sy    = psp_oldpos[p][n].sy;
+           extra->psp_old[p][n].state = psp_oldpos[p][n].state
+              ? (int32_t)(psp_oldpos[p][n].state - states) : -1;
+        }
+  }
   return true;
 }
 
@@ -3533,7 +3608,7 @@ bool retro_unserialize(const void *data_, size_t size)
   struct extra_serialize header;
   const struct extra_serialize *extra = &header;
   int gameless = 0;
-  size_t head;
+  size_t head, prev_at = 0;
   if (size < sizeof(header))
     return false;
   memcpy(&header, data_, sizeof(header));
@@ -3544,6 +3619,10 @@ bool retro_unserialize(const void *data_, size_t size)
     if (extra->link_size != D_LinkStateSize() || size < head + extra->link_size)
       return false;
     head += extra->link_size;
+    if (extra->prev_count > (size - head) / (3 * sizeof(fixed_t)))
+      return false;
+    prev_at = head;
+    head   += (size_t)extra->prev_count * 3 * sizeof(fixed_t);
   }
   if (size < head)
     return false;
@@ -3568,6 +3647,28 @@ bool retro_unserialize(const void *data_, size_t size)
      if (!ret)
         return false;
 
+     /* the objects come back in the order they were saved in: each is
+      * drawn from where it was, as the saved run drew it */
+     if (prev_at && thinkercap.next)
+     {
+        thinker_t *th;
+        uint32_t n = 0;
+        const char *in = (const char *) data_ + prev_at;
+        for (th = thinkercap.next; th != &thinkercap; th = th->next)
+           if (state_is_mobj(th))
+              n++;
+        if (n == extra->prev_count)
+           for (th = thinkercap.next; th != &thinkercap; th = th->next)
+              if (state_is_mobj(th))
+              {
+                 mobj_t *mo = (mobj_t *)th;
+                 fixed_t v[3];
+                 memcpy(v, in, sizeof(v));
+                 in += sizeof(v);
+                 mo->PrevX = v[0]; mo->PrevY = v[1]; mo->PrevZ = v[2];
+              }
+     }
+
      if (viewplayer && viewplayer->mo)
      {
         viewplayer->mo->PrevX = extra->prevx;
@@ -3582,6 +3683,10 @@ bool retro_unserialize(const void *data_, size_t size)
   {
      unsigned i;
      gametic = maketic = extra->gametic;
+     basetic = extra->basetic;
+     wipegamestate = (gamestate_t)extra->wipegamestate;
+     HU_MessageLoad(extra->hu_message);
+     D_PageLoad(extra->page_seq, extra->page_tic, extra->page_advance, extra->page_name);
      gameaction = extra->gameaction;
      turnheld = extra->turnheld;
      autorun = extra->autorun;
@@ -3609,6 +3714,20 @@ bool retro_unserialize(const void *data_, size_t size)
         (void)I_MusicUnserialize(extra->music_state, extra->music_state_size);
 
      G_SetDemoReadOffset(extra->demo_offset);
+     {
+        int face[ST_FACE_WORDS], p, n;
+        for (n = 0; n < ST_FACE_WORDS; n++)
+           face[n] = extra->st_face[n];
+        ST_FaceLoad(face);
+        for (p = 0; p < MAXPLAYERS; p++)
+           for (n = 0; n < NUMPSPRITES; n++)
+           {
+              int32_t st = extra->psp_old[p][n].state;
+              psp_oldpos[p][n].sx    = extra->psp_old[p][n].sx;
+              psp_oldpos[p][n].sy    = extra->psp_old[p][n].sy;
+              psp_oldpos[p][n].state = (st >= 0 && st < num_states) ? &states[st] : NULL;
+           }
+     }
 
      if (!D_LinkStateLoad((const char *) data_ + sizeof(*extra),
               extra->link_size))

@@ -493,6 +493,38 @@ void I_SafeExit(int rc)
 static int  demosequence = -1;    // killough 5/2/98: made static
 static int  pagetic;
 static const char *pagename; // CPhipps - const
+
+/* The title sequence's place, for a save state.  A page's name comes
+ * back in page_name_kept, which outlives the state it was read from. */
+static char page_name_kept[16];
+
+void D_PageSave(int *seq, int *tic, int *advance, char name[16])
+{
+  *seq     = demosequence;
+  *tic     = pagetic;
+  *advance = advancedemo;
+  memset(name, 0, 16);
+  if (pagename)
+  {
+    name[0] = 1;
+    strncpy(name + 1, pagename, 14);
+  }
+}
+
+void D_PageLoad(int seq, int tic, int advance, const char name[16])
+{
+  demosequence = seq;
+  pagetic      = tic;
+  advancedemo  = advance;
+  if (name[0])
+  {
+    memcpy(page_name_kept, name + 1, 15);
+    page_name_kept[15] = 0;
+    pagename = page_name_kept;
+  }
+  else
+    pagename = NULL;
+}
 dbool bfgedition = 0;
 
 //

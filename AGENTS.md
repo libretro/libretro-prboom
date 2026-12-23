@@ -190,6 +190,21 @@ ever edited in this core.
   core has no implicit-declaration warning: GCC 14 makes it an error, and
   older compilers cut the returned pointer to an int.
 
+## Save states
+
+- **A loaded state plays on as the saved run did.** Rewind, run-ahead
+  and link play rest on it. Whatever a frame is drawn from goes into the
+  state, in `struct extra_serialize` when a savegame has no place for
+  it: the status bar face, the message on show, where each object and
+  weapon sprite was a tic ago, the title sequence's place, `basetic`.
+  A static that outlives a load is a bug waiting for one.
+- **The same world is the same bytes.** Links a load makes again are
+  left out of what is written.
+- `make -C tests/state_replay check IWAD=...` saves at four points of
+  the title sequence, loads, and compares the picture frame for frame.
+  Not yet held to it: sound after a load, a state saved in the middle
+  of a melt, and Heretic, whose states do not load.
+
 ## Tests
 
 Each directory under `tests/` builds a headless host and runs it against

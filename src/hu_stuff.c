@@ -1650,3 +1650,54 @@ dbool HU_Responder(event_t *ev)
   }
   return eatkey;
 }
+
+/* The message on show, for a save state: its text and how long it has
+ * left.  HU_MESSAGE_STATE bytes. */
+void HU_MessageSave(unsigned char *out)
+{
+  int i, at = 0;
+  int head[4];
+  head[0] = message_on;
+  head[1] = message_counter;
+  head[2] = message_nottobefuckedwith;
+  head[3] = w_message.cl;
+  memcpy(out, head, sizeof(head));
+  at = sizeof(head);
+  for (i = 0; i < HU_MAXLINES; i++)
+  {
+    const hu_textline_t *t = &w_message.l[i];
+    int len = t->len;
+    if (len < 0) len = 0;
+    if (len > HU_MAXLINELENGTH) len = HU_MAXLINELENGTH;
+    memcpy(out + at, &len, sizeof(len));
+    memset(out + at + sizeof(len), 0, HU_MAXLINELENGTH);
+    memcpy(out + at + sizeof(len), t->l, (size_t)len);
+    at += sizeof(len) + HU_MAXLINELENGTH;
+  }
+}
+
+void HU_MessageLoad(const unsigned char *in)
+{
+  int i, at = 0;
+  int head[4];
+  memcpy(head, in, sizeof(head));
+  at = sizeof(head);
+  message_on                = head[0] != 0;
+  message_counter           = head[1];
+  message_nottobefuckedwith = head[2] != 0;
+  if (head[3] >= 0 && head[3] < HU_MAXLINES)
+    w_message.cl = head[3];
+  for (i = 0; i < HU_MAXLINES; i++)
+  {
+    hu_textline_t *t = &w_message.l[i];
+    int len;
+    memcpy(&len, in + at, sizeof(len));
+    if (len < 0) len = 0;
+    if (len > HU_MAXLINELENGTH) len = HU_MAXLINELENGTH;
+    memcpy(t->l, in + at + sizeof(len), (size_t)len);
+    t->l[len]      = 0;
+    t->len         = len;
+    t->needsupdate = 4;
+    at += sizeof(len) + HU_MAXLINELENGTH;
+  }
+}

@@ -1,0 +1,281 @@
+/* state_replay_test.c: a state that is loaded plays on exactly as the
+ * run it was saved from did, and saves again as the same bytes.
+ *
+ *   state_replay_test <core.so> <iwad> [warm] [span] [strict]
+ *
+ * Runs <warm> frames, saves, runs <span> frames noting each frame's
+ * picture and sound; loads the state, saves again, runs <span> frames
+ * and compares.  Rewind, run-ahead and link play all rest on this.
+ *
+ * The picture must match.  The sound and the state's bytes are reported,
+ * and count as well when "strict" is given. */
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <stdint.h>
+#include <stdarg.h>
+#include <dlfcn.h>
+#include "libretro.h"
+
+#define MAXSPAN 2048
+
+static uint32_t vhash[2][MAXSPAN], ahash[2][MAXSPAN];
+static int pass = -1, at;
+static uint32_t acc_a;
+static enum retro_pixel_format fmt = RETRO_PIXEL_FORMAT_0RGB1555;
+static char sysdir[1024] = ".";
+
+/* STATE_REPLAY_LOG=1 lets the core's log through */
+static void log_cb(enum retro_log_level l, const char *f, ...)
+{
+   va_list ap;
+   (void)l;
+   if (!getenv("STATE_REPLAY_LOG"))
+      return;
+   va_start(ap, f);
+   vfprintf(stderr, f, ap);
+   va_end(ap);
+}
+
+static void video(const void *data, unsigned w, unsigned h, size_t pitch)
+{
+   const unsigned char *p = (const unsigned char *)data;
+   unsigned bpp = fmt == RETRO_PIXEL_FORMAT_XRGB8888 ? 4 : 2, x, y;
+   uint32_t hash = 2166136261u;
+   if (pass < 0 || at >= MAXSPAN)
+      return;
+   if (p)
+      for (y = 0; y < h; y++)
+         for (x = 0; x < w * bpp; x++)
+            hash = (hash ^ p[y * pitch + x]) * 16777619u;
+   vhash[pass][at] = hash;
+   /* STATE_REPLAY_DUMP=n writes frame n of each pass, to look at */
+   if (p && getenv("STATE_REPLAY_DUMP") && at == atoi(getenv("STATE_REPLAY_DUMP")))
+   {
+      char name[64];
+      FILE *f;
+      sprintf(name, "replay_pass%d.ppm", pass);
+      f = fopen(name, "wb");
+      if (f)
+      {
+         fprintf(f, "P6\n%u %u\n255\n", w, h);
+         for (y = 0; y < h; y++)
+            for (x = 0; x < w; x++)
+            {
+               unsigned char rgb[3];
+               if (bpp == 4)
+               {
+                  const unsigned char *q = p + y * pitch + x * 4;
+                  rgb[0] = q[2]; rgb[1] = q[1]; rgb[2] = q[0];
+               }
+               else
+               {
+                  unsigned v = p[y * pitch + x * 2] | (p[y * pitch + x * 2 + 1] << 8);
+                  rgb[0] = (unsigned char)((v >> 11) << 3);
+                  rgb[1] = (unsigned char)(((v >> 5) & 63) << 2);
+                  rgb[2] = (unsigned char)((v & 31) << 3);
+               }
+               fwrite(rgb, 1, 3, f);
+            }
+         fclose(f);
+      }
+   }
+}
+
+static size_t audio_batch(const int16_t *d, size_t frames)
+{
+   size_t i;
+   for (i = 0; i < frames * 2; i++)
+      acc_a = (acc_a ^ (uint16_t)d[i]) * 16777619u;
+   return frames;
+}
+static void audio_sample(int16_t l, int16_t r) { int16_t s[2]; s[0] = l; s[1] = r; audio_batch(s, 1); }
+static void input_poll(void) { }
+static int16_t input_state(unsigned p, unsigned d, unsigned i, unsigned id)
+{ (void)p; (void)d; (void)i; (void)id; return 0; }
+
+static bool environ_cb(unsigned cmd, void *data)
+{
+   switch (cmd)
+   {
+      case RETRO_ENVIRONMENT_GET_LOG_INTERFACE:
+         ((struct retro_log_callback *)data)->log = log_cb;
+         return true;
+      case RETRO_ENVIRONMENT_SET_PIXEL_FORMAT:
+         fmt = *(const enum retro_pixel_format *)data;
+         return true;
+      case RETRO_ENVIRONMENT_GET_SYSTEM_DIRECTORY:
+      case RETRO_ENVIRONMENT_GET_SAVE_DIRECTORY:
+         *(const char **)data = sysdir;
+         return true;
+      case RETRO_ENVIRONMENT_GET_CAN_DUPE:
+         *(bool *)data = true;
+         return true;
+      case RETRO_ENVIRONMENT_GET_VARIABLE:
+         ((struct retro_variable *)data)->value = NULL;
+         return false;
+      case RETRO_ENVIRONMENT_GET_VARIABLE_UPDATE:
+         *(bool *)data = false;
+         return true;
+      default:
+         break;
+   }
+   return false;
+}
+
+#define SYM(h, name) do { *(void **)&name = dlsym(h, #name); \
+   if (!name) { printf("FAIL: no %s\n", #name); return 2; } } while (0)
+
+int main(int argc, char **argv)
+{
+   void (*retro_set_environment)(retro_environment_t);
+   void (*retro_set_video_refresh)(retro_video_refresh_t);
+   void (*retro_set_audio_sample)(retro_audio_sample_t);
+   void (*retro_set_audio_sample_batch)(retro_audio_sample_batch_t);
+   void (*retro_set_input_poll)(retro_input_poll_t);
+   void (*retro_set_input_state)(retro_input_state_t);
+   void (*retro_init)(void);
+   void (*retro_deinit)(void);
+   bool (*retro_load_game)(const struct retro_game_info *);
+   void (*retro_unload_game)(void);
+   void (*retro_run)(void);
+   size_t (*retro_serialize_size)(void);
+   bool (*retro_serialize)(void *, size_t);
+   bool (*retro_unserialize)(const void *, size_t);
+   struct retro_game_info info;
+   unsigned char *s1, *s2;
+   size_t size, i;
+   int warm = argc > 3 ? atoi(argv[3]) : 400, span = argc > 4 ? atoi(argv[4]) : 300;
+   int f, bad_v = -1, bad_a = -1, rc = 0;
+   int strict = argc > 5 && !strcmp(argv[5], "strict");
+   long first = -1, differ = 0;
+   void *h;
+   char *slash;
+
+   if (argc < 3)
+      return 2;
+   if (span > MAXSPAN)
+      span = MAXSPAN;
+   h = dlopen(argv[1], RTLD_NOW);
+   if (!h) { printf("FAIL: %s\n", dlerror()); return 2; }
+   SYM(h, retro_set_environment); SYM(h, retro_set_video_refresh);
+   SYM(h, retro_set_audio_sample); SYM(h, retro_set_audio_sample_batch);
+   SYM(h, retro_set_input_poll); SYM(h, retro_set_input_state);
+   SYM(h, retro_init); SYM(h, retro_deinit); SYM(h, retro_load_game);
+   SYM(h, retro_unload_game); SYM(h, retro_run);
+   SYM(h, retro_serialize_size); SYM(h, retro_serialize); SYM(h, retro_unserialize);
+
+   strncpy(sysdir, argv[2], sizeof(sysdir) - 1);
+   slash = strrchr(sysdir, '/');
+   if (slash) *slash = 0; else strcpy(sysdir, ".");
+
+   retro_set_environment(environ_cb);
+   retro_set_video_refresh(video);
+   retro_set_audio_sample(audio_sample);
+   retro_set_audio_sample_batch(audio_batch);
+   retro_set_input_poll(input_poll);
+   retro_set_input_state(input_state);
+   retro_init();
+   memset(&info, 0, sizeof(info));
+   info.path = argv[2];
+   if (!retro_load_game(&info)) { printf("FAIL: load\n"); return 2; }
+
+   for (f = 0; f < warm; f++)
+      retro_run();
+   size = retro_serialize_size();
+   s1 = (unsigned char *)calloc(1, size);
+   s2 = (unsigned char *)calloc(1, size);
+   if (!size || !retro_serialize(s1, size)) { printf("FAIL: save\n"); return 2; }
+   for (pass = 0; pass < 2; pass++)
+   {
+      if (pass == 1)
+      {
+         if (!retro_unserialize(s1, size)) { printf("FAIL: load state\n"); return 2; }
+         if (!retro_serialize(s2, size)) { printf("FAIL: save after load\n"); return 2; }
+      }
+      for (at = 0; at < span; at++)
+      {
+         acc_a = 2166136261u;
+         retro_run();
+         ahash[pass][at] = acc_a;
+         /* STATE_REPLAY_SNAP=n: the state after frame n of each pass */
+         if (getenv("STATE_REPLAY_SNAP") && at == atoi(getenv("STATE_REPLAY_SNAP")))
+         {
+            static unsigned char *snap[2];
+            size_t zs = retro_serialize_size(), k, runs = 0;
+            snap[pass] = (unsigned char *)calloc(1, zs);
+            retro_serialize(snap[pass], zs);
+            if (pass == 1)
+               for (k = 0; k < zs && runs < 40; k++)
+                  if (snap[0][k] != snap[1][k])
+                  {
+                     size_t j = k;
+                     while (j < zs && (snap[0][j] != snap[1][j] || (j + 8 < zs && memcmp(snap[0] + j, snap[1] + j, 8))))
+                        j++;
+                     printf("  snap %d: bytes %lu..%lu differ\n", at, (unsigned long)k, (unsigned long)(j - 1));
+                     runs++;
+                     k = j;
+                  }
+         }
+      }
+   }
+   for (i = 0; i < size; i++)
+      if (s1[i] != s2[i])
+      {
+         if (first < 0) first = (long)i;
+         differ++;
+      }
+   /* where: the first few runs of bytes that differ */
+   {
+      int runs = 0;
+      for (i = 0; i < size && runs < 12; i++)
+         if (s1[i] != s2[i])
+         {
+            size_t j = i;
+            while (j < size && (s1[j] != s2[j] || (j + 8 < size && memcmp(s1 + j, s2 + j, 8))))
+               j++;
+            printf("  bytes %lu..%lu differ\n", (unsigned long)i, (unsigned long)(j - 1));
+            runs++;
+            i = j;
+         }
+   }
+   {
+      int nv = 0, na = 0, lv = -1, la = -1;
+      for (f = 0; f < span; f++)
+      {
+         if (vhash[0][f] != vhash[1][f]) { if (bad_v < 0) bad_v = f; nv++; lv = f; }
+         if (ahash[0][f] != ahash[1][f]) { if (bad_a < 0) bad_a = f; na++; la = f; }
+      }
+      if (getenv("STATE_REPLAY_LIST"))
+         for (f = 0; f < span; f++)
+            if (vhash[0][f] != vhash[1][f])
+            {
+               int g, same = -1;
+               /* is it another frame of the saved run, shown early or late? */
+               for (g = f - 4; g <= f + 4; g++)
+                  if (g >= 0 && g < span && vhash[0][g] == vhash[1][f])
+                     same = g;
+               if (same >= 0) printf("%d(=%d) ", f, same); else printf("%d ", f);
+            }
+      if (nv || na)
+         printf("  picture: %d frames differ, the last %d; sound: %d, the last %d\n", nv, lv, na, la);
+   }
+   printf("state %lu bytes; saved again after a load: %ld differ", (unsigned long)size, differ);
+   if (first >= 0) printf(" (first at %ld)", first);
+   printf("\n%d frames after the load: picture ", span);
+   if (bad_v < 0) printf("the same"); else printf("differs from frame %d", bad_v);
+   printf(", sound ");
+   if (bad_a < 0) printf("the same\n"); else printf("differs from frame %d\n", bad_a);
+   /* the picture always counts; the sound and the bytes with "strict" */
+   if (bad_v >= 0 || (strict && (differ || bad_a >= 0)))
+   {
+      printf("FAIL\n");
+      rc = 1;
+   }
+   else
+      printf("state replay: ok\n");
+   retro_unload_game();
+   retro_deinit();
+   free(s1); free(s2);
+   return rc;
+}

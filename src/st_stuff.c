@@ -1965,3 +1965,38 @@ void ST_Init(void)
 {
   ST_loadData();
 }
+
+/* What the face is doing, for a save state: a loaded state shows the
+ * face the saved run went on to show. */
+void ST_FaceSave(int *out)
+{
+  int i;
+  out[0] = st_oldhealth;
+  out[1] = st_oldarmour;
+  out[2] = st_facecount;
+  out[3] = st_faceindex;
+  out[4] = st_randomnumber;
+  out[5] = st_face_lastattackdown;
+  out[6] = st_face_priority;
+  for (i = 0; i < NUMWEAPONS; i++)
+    out[7 + i] = oldweaponsowned[i];
+}
+
+void ST_FaceLoad(const int *in)
+{
+  int i;
+  st_oldhealth           = in[0];
+  st_oldarmour           = in[1];
+  st_facecount           = in[2];
+  st_faceindex           = in[3];
+  st_randomnumber        = in[4];
+  st_face_lastattackdown = in[5];
+  st_face_priority       = in[6];
+  for (i = 0; i < NUMWEAPONS; i++)
+    oldweaponsowned[i] = in[7 + i];
+  /* the palette in use is worked out again from the loaded player, now:
+   * the frame before the next tic is drawn with it too */
+  st_palette = -1;
+  if (gamestate == GS_LEVEL && plyr)
+    ST_doPaletteStuff();
+}

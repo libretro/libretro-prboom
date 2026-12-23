@@ -49,6 +49,7 @@ extern fixed_t focallength;
 #define POLY_MAX 96
 #define WELD_MAP   0.75   /* reach of a map vertex */
 #define WELD_OWN   0.05   /* reach of another polygon's corner */
+#define WELD_SAME  (1.0 / 64.0) /* two map vertices this near are one */
 #define SNAP_SEG   2.0    /* reach of the end of one of a leaf's own segs */
 #define ADOPT_END  3.0    /* a leaf corner this near a seg end it lacks is that end */
 
@@ -73,6 +74,8 @@ static unsigned char *seg_po;
  * every height one of them has there, so the walls around a vertex
  * share their vertical edges piece for piece */
 static int *vs_first, *vs_sec;
+/* where the mesh has each map vertex: walls stand there */
+static float *vert_xy;
 static int    sub_xy_n, sub_xy_cap;
 static unsigned *sec_stamp;
 static unsigned  stamp;
@@ -220,6 +223,12 @@ static void fin_room(int n)
    fin_t    = (double *)realloc(fin_t, sizeof(double) * (size_t)fin_cap);
 }
 
+/* how far off an edge a corner may lie and still be taken as on it */
+static double fin_reach = WELD_MAP + 0.01;
+/* corners an edge takes although they lie further off than that: the
+ * mesh already has the two edges that go round by them (sub_close) */
+static int *force_a, *force_b, *force_c, force_n, force_cap;
+
 /* the corners lying on a-b, in order along it; returns how many */
 static int fin_edge(const weld_t *w, int a, int b, int room)
 {
@@ -238,12 +247,12 @@ static int fin_edge(const weld_t *w, int a, int b, int room)
       double t = u0; u0 = u1; u1 = t;
       t = v0; v0 = v1; v1 = t;
    }
-   cu0 = weld_cell(u0 - 1.0, EDGE_CELL);
-   cu1 = weld_cell(u1 + 1.0, EDGE_CELL);
+   cu0 = weld_cell(u0 - fin_reach - 0.5, EDGE_CELL);
+   cu1 = weld_cell(u1 + fin_reach + 0.5, EDGE_CELL);
    for (cu = cu0; cu <= cu1; cu++)
    {
       /* the stretch of the edge inside this column of cells */
-      double ua = cu * EDGE_CELL - 1.0, ub = (cu + 1) * EDGE_CELL + 1.0;
+      double ua = cu * EDGE_CELL - fin_reach - 0.5, ub = (cu + 1) * EDGE_CELL + fin_reach + 0.5;
       double va, vb;
       int cv, cv0, cv1;
       if (ua < u0) ua = u0;
@@ -258,8 +267,8 @@ static int fin_edge(const weld_t *w, int a, int b, int room)
          va = v0; vb = v1;
       }
       if (va > vb) { double t = va; va = vb; vb = t; }
-      cv0 = weld_cell(va - 1.0, EDGE_CELL);
-      cv1 = weld_cell(vb + 1.0, EDGE_CELL);
+      cv0 = weld_cell(va - fin_reach - 0.5, EDGE_CELL);
+      cv1 = weld_cell(vb + fin_reach + 0.5, EDGE_CELL);
       for (cv = cv0; cv <= cv1; cv++)
       {
          int cx = steep ? cv : cu, cy = steep ? cu : cv, id;
@@ -272,11 +281,11 @@ static int fin_edge(const weld_t *w, int a, int b, int room)
             if (weld_cell(w->x[id], EDGE_CELL) != cx || weld_cell(w->y[id], EDGE_CELL) != cy)
                continue;
             t = (px * ex + py * ey) / len2;
-            if (t * len < 0.02 || (1.0 - t) * len < 0.02)
+            if (t * len < 1e-4 || (1.0 - t) * len < 1e-4)
                continue;
             d = fabs(px * ey - py * ex) / len;
             /* a welded corner swings its edges by up to the weld's reach */
-            if (d > WELD_MAP + 0.01)
+            if (d > fin_reach)
                continue;
             for (i = 0; i < n; i++)
                if (fin_cand[i] == id)
@@ -331,6 +340,28 @@ static int ring_join(const weld_t *w, int n)
       fin_room(m + 1024);
       fin_out[m++] = a;
       c = fin_edge(w, a, b, fin_cap - m - 8);
+      for (k = 0; k < force_n; k++)
+      {
+         int fc = w->rep[force_c[k]], j;
+         double ex, ey, t;
+         if (w->rep[force_a[k]] != a || w->rep[force_b[k]] != b || fc == a || fc == b)
+            continue;
+         for (j = 0; j < c; j++)
+            if (fin_cand[j] == fc)
+               break;
+         if (j < c || c >= fin_cap - m - 8)
+            continue;
+         ex = w->x[b] - w->x[a]; ey = w->y[b] - w->y[a];
+         t  = ((w->x[fc] - w->x[a]) * ex + (w->y[fc] - w->y[a]) * ey) / (ex * ex + ey * ey + 1e-30);
+         for (j = c; j > 0 && fin_t[j - 1] > t; j--)
+         {
+            fin_t[j] = fin_t[j - 1];
+            fin_cand[j] = fin_cand[j - 1];
+         }
+         fin_t[j] = t;
+         fin_cand[j] = fc;
+         c++;
+      }
       for (k = 0; k < c; k++)
          fin_out[m++] = fin_cand[k];
    }
@@ -393,8 +424,9 @@ static void sub_fill(const weld_t *w, int num, const int *ring, int m)
    }
 }
 
-#define MESH_ROUNDS 6    /* passes at zipping the mesh up */
+#define MESH_ROUNDS 16   /* passes at zipping the mesh up */
 #define ZIP_REACH  4.0   /* two ends of a crack this near are one corner */
+#define ZIP_MAP    1.5   /* two map vertices this near, at a crack, are one place */
 #define ZIP_SEG    32.0  /* a corner on a seg's line this near its loose end is that end */
 #define GAP_MAX   48     /* corners in one gap */
 #define POCKET_MAX 384.0 /* how far apart the two sides of a pocket may be */
@@ -414,7 +446,7 @@ static int sub_close(weld_t *w, const int *vid, const int *fr,
    int zipped = 0;
    unsigned esize = 1024, emask, ssize = 1024, smask;
    int *ea, *eb, *ewall, *sa, *sb;
-   int *oa, *ob, *osub, *onext, *ohead;
+   int *oa, *ob, *osub, *onext, *ohead, *adj, *adj_first;
    char *oused;
    int total = 0, no = 0, num, i, k, pass;
 
@@ -458,6 +490,23 @@ static int sub_close(weld_t *w, const int *vid, const int *fr,
          unsigned h = edge_slot(ea, eb, emask, a, b);
          ea[h] = a; eb[h] = b;
       }
+
+   /* where each corner's edges lead */
+   adj_first = (int *)calloc((size_t)w->n + 2, sizeof(int));
+   adj       = (int *)malloc(sizeof(int) * (size_t)(total + 1));
+   for (num = 0; num < numsubsectors; num++)
+      for (i = 0; i < fr_count[num]; i++)
+         adj_first[fr[fr_first[num] + i] + 1]++;
+   for (i = 0; i < w->n; i++)
+      adj_first[i + 1] += adj_first[i];
+   {
+      int *fill = (int *)malloc(sizeof(int) * (size_t)(w->n + 1));
+      memcpy(fill, adj_first, sizeof(int) * (size_t)(w->n + 1));
+      for (num = 0; num < numsubsectors; num++)
+         for (i = 0; i < fr_count[num]; i++)
+            adj[fill[fr[fr_first[num] + i]]++] = fr[fr_first[num] + (i + 1) % fr_count[num]];
+      free(fill);
+   }
 
    /* The segs along the mesh.  Every corner the mesh has on a seg's line
     * between its ends is found (fin_edge); a ring edge joining two of
@@ -792,6 +841,56 @@ static int sub_close(weld_t *w, const int *vid, const int *fr,
          int j, e1, e2;
          if (ea[edge_slot(ea, eb, emask, ob[i], oa[i])] >= 0)
             continue;
+         /* an edge no longer than that is itself one corner */
+         {
+            int p = oa[i], q = ob[i];
+            double dx, dy;
+            while (w->rep[p] != p) p = w->rep[p];
+            while (w->rep[q] != q) q = w->rep[q];
+            dx = w->x[p] - w->x[q]; dy = w->y[p] - w->y[q];
+            if (p != q && dx * dx + dy * dy <= ZIP_MAP * ZIP_MAP)
+            {
+               if ((p >= w->n_map && q < w->n_map)
+                     || ((p >= w->n_map) == (q >= w->n_map) && q < p))
+                  w->rep[p] = q;
+               else
+                  w->rep[q] = p;
+               zipped++;
+               continue;
+            }
+         }
+         /* the mesh goes from one end to the other by way of a corner
+          * just off the edge: the edge goes that way too */
+         {
+            int c, found = 0;
+            double ax = w->x[oa[i]], ay = w->y[oa[i]];
+            double ex = w->x[ob[i]] - ax, ey = w->y[ob[i]] - ay;
+            double el = sqrt(ex * ex + ey * ey);
+            for (c = adj_first[ob[i]]; c < adj_first[ob[i] + 1] && !found && el > 0.0; c++)
+            {
+               int v = adj[c];
+               double px = w->x[v] - ax, py = w->y[v] - ay;
+               if (v == oa[i] || ea[edge_slot(ea, eb, emask, v, oa[i])] < 0)
+                  continue;
+               if (fabs(px * ey - py * ex) / el > SNAP_SEG)
+                  continue;
+               if (force_n == force_cap)
+               {
+                  force_cap = force_cap * 2 + 64;
+                  force_a = (int *)realloc(force_a, sizeof(int) * (size_t)force_cap);
+                  force_b = (int *)realloc(force_b, sizeof(int) * (size_t)force_cap);
+                  force_c = (int *)realloc(force_c, sizeof(int) * (size_t)force_cap);
+               }
+               force_a[force_n] = oa[i];
+               force_b[force_n] = ob[i];
+               force_c[force_n] = v;
+               force_n++;
+               zipped++;
+               found = 1;
+            }
+            if (found)
+               continue;
+         }
          for (j = 0; j < no; j++)
          {
             if (j == i || ea[edge_slot(ea, eb, emask, ob[j], oa[j])] >= 0)
@@ -803,13 +902,17 @@ static int sub_close(weld_t *w, const int *vid, const int *fr,
                   double dx, dy;
                   while (w->rep[p] != p) p = w->rep[p];
                   while (w->rep[q] != q) q = w->rep[q];
-                  if (p == q || (p < w->n_map && q < w->n_map))
+                  if (p == q)
                      continue;
                   dx = w->x[p] - w->x[q]; dy = w->y[p] - w->y[q];
-                  if (dx * dx + dy * dy > ZIP_REACH * ZIP_REACH)
+                  /* two of the map's own vertices only when they all but
+                   * coincide: a node builder's copy beside the original */
+                  if (dx * dx + dy * dy > (p < w->n_map && q < w->n_map
+                           ? ZIP_MAP * ZIP_MAP : ZIP_REACH * ZIP_REACH))
                      continue;
-                  /* the map's vertex stays; of two corners, the first */
-                  if (p >= w->n_map && (q < w->n_map || q < p))
+                  /* the map's vertex stays; of two alike, the first */
+                  if ((p >= w->n_map && q < w->n_map)
+                        || ((p >= w->n_map) == (q >= w->n_map) && q < p))
                      w->rep[p] = q;
                   else
                      w->rep[q] = p;
@@ -839,10 +942,29 @@ static int sub_close(weld_t *w, const int *vid, const int *fr,
          }
          if (!map_inside(mx + nx * 0.75, my + ny * 0.75))
             continue;
+         /* nor is it a hole when the leaf the BSP gives the far side has
+          * a polygon lying over it: two leaves overlapping in a sliver */
+         {
+            double px = mx + nx * 0.1, py = my + ny * 0.1;
+            int q = (int)(R_PointInSubsector((fixed_t)(px * 65536.0),
+                     (fixed_t)(py * 65536.0)) - subsectors);
+            int in = 0, j;
+            if (q >= 0 && q < numsubsectors)
+               for (k = 0, j = fr_count[q] - 1; k < fr_count[q]; j = k++)
+               {
+                  double x1 = w->x[fr[fr_first[q] + k]], y1 = w->y[fr[fr_first[q] + k]];
+                  double x2 = w->x[fr[fr_first[q] + j]], y2 = w->y[fr[fr_first[q] + j]];
+                  if ((y1 > py) != (y2 > py)
+                        && px < x1 + (py - y1) * (x2 - x1) / (y2 - y1))
+                     in = !in;
+               }
+            if (in)
+               continue;
+         }
          hw_mesh_open++;
       }
 
-   free(ea); free(eb); free(ewall); free(sa); free(sb);
+   free(ea); free(eb); free(ewall); free(sa); free(sb); free(adj); free(adj_first);
    free(oa); free(ob); free(osub); free(onext); free(ohead); free(oused);
    return zipped;
 }
@@ -883,10 +1005,20 @@ static void sub_finish(void)
    {
       double x = vertexes[i].x / 65536.0, y = vertexes[i].y / 65536.0;
       int id;
-      for (id = w.head_fine[weld_hash(weld_cell(x, FINE_CELL), weld_cell(y, FINE_CELL), w.mask)];
-            id >= 0; id = w.next_fine[id])
-         if (w.x[id] == x && w.y[id] == y)
-            break;
+      /* a node builder's copy of a vertex can sit a fraction off it */
+      int cx = weld_cell(x, FINE_CELL), cy = weld_cell(y, FINE_CELL), ix, iy;
+      id = -1;
+      for (iy = cy - 1; iy <= cy + 1 && id < 0; iy++)
+         for (ix = cx - 1; ix <= cx + 1 && id < 0; ix++)
+         {
+            int c;
+            for (c = w.head_fine[weld_hash(ix, iy, w.mask)]; c >= 0; c = w.next_fine[c])
+               if (fabs(w.x[c] - x) <= WELD_SAME && fabs(w.y[c] - y) <= WELD_SAME)
+               {
+                  id = c;
+                  break;
+               }
+         }
       vid[i] = id >= 0 ? id : weld_add(&w, x, y);
    }
    w.n_map = w.n;
@@ -1102,12 +1234,22 @@ static void sub_finish(void)
    }
    }
    free(fr); free(fr_first); free(fr_count); free(rg_first); free(rg_count);
+   vert_xy = (float *)malloc(sizeof(float) * 2 * ((size_t)numvertexes + 1));
+   for (i = 0; i < numvertexes; i++)
+   {
+      int r = vid[i];
+      while (w.rep[r] != r) r = w.rep[r];
+      vert_xy[i * 2]     = (float)w.x[r];
+      vert_xy[i * 2 + 1] = (float)w.y[r];
+   }
 
    free(w.x); free(w.y); free(w.rep); free(w.next_fine); free(w.next_edge);
    free(w.head_fine); free(w.head_edge); free(pt_id); free(vid); free(used); free(rg);
    free(raw_xy);   raw_xy = NULL;  raw_n = raw_cap = 0;
    free(fin_ring); free(fin_out); free(fin_cand); free(fin_t);
    fin_ring = fin_out = fin_cand = NULL; fin_t = NULL; fin_cap = 0;
+   free(force_a); free(force_b); free(force_c);
+   force_a = force_b = force_c = NULL; force_n = force_cap = 0;
 }
 
 /* --- node boxes --------------------------------------------------------
@@ -1276,6 +1418,7 @@ void HW_SceneFree(void)
    free(seg_split_first); seg_split_first = NULL;
    free(seg_split_count); seg_split_count = NULL;
    free(seg_po);       seg_po = NULL;
+   free(vert_xy);      vert_xy = NULL;
    free(vs_first);     vs_first = NULL;
    free(vs_sec);       vs_sec = NULL;
    free(split_xy);     split_xy = NULL; split_n = split_cap = 0;
@@ -1867,6 +2010,12 @@ static void hw_seg(hw_ctx_t *c, const seg_t *seg, const sector_t *front)
       w.v2 = (int)(seg->v2 - vertexes);
       if (w.v1 < 0 || w.v1 >= numvertexes) w.v1 = -1;
       if (w.v2 < 0 || w.v2 >= numvertexes) w.v2 = -1;
+      /* the wall stands where the mesh has its ends */
+      if (w.v1 >= 0 && w.v2 >= 0 && vert_xy)
+      {
+         w.x1 = vert_xy[w.v1 * 2]; w.y1 = vert_xy[w.v1 * 2 + 1];
+         w.x2 = vert_xy[w.v2 * 2]; w.y2 = vert_xy[w.v2 * 2 + 1];
+      }
    }
    rowoff = HW_F(side->rowoffset);
 

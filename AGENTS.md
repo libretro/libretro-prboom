@@ -83,8 +83,10 @@ list of batches; a renderer (`hw_gl.c`, `hw_vk.c`, `hw_d3d9.c`,
   the map's vertices, gives an edge every corner that lies on it and
   stores each polygon as a fan around its middle; `sub_close` then checks
   that every edge is answered by a neighbour's or lies along a one-sided
-  wall, zips up what is not (two corners a step apart taken for one) and
-  closes what is left with fans of its own. A wall is drawn through the
+  wall, zips up what is not (two corners a step apart taken for one, an
+  edge sent round by a corner the mesh already goes round by) and closes
+  what is left with fans of its own. Walls stand where the mesh has their
+  ends (`vert_xy`), not where the map's vertex table has them. A wall is drawn through the
   mesh's corners along its seg (`seg_split`) and has a vertex at every
   height the sectors at its ends have (`hw_heights`), so no surface has a
   vertex in the middle of another's edge. The walk tests boxes made from

@@ -209,6 +209,18 @@ void U_UpdateZAnims(void)
   }
 }
 
+/* the hardware renderers make every frame's texture at a level load:
+ * animation i's frames, or 0 past the last */
+int U_HWZAnim(int i, int *istexture, const int **frames, int *num)
+{
+  if (i < 0 || i >= num_zanims)
+    return 0;
+  *istexture = zanims[i].istexture;
+  *frames    = zanims[i].frames;
+  *num       = zanims[i].numframes;
+  return 1;
+}
+
 void U_FreeZAnims(void)
 {
   free(zanims);

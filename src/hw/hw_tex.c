@@ -35,8 +35,10 @@ extern const uint8_t gammatable[5 * 256];
 /* p_spec.c, p_switch.c */
 int P_HWAnimRange(int i, int *istexture, int *base, int *num);
 int P_HWSwitchTexture(int i);
+int U_HWZAnim(int i, int *istexture, const int **frames, int *num);
 
 #define HW_FLAT_EXTRA 4096
+#define HW_FLATS_ALL  2048   /* a WAD with no more flats than this has all of them made at a load */
 
 static hw_texinfo_t *wall_tab, *flat_tab, *lump_tab;
 static unsigned *wall_bright, *flat_bright;      /* handles, by number */
@@ -594,6 +596,12 @@ void HW_TexLevel(void)
       hw_make_wall(texturetranslation[sides[i].midtexture]);
       hw_make_wall(texturetranslation[sides[i].bottomtexture]);
    }
+   /* A sector's flat can be changed by a script or a line at any time,
+    * to one no sector starts with.  Flats are small: a WAD with a usual
+    * number of them has them all made now. */
+   if (numflats <= HW_FLATS_ALL)
+      for (i = 0; i < flat_n && i < numflats; i++)
+         hw_make_flat(i);
    for (i = 0; i < numsectors; i++)
    {
       hw_make_flat(flattranslation[sectors[i].floorpic]);
@@ -632,6 +640,28 @@ void HW_TexLevel(void)
             hw_make_wall(base + j);
          else
             hw_make_flat(base + j);
+      }
+   }
+   /* and the ones an ANIMDEFS animation will */
+   {
+      const int *fr;
+      for (i = 0; U_HWZAnim(i, &istexture, &fr, &num); i++)
+      {
+         int used = 0;
+         for (j = 0; j < num && !used; j++)
+         {
+            if (istexture)
+               used = fr[j] > 0 && fr[j] < wall_n && wall_tab[fr[j]].handle;
+            else
+               used = fr[j] >= 0 && fr[j] < flat_n && flat_tab[fr[j]].handle;
+         }
+         for (j = 0; j < num && used; j++)
+         {
+            if (istexture)
+               hw_make_wall(fr[j]);
+            else
+               hw_make_flat(fr[j]);
+         }
       }
    }
    for (i = 0; (j = P_HWSwitchTexture(i)) >= 0; i += 2)

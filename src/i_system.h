@@ -38,11 +38,12 @@ extern int ms_to_next_tick;
 dbool   I_StartDisplay(void);
 void I_EndDisplay(void);
 
-/* High-resolution wall-clock in microseconds (libretro perf interface),
- * for the optional -DPRBOOM_RENDER_PROFILE render profiler. */
+#ifdef PRBOOM_RENDER_PROFILE
+/* Microseconds from the frontend's perf interface, for the render
+ * profiler (RENDER_PROFILE=1) only. */
 double I_RenderProfileUsec(void);
+#endif
 
-unsigned long I_GetRandomTimeSeed(void); /* cphipps */
 /* cphipps - I_SigString
  * Returns a string describing a signal number
  */

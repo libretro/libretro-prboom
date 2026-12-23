@@ -126,12 +126,12 @@ static sp_size_t   au_r;             /* caller */
 static sp_size_t   sp_target;        /* caller: the worker may produce up to here */
 static sp_int_t    sp_epoch_req;     /* caller */
 static sp_int_t    sp_epoch_ack;     /* worker */
+static sp_size_t   au_mark;          /* worker: au_w when it took sp_epoch_ack */
 static sp_int_t    sp_ready;         /* worker: firmware is up */
 static sp_int_t    sp_quit;
 #ifdef SC55_THREADED
 static sthread_t         *sp_thread;
 static retro_eventcount_t sp_ec_work;
-static retro_eventcount_t sp_ec_ack;
 static int                sp_ec_up;
 #endif
 
@@ -165,6 +165,13 @@ static unsigned       sp_eventpos;
 static double         sp_spmc;
 static double         sp_next_time;   /* output frame of the next event */
 static size_t         sp_consumed;    /* frames handed to the mixer this epoch */
+/* A flush the worker has yet to take up: what is queued meanwhile waits
+ * here, so the worker's emptying of the event ring cannot take it. */
+static int            sp_flushing;
+static sp_event_t    *ev_stage;
+static size_t         ev_staged;
+static size_t         sp_stage_target;
+static int            sp_stage_has_target;
 static size_t         sp_lead;
 static uint32_t       sp_dither = 0x9e3779b9u;
 static int            sp_announced;   /* "ready" has been logged */
@@ -348,7 +355,8 @@ static int eng_boot_slice(size_t native_frames)
 }
 
 /* Take up a flush the caller asked for.  Returns non-zero if one was
- * taken. */
+ * taken.  The caller does not wait for this: au_mark tells it which
+ * audio is older than the flush. */
 static int eng_check_epoch(void)
 {
    int req = SP_LOAD_INT(&sp_epoch_req);
@@ -357,10 +365,8 @@ static int eng_check_epoch(void)
    SP_STORE_SIZE(&ev_r, SP_LOAD_SIZE(&ev_w));
    eng_out_pos = 0;
    eng_epoch   = req;
+   SP_STORE_SIZE(&au_mark, SP_LOAD_SIZE(&au_w));
    SP_STORE_INT(&sp_epoch_ack, req);
-#ifdef SC55_THREADED
-   retro_eventcount_notify(&sp_ec_ack);
-#endif
    return 1;
 }
 
@@ -1269,7 +1275,6 @@ static void sp_close(void)
    if (sp_ec_up)
    {
       retro_eventcount_free(&sp_ec_work);
-      retro_eventcount_free(&sp_ec_ack);
       sp_ec_up = 0;
    }
 #endif
@@ -1279,6 +1284,7 @@ static void sp_close(void)
    free(eng_hist);
    free(eng_native);
    free(ev_ring);
+   free(ev_stage);
    free(au_ring);
    free(sp_hist);
    sp_hist    = NULL;
@@ -1287,6 +1293,7 @@ static void sp_close(void)
    eng_hist   = NULL;
    eng_native = NULL;
    ev_ring    = NULL;
+   ev_stage   = NULL;
    au_ring    = NULL;
    sp_open_ok   = 0;
    sp_announced = 0;
@@ -1318,9 +1325,10 @@ static int sp_open(void)
    eng_hist   = (float*)malloc((size_t)(eng_step * SC55_BLOCK + SC55_TAPS
                + SC55_NATIVE_MAX + 16) * 2 * sizeof(float));
    ev_ring    = (sp_event_t*)calloc(SC55_EVENT_RING, sizeof(sp_event_t));
+   ev_stage   = (sp_event_t*)calloc(SC55_EVENT_RING, sizeof(sp_event_t));
    au_ring    = (float*)calloc(SC55_AUDIO_RING * 2, sizeof(float));
    sp_hist    = (float*)calloc(SC55_HISTORY * 2, sizeof(float));
-   if (!eng_native || !eng_hist || !ev_ring || !au_ring || !sp_hist
+   if (!eng_native || !eng_hist || !ev_ring || !ev_stage || !au_ring || !sp_hist
          || !eng_build_kernel())
    {
       lprintf(LO_WARN, "%s: could not start the unit, playing Adlib instead.\n", sp_unit->tag);
@@ -1335,20 +1343,17 @@ static int sp_open(void)
    SP_STORE_SIZE(&sp_target, 0);
    SP_STORE_INT(&sp_epoch_req, 0);
    SP_STORE_INT(&sp_epoch_ack, 0);
+   SP_STORE_SIZE(&au_mark, 0);
    SP_STORE_INT(&sp_ready, 0);
    SP_STORE_INT(&sp_quit, 0);
    sp_consumed = 0;
+   sp_flushing = 0;
+   ev_staged   = 0;
+   sp_stage_has_target = 0;
 
 #ifdef SC55_THREADED
    if (!retro_eventcount_init(&sp_ec_work))
    {
-      lprintf(LO_WARN, "%s: could not start the unit, playing Adlib instead.\n", sp_unit->tag);
-      sp_close();
-      return 0;
-   }
-   if (!retro_eventcount_init(&sp_ec_ack))
-   {
-      retro_eventcount_free(&sp_ec_work);
       lprintf(LO_WARN, "%s: could not start the unit, playing Adlib instead.\n", sp_unit->tag);
       sp_close();
       return 0;
@@ -1402,6 +1407,18 @@ static void sp_post(size_t time, const unsigned char *bytes, size_t len)
       sp_event_t *ev;
       size_t n = len < sizeof(ev->data) ? len : sizeof(ev->data);
 
+      if (sp_flushing)
+      {
+         if (ev_staged >= SC55_EVENT_RING)
+            return;
+         ev       = &ev_stage[ev_staged++];
+         ev->time = time;
+         ev->len  = (unsigned char)n;
+         memcpy(ev->data, bytes, n);
+         bytes += n;
+         len   -= n;
+         continue;
+      }
       if (w - r >= SC55_EVENT_RING)
          return;  /* the worker is far behind; drop rather than block */
       ev       = &ev_ring[w & (SC55_EVENT_RING - 1)];
@@ -1479,41 +1496,65 @@ static void sp_reset_channels(size_t time)
    }
 }
 
-/* Empty both queues and start the frame count again.  The worker is
- * told to stop producing first, so nothing of the old epoch arrives
- * after the audio ring has been cleared. */
+/* How far the worker may produce; held back with the events while a
+ * flush is outstanding, so they reach the unit first. */
+static void sp_set_target(size_t target)
+{
+   if (sp_flushing)
+   {
+      sp_stage_target     = target;
+      sp_stage_has_target = 1;
+      return;
+   }
+   SP_STORE_SIZE(&sp_target, target);
+   sp_wake();
+}
+
+/* Finish a flush once the worker has taken it up: drop the audio it
+ * had queued before, hand over what was queued since.  Returns non-zero
+ * when no flush is outstanding; never waits. */
+static int sp_settle(void)
+{
+   size_t w, i;
+
+   if (!sp_flushing)
+      return 1;
+   if (SP_LOAD_INT(&sp_epoch_ack) != SP_LOAD_INT(&sp_epoch_req))
+      return 0;
+   SP_STORE_SIZE(&au_r, SP_LOAD_SIZE(&au_mark));
+   /* The worker emptied the event ring as it took the flush. */
+   w = SP_LOAD_SIZE(&ev_w);
+   for (i = 0; i < ev_staged; i++)
+      ev_ring[(w + i) & (SC55_EVENT_RING - 1)] = ev_stage[i];
+   SP_STORE_SIZE(&ev_w, w + ev_staged);
+   ev_staged   = 0;
+   sp_flushing = 0;
+   if (sp_stage_has_target)
+      SP_STORE_SIZE(&sp_target, sp_stage_target);
+   sp_stage_has_target = 0;
+   sp_wake();
+   return 1;
+}
+
+/* Empty both queues and start the frame count again.  The worker takes
+ * the flush up within a block of work; until it has, sp_settle keeps
+ * the old epoch's audio from the mixer and the new one's events here. */
 static void sp_flush(void)
 {
    int req = SP_LOAD_INT(&sp_epoch_req) + 1;
 
    SP_STORE_SIZE(&sp_target, 0);
    SP_STORE_INT(&sp_epoch_req, req);
+   sp_flushing         = 1;
+   ev_staged           = 0;
+   sp_stage_has_target = 0;
+   sp_consumed         = 0;
 #ifdef SC55_THREADED
-   {
-      int tries;
-      retro_eventcount_notify(&sp_ec_work);
-      /* The worker acknowledges within one block of work.  The wait is
-       * bounded all the same: a stuck worker costs the music, not the
-       * game. */
-      for (tries = 0; tries < 20; tries++)
-      {
-         int key;
-         if (SP_LOAD_INT(&sp_epoch_ack) == req)
-            break;
-         key = retro_eventcount_prepare_wait(&sp_ec_ack);
-         if (SP_LOAD_INT(&sp_epoch_ack) == req)
-         {
-            retro_eventcount_cancel_wait(&sp_ec_ack);
-            break;
-         }
-         retro_eventcount_commit_wait_timeout(&sp_ec_ack, key, 25000);
-      }
-   }
+   retro_eventcount_notify(&sp_ec_work);
 #else
    eng_check_epoch();
 #endif
-   SP_STORE_SIZE(&au_r, SP_LOAD_SIZE(&au_w));
-   sp_consumed = 0;
+   sp_settle();
 }
 
 /* ---- sequencer ------------------------------------------------------ */
@@ -1692,8 +1733,7 @@ static void sp_stop(void)
       /* Drop what was queued and silence the unit now. */
       sp_flush();
       sp_all_notes_off(0);
-      SP_STORE_SIZE(&sp_target, sp_lead);
-      sp_wake();
+      sp_set_target(sp_lead);
    }
 }
 
@@ -1744,6 +1784,8 @@ static unsigned sp_pull_new(float *dest, unsigned n)
       sp_announced = 1;
       lprintf(LO_INFO, "%s: firmware ready, music starts.\n", sp_unit->tag);
    }
+   if (!sp_settle())
+      return 0;   /* the worker still has the last song's flush to take */
 
    sp_sequence(sp_consumed + n + sp_lead);
    SP_STORE_SIZE(&sp_target, sp_consumed + n + sp_lead);
@@ -1863,6 +1905,8 @@ static void sp_pull(float *dest, unsigned n)
    unsigned i = 0;
 
    memset(dest, 0, (size_t)n * 2 * sizeof(float));
+   if (sp_open_ok)
+      sp_settle();
    if (!sp_open_ok || !sp_playing || sp_paused || !sp_events)
    {
       if (sp_rate > 0)

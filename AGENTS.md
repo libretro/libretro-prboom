@@ -10,6 +10,11 @@ Read the section that covers the code you touch before touching it.
 - **No locks, no sleeps.** Threads hand work over through retro_atomic,
   SPSC rings and eventcount park/wake. No mutex, no spinning, no sleep
   or wall-clock poll: a thread waits on a real event.
+- **No clock.** Time is the frames the frontend runs: the tic counter
+  and `tic_vars`. Nothing reads the host's clock, seeds from it, stamps
+  a file with it or bounds a wait by it; `tools/no_wall_clock.sh` fails
+  a build that does. The render profiler (`RENDER_PROFILE=1`) is the one
+  exception and is absent from a normal build.
 - **Zero-copy.** Content is read in place where it already is - a
   mapping, a decoder's buffer - and lent rather than copied. Every copy
   on a data path is one to remove.
@@ -152,6 +157,8 @@ load a game need an IWAD: `IWAD=<path to freedoom1.wad>`.
   loading and save games, compared session to session.
 - `hdr_negotiate`, `hdr_rolloff` - HDR negotiation and tone mapping.
 - `sc55`, `sc88` - the SC-55 and SC-88 MIDI synths.
+- `sc55_flush` - the synth player's song change, which never waits for
+  its worker; a stand-in unit, so no ROMs.
 - `hw_host` - the hardware renderers, on Mesa's software OpenGL and
   Vulkan drivers: every OpenGL mode and Vulkan draw the demo, nothing is
   made on the draw path, and the upscaler's inputs arrive.

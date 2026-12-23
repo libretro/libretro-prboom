@@ -13,6 +13,9 @@ jobs:
       - name: Build core
         run: make -j$(nproc)
 
+      - name: The core reads no clock
+        run: tools/no_wall_clock.sh prboom_libretro.so
+
       - name: Fetch IWAD
         run: |
           curl -sL -o freedoom.zip \
@@ -26,6 +29,7 @@ jobs:
           make -C tests/same_frames check
           make -C tests/sc55 check
           make -C tests/sc88 check
+          make -C tests/sc55_flush check
 
       - name: Rebuild under ASan/UBSan
         run: |
@@ -47,3 +51,7 @@ jobs:
           make -C tests/sc55 check SAN=address,undefined
           make -C tests/sc88 clean
           make -C tests/sc88 check SAN=address,undefined
+          make -C tests/sc55_flush clean
+          make -C tests/sc55_flush check SAN=address,undefined
+          make -C tests/sc55_flush clean
+          make -C tests/sc55_flush check SAN=thread

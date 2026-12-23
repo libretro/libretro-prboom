@@ -80,6 +80,11 @@ ifeq ($(platform), unix)
    TARGET := $(TARGET_NAME)_libretro$(PLAT).$(EXT)
    fpic := -fPIC
    SHARED := -shared -Wl,--version-script=libretro/link.T -Wl,--no-undefined -Wl,--as-needed
+   # Only what retro_* reaches is linked: the parts of libretro-common
+   # the core never calls (dated filenames, timed waits) and their
+   # clock imports stay out.  tools/no_wall_clock.sh checks the result.
+   CFLAGS += -ffunction-sections -fdata-sections
+   SHARED += -Wl,--gc-sections
    CFLAGS += -std=c99
    CFLAGS += -D_POSIX_C_SOURCE=199309L
    # _DEFAULT_SOURCE: _POSIX_C_SOURCE alone hides madvise()/MADV_DONTNEED,

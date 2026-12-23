@@ -301,6 +301,9 @@ ifneq ($(HAVE_THREADS), 0)
 SOURCES_C += $(LIBRETRO_COMM_DIR)/rthreads/rthreads.c \
 	$(LIBRETRO_COMM_DIR)/rthreads/retro_eventcount.c
 INCFLAGS  += -DHAVE_THREADS
+# A parked thread spins a fixed count first; the eventcount never times
+# its spin against the host's clock.
+INCFLAGS  += -DRETRO_EVENTCOUNT_FIXED_SPIN=256
 endif
 
 endif

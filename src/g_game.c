@@ -2832,7 +2832,7 @@ void G_ReloadDefaults(void)
   // killough 3/31/98, 4/5/98: demo sync insurance
   demo_insurance = default_demo_insurance == 1;
 
-  rngseed += I_GetRandomTimeSeed() + gametic; // CPhipps
+  rngseed += gametic; /* the tic count is the only seed: no clock */
 }
 
 void G_DoNewGame (void)

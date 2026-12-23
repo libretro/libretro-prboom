@@ -11,7 +11,6 @@
 #endif
 #include <errno.h>
 #include <stdarg.h>
-#include <time.h>
 
 #include <libretro.h>
 #include <file/file_path.h>
@@ -157,7 +156,9 @@ void I_UpdateSound(void);
 void M_EndGame(int choice);
 
 retro_log_printf_t log_cb;
+#ifdef PRBOOM_RENDER_PROFILE
 static retro_perf_get_time_usec_t perf_get_time_usec_cb = NULL;
+#endif
 /* Optional raw-MIDI output interface from the frontend, used by the
  * "libretro" MIDI Hardware option (see I_LibretroMidi* in libretro_midiout.c).
  * NULL when the frontend exposes no MIDI interface or MIDI output is
@@ -846,25 +847,16 @@ static char *FindFileInDir(const char* dir, const char* wfname, const char* ext)
 
 static bool libretro_supports_bitmasks = false;
 
-/* High-resolution wall-clock in microseconds for the optional render
- * profiler, sourced from the libretro perf interface.  Returns 0.0 if the
- * frontend did not provide a perf interface. */
+#ifdef PRBOOM_RENDER_PROFILE
+/* The profiler's clock: the frontend's perf interface.  Built only with
+ * RENDER_PROFILE=1; a normal build reads no clock at all. */
 double I_RenderProfileUsec(void)
 {
    if (perf_get_time_usec_cb)
       return (double)perf_get_time_usec_cb();
-#if defined(CLOCK_MONOTONIC) && !defined(_WIN32)
-   {
-      /* Fallback when the frontend exposes no perf interface (e.g. a
-       * headless test harness): use the monotonic clock directly so the
-       * compile-time render profiler still produces real numbers. */
-      struct timespec ts;
-      if (clock_gettime(CLOCK_MONOTONIC, &ts) == 0)
-         return (double)ts.tv_sec * 1000000.0 + (double)ts.tv_nsec / 1000.0;
-   }
-#endif
    return 0.0;
 }
+#endif
 
 /* Raw-MIDI output bridge for the "libretro" MIDI Hardware player
  * (libretro_midiout.c).  These thin wrappers hide the frontend
@@ -952,15 +944,16 @@ void retro_init(void)
    }
 #endif
 
+#ifdef PRBOOM_RENDER_PROFILE
    {
-      /* Optional: high-resolution timer for the compile-time render
-       * profiler (I_RenderProfileUsec).  Harmless if unsupported. */
+      /* the render profiler's timer */
       struct retro_perf_callback perf;
       if (environ_cb(RETRO_ENVIRONMENT_GET_PERF_INTERFACE, &perf))
          perf_get_time_usec_cb = perf.get_time_usec;
       else
          perf_get_time_usec_cb = NULL;
    }
+#endif
 
    {
       /* Optional: raw-MIDI output interface for the "libretro" MIDI
@@ -4523,15 +4516,6 @@ dbool   I_StartDisplay(void)
 void I_EndDisplay(void)
 {
    InDisplay = false;
-}
-
-/*
-* I_GetRandomTimeSeed
-*
-*/
-unsigned long I_GetRandomTimeSeed(void)
-{
-   return 0;
 }
 
 #ifdef PRBOOM_SERVER

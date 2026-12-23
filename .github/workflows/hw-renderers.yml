@@ -50,3 +50,8 @@ jobs:
           make -j$(nproc) platform=win CC=x86_64-w64-mingw32-gcc
           x86_64-w64-mingw32-objdump -p prboom_libretro.dll | grep 'DLL Name' | tee imports.txt
           ! grep -i -E 'd3d|dxgi|opengl|vulkan' imports.txt
+
+      - name: The Windows core reads no clock
+        run: |
+          NM=x86_64-w64-mingw32-nm OBJDUMP=x86_64-w64-mingw32-objdump \
+            tools/no_wall_clock.sh prboom_libretro.dll

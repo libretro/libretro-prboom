@@ -375,6 +375,9 @@ void dsda_InitTables(void)
     memset(mobjinfo, 0, num_mobj_types * sizeof(*mobjinfo));
     for (s = 0; s < HEXEN_NUMMOBJTYPES - HEXEN_MT_ZERO; s++)
       mobjinfo[s + HEXEN_MT_ZERO] = hexen_mobjinfo[s];
+    /* no fast speed: G_SetFastParms would swap a zero in for the speed */
+    for (s = 0; s < num_mobj_types; s++)
+      mobjinfo[s].altspeed = NO_ALTSPEED;
 
     /* sprnames: 0-based, terminator slot after the names. */
     sprnames = malloc((num_sprites + 1) * sizeof(*sprnames));
@@ -445,6 +448,9 @@ void dsda_InitTables(void)
     memset(mobjinfo, 0, num_mobj_types * sizeof(*mobjinfo));
     for (s = 0; s < HERETIC_NUMMOBJTYPES - HERETIC_MT_ZERO; s++)
       mobjinfo[s + HERETIC_MT_ZERO] = heretic_mobjinfo[s];
+    /* no fast speed: G_SetFastParms would swap a zero in for the speed */
+    for (s = 0; s < num_mobj_types; s++)
+      mobjinfo[s].altspeed = NO_ALTSPEED;
 
     /* sprnames: 0-based, terminator slot after the names. */
     sprnames = malloc((num_sprites + 1) * sizeof(*sprnames));

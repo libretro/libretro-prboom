@@ -51,6 +51,7 @@
 
 #include "doomstat.h"
 #include "d_net.h"
+#include "d_link.h"
 #include "f_finale.h"
 #include "m_argv.h"
 #include "m_misc.h"
@@ -461,7 +462,10 @@ void G_BuildTiccmd(ticcmd_t* cmd)
          * pending global rather than the ticcmd, whose ring-buffer slots are
          * reused across tics and would drop or duplicate the request. The
          * ticcmd arti field stays reserved for a future netgame/demo path. */
-        pending_artifact = players[consoleplayer].readyArtifact;
+        if (netgame)
+          cmd->arti = (uint8_t)players[consoleplayer].readyArtifact;
+        else
+          pending_artifact = players[consoleplayer].readyArtifact;
       }
     }
   }
@@ -1081,7 +1085,8 @@ void G_Ticker (void)
               doom_printf ("%s is turbo!", player_names[i]);
             }
 
-          if (netgame && !netdemo && !(gametic%ticdup) )
+          /* a link game checks a hash of its own, which a save state keeps */
+          if (netgame && !netdemo && !D_LinkPlaying() && !(gametic%ticdup) )
             {
               if (gametic > BACKUPTICS
                   && consistancy[i][buf] != cmd->consistancy)
@@ -1112,6 +1117,10 @@ void G_Ticker (void)
                   break;
 
                 case BTS_SAVEGAME:
+                  /* a link peer does not write or load this console's
+                   * savegames; a session's save state covers the game */
+                  if (D_LinkPlaying())
+                    break;
                   if (!savedescription[0])
                     strcpy(savedescription, "NET GAME");
                   savegameslot =
@@ -1121,6 +1130,8 @@ void G_Ticker (void)
 
       // CPhipps - remote loadgame request
                 case BTS_LOADGAME:
+                  if (D_LinkPlaying())
+                    break;
                   savegameslot =
                     (players[i].cmd.buttons & BTS_SAVEMASK)>>BTS_SAVESHIFT;
                   gameaction = ga_loadgame;
@@ -1554,6 +1565,13 @@ void G_DeathMatchSpawnPlayer (int playernum)
    if (selections < MAXPLAYERS)
       I_Error("G_DeathMatchSpawnPlayer: Only %i deathmatch spots, %d required",
             selections, MAXPLAYERS);
+
+   /* a map with no deathmatch start at all: the player's own start */
+   if (selections < 1)
+   {
+      P_SpawnPlayer (playernum, G_PlayerStart(playernum));
+      return;
+   }
 
    for (j=0 ; j<20 ; j++)
    {

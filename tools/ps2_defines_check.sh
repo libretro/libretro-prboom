@@ -50,7 +50,7 @@ sources=$(grep -oE '\$\(LIBRETRO_COMM_DIR\)/[a-z0-9_/]+\.c' Makefile.common |
    sed 's|\$(LIBRETRO_COMM_DIR)|libretro/libretro-common|' |
    grep -v -e 'rthreads/' -e 'vfs/vfs_hybrid.c' -e 'file/retro_dirent.c' |
    sort -u)
-sources="$sources libretro/libretro.c libretro/libretro_sound.c $(ls src/*.c src/heretic/*.c src/hexen/*.c)"
+sources="$sources libretro/libretro.c libretro/libretro_sound.c libretro/libretro_link.c $(ls src/*.c src/heretic/*.c src/hexen/*.c)"
 
 status=0
 checked=0

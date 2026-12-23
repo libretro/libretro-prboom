@@ -42,6 +42,7 @@
 #include "doomstat.h"
 #include "dstrings.h"
 #include "d_main.h"
+#include "d_link.h"
 #include "v_video.h"
 #include "w_wad.h"
 #include "r_main.h"
@@ -357,6 +358,8 @@ void M_DrawCompat(void);  // killough 10/98
 void M_DrawGeneral(void); // killough 10/98
 
 menu_t NewDef;                                              // phares 5/04/98
+menu_t LinkDef;
+void M_LinkPlay(int choice);
 
 // end of prototypes added to support Setup Menus and Extended HELP screens
 
@@ -391,7 +394,9 @@ enum
 // associated with the item.
 //
 
-menuitem_t MainMenu[]=
+/* MainMenu as it is before M_Init fits it to the game.  The last slot is
+ * room for the Link Play entry. */
+static const menuitem_t MainMenuStock[main_end + 1] =
 {
   {1,"M_NGAME", M_NewGame, 'n', "New Game"},
   {1,"M_OPTION",M_Options, 'o', "Options"},
@@ -399,8 +404,11 @@ menuitem_t MainMenu[]=
   {1,"M_SAVEG", M_SaveGame,'s', "Save Game"},
   // Another hickup with Special edition.
   {1,"M_RDTHIS",M_ReadThis,'r', "Read This!"},
-  {1,"M_QUITG", M_QuitDOOM,'q', "Quit Game"}
+  {1,"M_QUITG", M_QuitDOOM,'q', "Quit Game"},
+  {1,"M_LINKPL",M_LinkPlay,'k', "Link Play"}
 };
+
+menuitem_t MainMenu[main_end + 1];
 
 menu_t MainDef =
 {
@@ -495,14 +503,17 @@ enum
   rv_main_end
 } raven_main_e;
 
-menuitem_t RavenMainMenu[] =
+static const menuitem_t RavenMainMenuStock[rv_main_end + 1] =
 {
   {1, "", M_NewGame,    'n', "new game"},
   {1, "", M_Options,    'o', "options"},
   {1, "", M_RavenFiles, 'g', "game files"},
   {1, "", M_ReadThis,   'i', "info"},
-  {1, "", M_QuitDOOM,   'q', "quit game"}
+  {1, "", M_QuitDOOM,   'q', "quit game"},
+  {1, "", M_LinkPlay,   'l', "link play"}
 };
+
+menuitem_t RavenMainMenu[rv_main_end + 1];
 
 menu_t RavenMainDef =
 {
@@ -1127,6 +1138,208 @@ void M_ChooseSkill(int choice)
   if (!EpiCustom) G_DeferedInitNew(choice,epi+1,1);
   else G_DeferedInitNewName(choice, EpiMenuName[epi]);
   M_ClearMenus ();
+}
+
+/*
+ * LINK PLAY
+ *
+ * A game with the consoles on the frontend's link bus (d_link.c).  The
+ * main menus carry the entry only when the frontend hosts a bus.
+ */
+
+enum
+{
+  link_mode,
+  link_skill,
+  link_level,
+  link_monsters,
+  link_start,
+  link_end
+} link_e;
+
+#define LINK_MAXLEVELS 128
+
+static void M_LinkChange(int choice);
+static void M_LinkStart(int choice);
+static void M_DrawLink(void);
+
+static int   link_sel_mode;
+static int   link_sel_skill = sk_medium;
+static int   link_sel_level;
+static int   link_sel_monsters = 1;
+static int   link_num_levels;
+static uint8_t link_levels[LINK_MAXLEVELS][2];  /* episode, map */
+
+menuitem_t LinkMenu[] =
+{
+  {2, "", M_LinkChange, 'g', NULL},
+  {2, "", M_LinkChange, 's', NULL},
+  {2, "", M_LinkChange, 'l', NULL},
+  {2, "", M_LinkChange, 'm', NULL},
+  {1, "", M_LinkStart,  'p', NULL}
+};
+
+menu_t LinkDef =
+{
+  link_end,
+  &MainDef,
+  LinkMenu,
+  M_DrawLink,
+  76, 52,
+  link_start
+};
+
+dbool M_LinkMenuOpen(void)
+{
+  return menuactive && currentMenu == &LinkDef;
+}
+
+/* The maps the loaded WADs have, in play order */
+static void M_LinkLevels(void)
+{
+  int e, m;
+  char name[9];
+
+  link_num_levels = 0;
+  for (e = 1; e <= (gamemode == commercial ? 1 : 9); e++)
+    for (m = 1; m <= (gamemode == commercial ? 99 : 9); m++)
+    {
+      if (gamemode == commercial)
+        snprintf(name, sizeof(name), "MAP%02d", m);
+      else
+        snprintf(name, sizeof(name), "E%dM%d", e, m);
+      if (W_CheckNumForName(name) < 0 || link_num_levels >= LINK_MAXLEVELS)
+        continue;
+      link_levels[link_num_levels][0] = (uint8_t)e;
+      link_levels[link_num_levels][1] = (uint8_t)m;
+      link_num_levels++;
+    }
+  if (link_sel_level >= link_num_levels)
+    link_sel_level = 0;
+}
+
+void M_LinkPlay(int choice)
+{
+  (void)choice;
+  M_LinkLevels();
+  M_SetupNextMenu(&LinkDef);
+}
+
+static void M_LinkChange(int choice)
+{
+  int step = choice ? 1 : -1;
+
+  if (D_LinkPlaying())
+    return;
+  switch (itemOn)
+  {
+    case link_mode:
+      link_sel_mode = (link_sel_mode + LINK_MODE_COUNT + step) % LINK_MODE_COUNT;
+      break;
+    case link_skill:
+      link_sel_skill = (link_sel_skill + 5 + step) % 5;
+      break;
+    case link_level:
+      if (link_num_levels)
+        link_sel_level = (link_sel_level + link_num_levels + step)
+                       % link_num_levels;
+      break;
+    case link_monsters:
+      link_sel_monsters = !link_sel_monsters;
+      break;
+    default:
+      break;
+  }
+}
+
+static void M_LinkStart(int choice)
+{
+  (void)choice;
+  if (D_LinkPlaying())
+  {
+    M_ClearMenus();
+    D_LinkLeave();
+    return;
+  }
+  if (!link_num_levels
+      || !D_LinkStart(link_sel_mode, link_sel_skill,
+            link_levels[link_sel_level][0], link_levels[link_sel_level][1],
+            link_sel_monsters))
+    S_StartSound(NULL, M_MenuSound(sfx_oof));
+}
+
+static void M_LinkText(int x, int y, const char *text, int cm)
+{
+  if (raven)
+    M_DrawTextBColor(x, y, text, cm);
+  else
+    M_WriteText(x, y + 8 - M_StringHeight(text) / 2, text, cm);
+}
+
+static void M_DrawLink(void)
+{
+  static const char *const modes[LINK_MODE_COUNT] =
+    { "COOPERATIVE", "DEATHMATCH" };
+  static const char *const labels[link_end] =
+    { "GAME", "SKILL", "LEVEL", "MONSTERS", "START GAME" };
+  char level[12], status[64];
+  const char *values[link_end];
+  const char *title = "M_LINKPL";
+  link_status_t st  = D_LinkStatus();
+  int playing       = D_LinkPlaying();
+  int vx            = raven ? 126 : 170;
+  int i, w;
+
+  if (!raven && W_CheckNumForName(title) >= 0)
+    V_DrawNamePatch((320 - V_NamePatchWidth(title)) / 2, 14, 0, title,
+        CR_DEFAULT, VPT_STRETCH);
+  else
+    M_DrawTextB((320 - M_TextBWidth("LINK PLAY")) / 2, 14, "LINK PLAY");
+
+  if (!link_num_levels)
+    strcpy(level, "-");
+  else if (gamemode == commercial)
+    snprintf(level, sizeof(level), "MAP%02d", link_levels[link_sel_level][1]);
+  else
+    snprintf(level, sizeof(level), "E%dM%d", link_levels[link_sel_level][0],
+        link_levels[link_sel_level][1]);
+
+  values[link_mode]     = modes[link_sel_mode];
+  values[link_skill]    = NewGameMenu[link_sel_skill].alttext
+                        ? NewGameMenu[link_sel_skill].alttext : "";
+  values[link_level]    = level;
+  values[link_monsters] = (link_sel_mode == LINK_MODE_COOP || link_sel_monsters)
+                        ? "YES" : "NO";
+  values[link_start]    = NULL;
+
+  for (i = 0; i < link_end; i++)
+  {
+    int y = LinkDef.y + i * LINEHEIGHT;
+    /* a game being played is not changed from here */
+    int cm = (playing && i != link_start) ? CR_GRAY : CR_DEFAULT;
+    const char *label = (i == link_start && playing) ? "LEAVE GAME" : labels[i];
+    M_LinkText(LinkDef.x, y, label, cm);
+    /* values in the small font: Heretic's skill names are long */
+    if (values[i])
+    {
+      int x = 312 - M_StringWidth(values[i]);
+      M_WriteText(x < vx ? x : vx,
+          y + (raven ? 6 : 8 - M_StringHeight(values[i]) / 2),
+          values[i], playing ? CR_GRAY : CR_GOLD);
+    }
+  }
+
+  if (D_LinkConsoles() > 1)
+    snprintf(status, sizeof(status), "LINK: %s (%d CONSOLES)",
+        D_LinkStatusText(), D_LinkConsoles());
+  else
+    snprintf(status, sizeof(status), "LINK: %s", D_LinkStatusText());
+  w = M_StringWidth(status);
+  M_WriteText((320 - w) / 2, LinkDef.y + link_end * LINEHEIGHT + 12, status,
+      (st == LINK_ST_READY || st == LINK_ST_PLAYING) ? CR_GREEN
+      : (st == LINK_ST_WAITING || st == LINK_ST_STARTING
+         || st == LINK_ST_NOCABLE || st == LINK_ST_NOTREADY) ? CR_GOLD
+      : CR_RED);
 }
 
 /////////////////////////////
@@ -1819,6 +2032,11 @@ static void M_EndGameResponse(int ch)
 
 void M_EndGame(int choice)
 {
+  if (D_LinkPlaying())
+    {
+    D_LinkLeave();
+    return;
+    }
   if (netgame)
     {
     M_StartMessage(s_NETEND,NULL,FALSE); // Ty 03/27/98 - externalized
@@ -6124,16 +6342,22 @@ void M_Init(void)
    */
   static int  maindef_numitems_saved = -1;
   static int  maindef_y_saved        = -1;
+  static int  ravendef_y_saved       = -1;
   static char resetbutton_saved[2][8];
   static int  resetbutton_savedflag  = 0;
 
   if (maindef_numitems_saved < 0) {
     maindef_numitems_saved = MainDef.numitems;
     maindef_y_saved        = MainDef.y;
+    ravendef_y_saved       = RavenMainDef.y;
   } else {
     MainDef.numitems = maindef_numitems_saved;
     MainDef.y        = maindef_y_saved;
+    RavenMainDef.y   = ravendef_y_saved;
   }
+  RavenMainDef.numitems = rv_main_end;
+  memcpy(MainMenu, MainMenuStock, sizeof(MainMenu));
+  memcpy(RavenMainMenu, RavenMainMenuStock, sizeof(RavenMainMenu));
 
   if (!resetbutton_savedflag) {
     memcpy(resetbutton_saved[0], ResetButtonName[0], 8);
@@ -6199,6 +6423,31 @@ void M_Init(void)
     default:
       break;
     }
+
+  link_sel_mode     = LINK_MODE_COOP;
+  link_sel_skill    = sk_medium;
+  link_sel_level    = 0;
+  link_sel_monsters = 1;
+  LinkDef.lastOn    = link_start;
+
+  /* Link Play goes in under New Game, on a frontend that hosts a link bus.
+   * Hexen's netgame (classes, hubs) is not covered. */
+  if (D_LinkAvailable() && !hexen)
+  {
+    menu_t *def      = M_MainMenuDef();
+    menuitem_t *item = def->menuitems;
+    menuitem_t entry = item[raven ? rv_main_end : main_end];
+    int i;
+    for (i = def->numitems; i > 1; i--)
+      item[i] = item[i - 1];
+    item[1] = entry;
+    def->numitems++;
+    if (!raven)
+      def->y -= 8;
+    LinkDef.prevMenu = def;
+    /* the big font's labels are wider */
+    LinkDef.x = raven ? 34 : 76;
+  }
 
   /* Back-navigation: the shared menu_t structs name Doom's menus as their
    * previous menu, so backing out of Options (and the other screens) under

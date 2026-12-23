@@ -1574,6 +1574,11 @@ void P_PlayerThink (player_t* player)
       pending_artifact = 0;
    }
 
+   /* In a netgame the artifact travels in the player's command. */
+   if (raven && netgame && player->cmd.arti > 0 &&
+       player->cmd.arti < (hexen ? HEXEN_NUMARTIFACTS : NUMARTIFACTS))
+      P_PlayerUseArtifact(player, player->cmd.arti);
+
    P_SetPitch(player); /* Determines view pitch */
    P_CalcHeight (player); /* Determines view height and bobbing */
 
@@ -1641,6 +1646,11 @@ void P_PlayerThink (player_t* player)
       // psprite can do it (A_WeaponReady), so it doesn't happen in
       // the middle of an attack.
       newweapon = (cmd->buttons&BT_WEAPONMASK)>>BT_WEAPONSHIFT;
+
+      /* the field is wider than the weapon table: a command from a demo
+       * or a link peer can name a weapon that does not exist */
+      if (newweapon >= NUMWEAPONS)
+         newweapon = player->readyweapon;
 
       // killough 3/22/98: For demo compatibility we must perform the fist
       // and SSG weapons switches here, rather than in G_BuildTiccmd(). For

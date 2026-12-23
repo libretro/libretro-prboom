@@ -83,3 +83,18 @@ jobs:
           make -C tests/sound_unit check SAN=address,undefined
           make -C tests/sound clean
           make -C tests/sound check SAN=address,undefined IWAD=$PWD/tests/load_no_frame/freedoom1.wad
+
+      - name: Link play under ASan/UBSan
+        env:
+          ASAN_OPTIONS: detect_leaks=1:abort_on_error=1
+          UBSAN_OPTIONS: print_stacktrace=1:halt_on_error=1
+        run: |
+          make -C tests/link_play clean
+          make -C tests/link_play check SAN=address,undefined FUZZ=60 IWAD=$PWD/tests/load_no_frame/freedoom1.wad
+
+      - name: Link play on the plain build
+        run: |
+          make clean
+          make -j$(nproc)
+          make -C tests/link_play clean
+          make -C tests/link_play check IWAD=$PWD/tests/load_no_frame/freedoom1.wad

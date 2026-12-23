@@ -64,6 +64,7 @@
 #include "w_wad.h"
 #include "p_map.h"
 #include "prboom_wad_data.h"
+#include "d_link_gfx.h"
 #include "s_sound.h"
 #include "v_video.h"
 #include "f_finale.h"
@@ -1477,6 +1478,18 @@ bool D_DoomMainSetup(void)
     wadfiles[numwadfiles].src  = source_pre;
     wadfiles[numwadfiles].embedded_data   = prboom_wad_data;
     wadfiles[numwadfiles].embedded_length = (int)prboom_wad_data_len;
+    numwadfiles++;
+  }
+  /* and the Link Play entry's menu graphic, the same way */
+  {
+    char *embed_name = malloc(sizeof("link.wad"));
+    wadfiles = realloc(wadfiles, sizeof(*wadfiles) * (numwadfiles + 1));
+    memset(&wadfiles[numwadfiles], 0, sizeof(wadfiles[numwadfiles]));
+    strcpy(embed_name, "link.wad");
+    wadfiles[numwadfiles].name = embed_name;
+    wadfiles[numwadfiles].src  = source_pre;
+    wadfiles[numwadfiles].embedded_data   = link_wad_data;
+    wadfiles[numwadfiles].embedded_length = (int)sizeof(link_wad_data);
     numwadfiles++;
   }
 

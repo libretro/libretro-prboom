@@ -209,3 +209,70 @@ load a game need an IWAD: `IWAD=<path to freedoom1.wad>`.
 - `hw_host` - the hardware renderers, on Mesa's software OpenGL and
   Vulkan drivers: every OpenGL mode and Vulkan draw the demo, nothing is
   made on the draw path, and the upscaler's inputs arrive.
+- `link_play` - link play: two and three copies of the core on a link
+  bus the host implements, and a fuzz pass of malformed packets.
+
+## Link play (src/d_link.c, libretro/libretro_link.c)
+
+A lockstep netgame, cooperative or deathmatch, between two to four core
+instances on the frontend's link bus
+(`RETRO_ENVIRONMENT_GET_LINK_INTERFACE`). The port is `doom-net`, a
+shared medium, so the consoles of a session are joined with no cabling
+step. Doom, Doom II and Heretic; Hexen's netgame is not covered and its
+menu has no entry.
+
+- **The transport follows libretro.h to the letter.** One frame-start
+  advance and one frame-end publish every `retro_run`, sends and
+  receives only between them. The port promises one frame ahead and
+  stamps what it sends at its frame's end, so with equal frame rates no
+  advance waits, and a packet is read by its peers one frame later.
+  RetroArch's `samples/link/harness` runs the core against the real bus
+  (`make proof`, runs `first again reversed shuffled`) and counts every
+  call the bus had to repair: all zero. Its `from` and `rewound` runs
+  compare a state byte for byte after a load, which this core's states
+  do not pass yet (music position, interpolation origins).
+- **Nothing waits for a peer.** A due tic is played only when every
+  player's command for it is here. Until then the clock holds at the
+  tic's edge, the frame is shown again and `retro_run` returns. Timeouts
+  are counts of frames; a silent peer ends the game as LINK LOST.
+- **A packet is untrusted input.** Length, version, kind, sender, game
+  number and tic are checked before any field is used; a command is
+  taken only in tic order and only into the ring's unplayed room. A
+  peer's command cannot save or load a game. What is refused is counted
+  and dropped, or ends the game; nothing is fixed up.
+- **Every console checks every tic.** Each command carries a hash of its
+  sender's state after its last tic (the game's random numbers and every
+  player's body). A difference ends the game on every console as OUT OF
+  SYNC. Anything the simulation reads has to be in the commands or in
+  the options the host sends at the start: an input that changes the
+  game outside the ticcmd (as Heretic's artifact use did) splits it.
+- **A change to a packet takes a new `LINK_VERSION`**, and a change to
+  what the port sends a new protocol id; consoles of two versions name
+  the mismatch and do not play.
+- **The save state holds the link game** (`D_LinkStateSave`), so a
+  session's state loads back into one game. A state is loaded from any
+  address. A state loaded on one console alone ends the game as LINK
+  LOST: its commands no longer come in tic order.
+- **No behaviour without a peer.** With no bus, or alone on one, a
+  console draws the frames it always drew; the main menu has the entry
+  only on a bus.
+- **The gate.** `make -C tests/link_play check IWAD=...`, plain and with
+  `SAN=address,undefined` against a core built the same way. For Heretic,
+  which CI has no IWAD of: `./link_play_test <core> heretic.wad all 60`.
+
+Wire format, version 1, little-endian. Header, 8 bytes: `'D' 'L'`,
+version, kind, game number (2), argument, 0.
+
+| Kind | Bytes after the header |
+| --- | --- |
+| 1 HELLO | WAD checksum (4), state: 0 busy, 1 ready, 2 playing (1), 0 (3) |
+| 2 START | WAD checksum (4), mode, skill, episode, map, players, 0 (3) |
+| 3 ACK | none; argument 0 yes, 1 other WADs, 2 busy, 3 bad game |
+| 4 GO | compatibility level, 0 (3), `G_WriteOptions` block (64) |
+| 5 ABORT, 7 BYE, 8 DESYNC | none |
+| 6 CMD | tic (4), last tic played (4), state hash after it (4), ticcmd (10) |
+
+A console proposes a game with START; each peer answers ACK; with every
+answer in, the proposer sends GO and all begin at tic 0 as the player
+their index on the bus names. Two STARTs that cross: the lower index
+hosts.

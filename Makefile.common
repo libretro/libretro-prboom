@@ -20,6 +20,7 @@ endif
 
 SOURCES_C := $(LIBRETRO_DIR)/libretro.c \
 				 $(LIBRETRO_DIR)/libretro_sound.c \
+				 $(LIBRETRO_DIR)/libretro_link.c \
 				 $(LIBRETRO_COMM_DIR)/compat/compat_strcasestr.c \
 				 $(LIBRETRO_COMM_DIR)/encodings/encoding_utf.c \
 				 $(LIBRETRO_COMM_DIR)/compat/compat_snprintf.c \
@@ -156,6 +157,7 @@ SOURCES_C += $(CORE_DIR)/am_map.c \
 				 $(CORE_DIR)/lprintf.c \
 				 $(CORE_DIR)/wi_stuff.c \
 				 $(CORE_DIR)/d_client.c \
+				 $(CORE_DIR)/d_link.c \
 				 $(CORE_DIR)/memio.c \
 				 $(CORE_DIR)/mus2mid.c \
 				 $(CORE_DIR)/dbopl.c \

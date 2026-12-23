@@ -65,6 +65,8 @@ static int hw_scale_option = 1;
 #include "../src/wi_stuff.h"
 #include "../src/p_tick.h"
 #include "../src/z_zone.h"
+#include "../src/d_link.h"
+#include "libretro_link.h"
 
 /* Don't include file_stream_transforms.h but instead
 just forward declare the prototype */
@@ -838,7 +840,8 @@ static char *FindFileInDir(const char* dir, const char* wfname, const char* ext)
    }
 
    if (log_cb)
-      log_cb(RETRO_LOG_ERROR, "FindFileInDir: not found %s in %s\n", wfname, dir);
+      /* an optional file that is not there is no error */
+      log_cb(RETRO_LOG_DEBUG, "FindFileInDir: not found %s in %s\n", wfname, dir);
 
    free(p);
    return NULL;
@@ -3118,8 +3121,12 @@ bool retro_load_game(const struct retro_game_info *info)
    if (!screen_buf)
       goto failed;
 
+   /* before the menus are built: they show Link Play only on a bus */
+   I_LinkOpen(environ_cb);
+
    if (!D_DoomMainSetup())
       goto failed;
+   D_LinkInit();
 
    /* Game type (Doom vs Heretic vs Hexen) is now known. The controller
     * info was registered with Doom device names in retro_set_environment
@@ -3239,8 +3246,19 @@ failed:
    return false;
 }
 
+/* A savegame pads its records by the address they are read at, so it
+ * loads only from memory aligned as the buffer it was written in.  A
+ * frontend that keeps several consoles' states in one block hands over
+ * any address: such a state is loaded from this copy. */
+static void  *state_aligned;
+static size_t state_aligned_size;
+
 void retro_unload_game(void)
 {
+   I_LinkClose();
+   free(state_aligned);
+   state_aligned      = NULL;
+   state_aligned_size = 0;
    HW_Shutdown();
 
    D_DoomDeinit();
@@ -3311,6 +3329,7 @@ typedef struct menu_s menu_t;
 extern menu_t* currentMenu;
 
 extern menu_t NewDef;
+extern menu_t LinkDef;
 extern menu_t MainDef;
 extern menu_t HelpDef;
 extern menu_t ExtHelpDef;
@@ -3355,7 +3374,8 @@ static menu_t *menus[] = {
 		   &CompatDef,
 		   &MessageDef,
 		   &ChatStrDef,
-		   &SetupDef
+		   &SetupDef,
+		   &LinkDef
 };
 
 #define NUMKEYS 512
@@ -3400,6 +3420,8 @@ struct extra_serialize {
    * load restores the world and leaves the read head alone, so playback
    * resumes from the wrong place. */
   uint32_t demo_offset;
+  /* The link game's state, between this struct and the savegame */
+  uint32_t link_size;
 };
 
 size_t retro_serialize_size(void)
@@ -3437,18 +3459,26 @@ size_t retro_serialize_size(void)
     }
   }
 
-  return sizeof(struct extra_serialize) + (hexen ? 0x400000 : need);
+  return sizeof(struct extra_serialize) + D_LinkStateSize()
+     + (hexen ? 0x400000 : need);
 }
 
 bool retro_serialize(void *data_, size_t size)
 {
   unsigned i;
   struct extra_serialize *extra = data_;
+  size_t head = sizeof(*extra) + D_LinkStateSize();
+
+  if (size < head)
+     return false;
+  /* the same game gives the same bytes: no field or padding left over */
+  memset(extra, 0, sizeof(*extra));
+  extra->link_size = (uint32_t)D_LinkStateSize();
+  D_LinkStateSave((char *) data_ + sizeof(*extra));
 
   if (gamestate == GS_LEVEL)
   {
-     int ret = G_DoSaveGameToBuffer((char *) data_ + sizeof(*extra),
-           size - sizeof(*extra));
+     int ret = G_DoSaveGameToBuffer((char *) data_ + head, size - head);
      if (!ret)
         return false;
 
@@ -3499,14 +3529,42 @@ bool retro_serialize(void *data_, size_t size)
 
 bool retro_unserialize(const void *data_, size_t size)
 {
-  const struct extra_serialize *extra = data_;
+  /* read through a copy: the state may be at any address */
+  struct extra_serialize header;
+  const struct extra_serialize *extra = &header;
   int gameless = 0;
+  size_t head;
+  if (size < sizeof(header))
+    return false;
+  memcpy(&header, data_, sizeof(header));
+  head = extra->extra_size;
   if (extra->extra_size == sizeof(*extra))
+  {
     gameless = (extra->gamestate != GS_LEVEL);
+    if (extra->link_size != D_LinkStateSize() || size < head + extra->link_size)
+      return false;
+    head += extra->link_size;
+  }
+  if (size < head)
+    return false;
   if (!gameless)
   {
-     int ret = G_DoLoadGameFromBuffer((char *) data_ + extra->extra_size,
-           size - extra->extra_size);
+     char *save = (char *) data_ + head;
+     int ret;
+     if ((uintptr_t)save & 15)
+     {
+        if (state_aligned_size < size - head)
+        {
+           free(state_aligned);
+           state_aligned      = malloc(size - head);
+           state_aligned_size = state_aligned ? size - head : 0;
+        }
+        if (!state_aligned)
+           return false;
+        memcpy(state_aligned, save, size - head);
+        save = (char *)state_aligned;
+     }
+     ret = G_DoLoadGameFromBuffer(save, size - head);
      if (!ret)
         return false;
 
@@ -3551,6 +3609,10 @@ bool retro_unserialize(const void *data_, size_t size)
         (void)I_MusicUnserialize(extra->music_state, extra->music_state_size);
 
      G_SetDemoReadOffset(extra->demo_offset);
+
+     if (!D_LinkStateLoad((const char *) data_ + sizeof(*extra),
+              extra->link_size))
+        return false;
   }
 
   return true;

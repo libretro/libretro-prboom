@@ -42,6 +42,7 @@
 #include "doomtype.h"
 #include "doomstat.h"
 #include "d_net.h"
+#include "d_link.h"
 #include "z_zone.h"
 
 #include "d_main.h"
@@ -79,6 +80,12 @@ void D_InitNetGame (void)
     playeringame[i] = FALSE;
 
   consoleplayer = displayplayer = doomcom->consoleplayer;
+}
+
+/* The local player's commands go where consoleplayer's are read */
+void D_LinkLocalPlayer(void)
+{
+  localcmds = netcmds[consoleplayer];
 }
 
 void D_BuildNewTiccmds(void)
@@ -142,6 +149,14 @@ void TryRunTics(void)
 {
   fixed_t overflow = 0;
 
+  D_LinkFrame();
+  if (D_LinkPlaying())
+  {
+    D_LinkRunTics();
+    I_LinkEndFrame();
+    return;
+  }
+
   // Increment tic fraction
   tic_vars.frac += tic_vars.frac_step;
   if(tic_vars.frac > FRACUNIT) {
@@ -162,5 +177,6 @@ void TryRunTics(void)
       M_Ticker ();
     gametic++;
   }
+  I_LinkEndFrame();
 }
 

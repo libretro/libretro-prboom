@@ -62,11 +62,15 @@ list of batches; a renderer (`hw_gl.c`, `hw_vk.c`, `hw_d3d9.c`,
   in `hw_gl.c` and resolved through the frontend, Vulkan through the
   frontend's device with the headers in `src/hw/vulkan-headers`, and the
   Direct3D renderers use the frontend's device and import nothing.
-- **The frontend's contract is followed to the letter**: the sync index
-  (everything a frame writes is keyed to it and touched only after
-  `wait_sync_index`), the context lock on Direct3D 9 and 11, a fence on
-  Direct3D 12. Nothing waits on the GPU outside teardown; what is retired
-  goes to a grave list.
+- **A frame's resources are free when their fence says so.** On Vulkan
+  everything a frame writes belongs to a slot with its own fence, and a
+  slot is written again only once that fence has signalled. The sync
+  index is not a sign of it: the frontend holds it still while it skips
+  frames (fast-forward), and its `wait_sync_index` does not wait. With
+  no slot free the frame is not drawn. The lane holds the index for 4
+  and 50 frames under the validation layer. Direct3D 9 and 11 take the
+  context lock, Direct3D 12 a fence. Nothing waits on the GPU outside
+  teardown; what is retired goes to a grave list.
 - **The scene is built by as many threads as Threaded Rendering asks
   for.** The BSP walk is the main thread's; a worker reads the map and
   writes only its own slice of the streams (`HW_SceneSubsectors`). A

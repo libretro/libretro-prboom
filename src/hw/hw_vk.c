@@ -1,14 +1,17 @@
 /*
  * hw_vk.c: the Vulkan renderer, on the frontend's device.
  *
- * Follows the libretro sync-index contract: everything a frame writes -
- * its command buffer, its streams, its uniform block, its target - is
- * keyed to get_sync_index and touched only after wait_sync_index.  The
- * streams are host-visible memory the builder writes in place.  Every
+ * Everything a frame writes - its command buffer, its streams, its
+ * uniform block, its target - belongs to a slot, and a slot is written
+ * again only once the fence of its last submission has signalled.  The
+ * frontend's sync index is not asked: it stands still while the frontend
+ * skips frames.  The streams are host-visible memory the builder writes
+ * in place.  Every
  * pipeline is made in init from SPIR-V the tree carries (src/hw/spirv);
  * the core links no shader compiler and makes no pipeline at a draw.
  * Nothing waits on the GPU outside teardown: what is retired goes to a
- * grave list and is destroyed once every sync index has come round.
+ * grave list and is destroyed once no frame recorded before it is still
+ * on the GPU.
  *
  * For the frontend's temporal upscaler it also hands over the frame's
  * depth and a motion vector image made from that depth.
@@ -48,7 +51,8 @@
    VKF(vkCmdEndRenderPass) VKF(vkCmdBindPipeline) VKF(vkCmdBindVertexBuffers) \
    VKF(vkCmdBindIndexBuffer) VKF(vkCmdBindDescriptorSets) VKF(vkCmdSetViewport) \
    VKF(vkCmdSetScissor) VKF(vkCmdDrawIndexed) VKF(vkCmdDraw) VKF(vkQueueSubmit) \
-   VKF(vkDeviceWaitIdle)
+   VKF(vkDeviceWaitIdle) VKF(vkCreateFence) VKF(vkDestroyFence) \
+   VKF(vkGetFenceStatus) VKF(vkResetFences)
 
 #define VKF(name) static PFN_##name q##name;
 VKF_LIST
@@ -118,6 +122,9 @@ typedef struct vk_target
 typedef struct vk_slot
 {
    int made;
+   int flying;             /* submitted, and not yet seen finished */
+   unsigned frame;         /* the frame it last flew with */
+   VkFence fence;
    VkCommandPool pool;
    VkCommandBuffer cmd;
    vk_buf_t vb, ib, ubo;
@@ -198,13 +205,33 @@ static void vk_grave_free(const vk_grave_t *g)
    }
 }
 
-/* what was retired before every sync index last came round is unused */
+/* Is the GPU still on a frame submitted no later than this one?  A slot's
+ * fence is the only word on that: the frontend's sync index says nothing
+ * when it skips frames. */
+static int vk_flying_since(unsigned frame)
+{
+   unsigned i;
+   for (i = 0; i < VK_SLOTS; i++)
+   {
+      vk_slot_t *s = &vk.slot[i];
+      if (!s->made || !s->flying)
+         continue;
+      if (qvkGetFenceStatus(vk.dev, s->fence) == VK_SUCCESS)
+         s->flying = 0;
+      else if (s->frame <= frame)
+         return 1;
+   }
+   return 0;
+}
+
+/* what was retired before every frame still on the GPU was recorded is
+ * unused */
 static void vk_graves_sweep(int all)
 {
    unsigned i, n = 0;
    for (i = 0; i < vk.num_graves; i++)
    {
-      if (all || vk.frame - vk.graves[i].frame > vk.nslots + 1)
+      if (all || !vk_flying_since(vk.graves[i].frame))
          vk_grave_free(&vk.graves[i]);
       else
          vk.graves[n++] = vk.graves[i];
@@ -585,7 +612,12 @@ static int vk_slot_make(vk_slot_t *s)
    VkCommandBufferAllocateInfo ai;
    VkDescriptorBufferInfo bi;
    VkWriteDescriptorSet w;
+   VkFenceCreateInfo fi;
 
+   memset(&fi, 0, sizeof(fi));
+   fi.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO;
+   if (qvkCreateFence(vk.dev, &fi, NULL, &s->fence) != VK_SUCCESS)
+      return 0;
    memset(&pi, 0, sizeof(pi));
    pi.sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO;
    pi.queueFamilyIndex = vk.iface->queue_index;
@@ -736,15 +768,21 @@ static int vk_init(void)
    if (!ok)
       return 0;
 
+   /* one frame's worth more than the frontend has sync indices: the one
+    * whose image the frontend holds is never the one recorded into */
    mask = vk.iface->get_sync_index_mask(vk.iface->handle);
-   for (i = 0; i < VK_SLOTS; i++)
+   vk.nslots = 1;
+   for (i = 0; i < 32; i++)
       if (mask & (1u << i))
-      {
          vk.nslots++;
-         if (!vk_slot_make(&vk.slot[i]))
-            return 0;
-      }
-   hw_log("prboom: Vulkan renderer, %u sync indices, depth format %d\n", vk.nslots, (int)vk.depth_format);
+   if (vk.nslots < 3)
+      vk.nslots = 3;
+   if (vk.nslots > VK_SLOTS)
+      vk.nslots = VK_SLOTS;
+   for (i = 0; i < (int)vk.nslots; i++)
+      if (!vk_slot_make(&vk.slot[i]))
+         return 0;
+   hw_log("prboom: Vulkan renderer, %u frame slots, depth format %d\n", vk.nslots, (int)vk.depth_format);
    return 1;
 }
 
@@ -790,6 +828,7 @@ static void vk_deinit(void)
       vk_buf_bury(&s->ib);
       vk_buf_bury(&s->ubo);
       qvkDestroyCommandPool(vk.dev, s->pool, NULL);
+      qvkDestroyFence(vk.dev, s->fence, NULL);
    }
    for (i = 0; i < vk.num_stages; i++)
       vk_buf_bury(&vk.stages[i].b);
@@ -986,16 +1025,22 @@ static int vk_frame_begin(unsigned width, unsigned height,
 
    if (!vk_fetch_iface())
       return 0;
-   vk.iface->wait_sync_index(vk.iface->handle);
-   vk.cur = vk.iface->get_sync_index(vk.iface->handle) % VK_SLOTS;
-   s = &vk.slot[vk.cur];
-   if (!s->made)
+   /* The frame is recorded into a slot the GPU has finished with, by
+    * its fence.  The frontend's sync index does not say: it stands still
+    * while the frontend skips frames, as in fast-forward.  The slot last
+    * handed over is left alone; with every other one still on the GPU
+    * the frame is not drawn, and nothing is waited for. */
+   s = NULL;
+   for (i = 1; i < vk.nslots && !s; i++)
    {
-      /* an index the mask did not name at init: made once, here */
-      vk.nslots++;
-      if (!vk_slot_make(s))
-         return 0;
+      vk_slot_t *t = &vk.slot[(vk.cur + i) % vk.nslots];
+      if (!t->flying || qvkGetFenceStatus(vk.dev, t->fence) == VK_SUCCESS)
+         s = t;
    }
+   if (!s)
+      return 0;
+   vk.cur = (unsigned)(s - vk.slot);
+   s->flying = 0;
    vk.frame++;
    vk_graves_sweep(0);
    /* staging that flew with this index's last frame is free again */
@@ -1237,8 +1282,13 @@ static void vk_frame_end(const hw_frame_t *f)
    si.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
    si.commandBufferCount = 1;
    si.pCommandBuffers = &cmd;
+   qvkResetFences(vk.dev, 1, &s->fence);
    vk.iface->lock_queue(vk.iface->handle);
-   qvkQueueSubmit(vk.iface->queue, 1, &si, VK_NULL_HANDLE);
+   if (qvkQueueSubmit(vk.iface->queue, 1, &si, s->fence) == VK_SUCCESS)
+   {
+      s->flying = 1;
+      s->frame  = vk.frame;
+   }
    vk.iface->unlock_queue(vk.iface->handle);
 }
 

@@ -16,6 +16,22 @@ static struct retro_hw_render_interface_vulkan iface;
 static struct retro_vulkan_image last;
 static int have_image;
 static unsigned sync_index;
+static unsigned skip_every = 1, skip_count, validation_errors;
+static VkDebugUtilsMessengerEXT messenger;
+
+static VKAPI_ATTR VkBool32 VKAPI_CALL on_message(
+      VkDebugUtilsMessageSeverityFlagBitsEXT severity,
+      VkDebugUtilsMessageTypeFlagsEXT type,
+      const VkDebugUtilsMessengerCallbackDataEXT *data, void *user)
+{
+   (void)type; (void)user;
+   if (severity & VK_DEBUG_UTILS_MESSAGE_SEVERITY_ERROR_BIT_EXT)
+   {
+      if (validation_errors++ < 4)
+         fprintf(stderr, "hw_host: Vulkan validation: %s\n", data->pMessage);
+   }
+   return VK_FALSE;
+}
 static VkCommandPool pool;
 static unsigned up_w, up_h, up_frames, up_bad;
 static struct retro_hw_upscaler_inputs up_inputs;
@@ -34,7 +50,11 @@ static void set_image(void *h, const struct retro_vulkan_image *image, uint32_t 
 }
 static uint32_t get_sync_index(void *h) { (void)h; return sync_index; }
 static uint32_t get_sync_index_mask(void *h) { (void)h; return 7; }
-static void wait_sync_index(void *h) { (void)h; vkQueueWaitIdle(queue); }
+/* as RetroArch's: it does not wait.  A core that takes an index coming
+ * round again to mean its last frame there is done is wrong, and with
+ * HOST_VK_SKIP=n (the index held for n frames, as when the frontend
+ * skips frames in fast-forward) the validation layer says so. */
+static void wait_sync_index(void *h) { (void)h; }
 static void lock_queue(void *h) { (void)h; }
 static void unlock_queue(void *h) { (void)h; }
 static void set_command_buffers(void *h, uint32_t n, const VkCommandBuffer *c) { (void)h; (void)n; (void)c; }
@@ -57,10 +77,39 @@ int host_vk_start(void)
    memset(&ii, 0, sizeof(ii));
    ii.sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO;
    ii.pApplicationInfo = &app;
+   if (getenv("HOST_VK_SKIP"))
+      skip_every = (unsigned)atoi(getenv("HOST_VK_SKIP"));
+   if (skip_every < 1)
+      skip_every = 1;
+   if (getenv("HOST_VK_VALIDATE"))
+   {
+      static const char *const layers[] = { "VK_LAYER_KHRONOS_validation" };
+      static const char *const exts[]   = { VK_EXT_DEBUG_UTILS_EXTENSION_NAME };
+      ii.enabledLayerCount       = 1;
+      ii.ppEnabledLayerNames     = layers;
+      ii.enabledExtensionCount   = 1;
+      ii.ppEnabledExtensionNames = exts;
+   }
    if (vkCreateInstance(&ii, NULL, &inst) != VK_SUCCESS)
    {
       fprintf(stderr, "hw_host: no Vulkan instance\n");
       return 0;
+   }
+   if (getenv("HOST_VK_VALIDATE"))
+   {
+      VkDebugUtilsMessengerCreateInfoEXT mi;
+      PFN_vkCreateDebugUtilsMessengerEXT make = (PFN_vkCreateDebugUtilsMessengerEXT)
+         vkGetInstanceProcAddr(inst, "vkCreateDebugUtilsMessengerEXT");
+      memset(&mi, 0, sizeof(mi));
+      mi.sType = VK_STRUCTURE_TYPE_DEBUG_UTILS_MESSENGER_CREATE_INFO_EXT;
+      mi.messageSeverity = VK_DEBUG_UTILS_MESSAGE_SEVERITY_ERROR_BIT_EXT;
+      mi.messageType = VK_DEBUG_UTILS_MESSAGE_TYPE_VALIDATION_BIT_EXT;
+      mi.pfnUserCallback = on_message;
+      if (!make || make(inst, &mi, NULL, &messenger) != VK_SUCCESS)
+      {
+         fprintf(stderr, "hw_host: no Vulkan validation messenger\n");
+         return 0;
+      }
    }
    if (vkEnumeratePhysicalDevices(inst, &n, &gpu) < 0 || n < 1)
    {
@@ -206,6 +255,16 @@ int host_vk_read(unsigned char *rgb, unsigned w, unsigned h)
    unsigned i;
    int ok = 0;
 
+   if (skip_every > 1)
+   {
+      /* a skipped frame: nothing is read and nothing is waited for */
+      if (++skip_count >= skip_every)
+      {
+         skip_count = 0;
+         sync_index = (sync_index + 1) % 3;
+      }
+      return 1;
+   }
    vkQueueWaitIdle(queue);
    if (have_image)
    {
@@ -251,7 +310,11 @@ int host_vk_read(unsigned char *rgb, unsigned w, unsigned h)
       }
       up_have = 0;
    }
-   sync_index = (sync_index + 1) % 3;
+   if (++skip_count >= skip_every)
+   {
+      skip_count = 0;
+      sync_index = (sync_index + 1) % 3;
+   }
    return ok;
 }
 
@@ -306,7 +369,19 @@ int host_vk_stop(void)
       vkDeviceWaitIdle(dev);
       vkDestroyCommandPool(dev, pool, NULL);
       vkDestroyDevice(dev, NULL);
+      if (messenger)
+      {
+         PFN_vkDestroyDebugUtilsMessengerEXT unmake = (PFN_vkDestroyDebugUtilsMessengerEXT)
+            vkGetInstanceProcAddr(inst, "vkDestroyDebugUtilsMessengerEXT");
+         if (unmake)
+            unmake(inst, messenger, NULL);
+      }
       vkDestroyInstance(inst, NULL);
+   }
+   if (validation_errors)
+   {
+      printf("hw_host: %u Vulkan validation errors\n", validation_errors);
+      ok = 0;
    }
    return ok;
 }

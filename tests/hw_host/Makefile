@@ -80,6 +80,12 @@ check: all
 	VK_ICD_FILENAMES=$(LVP) ./hw_host $(CORE) $(IWAD) frames=$(FRAMES) driver=vulkan misses=0 \
 	   2>&1 | grep -q 'prboom: Vulkan renderer:' \
 	   || { echo "FAILED: Auto on a Vulkan frontend that will not change drivers did not draw with Vulkan"; exit 1; }; \
+	for skip in 1 4 50; do \
+	   HOST_VK_VALIDATE=1 HOST_VK_SKIP=$$skip VK_ICD_FILENAMES=$(LVP) ./hw_host $(CORE) $(IWAD) \
+	      frames=$(FRAMES) prboom-renderer=vulkan misses=0 >check_skip.txt 2>&1 \
+	      || { cat check_skip.txt | tail -8; \
+	           echo "FAILED: Vulkan with the sync index held for $$skip frames (fast-forward)"; exit 1; }; \
+	done; \
 	./hw_host mkwad=check_nopnames.wad; \
 	rc=0; ./hw_host $(CORE) check_nopnames.wad frames=2 2>check.log >/dev/null || rc=$$?; \
 	[ $$rc = 2 ] || { cat check.log; echo "FAILED: a WAD with no PNAMES must fail to load, not crash (exit $$rc)"; exit 1; }; \

@@ -222,10 +222,9 @@ void HW_LevelLoaded(void)
       nv = 4u * 1024u * 1024u;
    hw_set_capacity(nv);
    reset_pending = 1;
-   if (sector_portals_active || line_portals_active || U_VoxelCount() > 0)
-      hw_log("prboom: this level uses%s%s, which the %s renderer does not draw yet\n",
-            (sector_portals_active || line_portals_active) ? " portals" : "",
-            U_VoxelCount() > 0 ? " voxels" : "", hw_be->name);
+   if (sector_portals_active || line_portals_active)
+      hw_log("prboom: this level uses portals, which the %s renderer does not draw yet\n",
+            hw_be->name);
 }
 
 void HW_ContextReset(void)

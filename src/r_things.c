@@ -1499,19 +1499,27 @@ static void R_ProjectSprite (mobj_t* thing, int lightlevel)
    /* Voxel sprites: if this thing's sprite is bound to a KVX model, emit a
     * voxel vissprite (a 3D box footprint) instead of the flat billboard.
     * The model is centred on the thing via its pivot; its screen extent
-    * comes from the horizontal radius (max of the two ground dimensions,
-    * since the model yaws) and the vertical span, both 1 map unit per
+    * comes from the horizontal radius (the footprint's diagonal, since
+    * the model yaws) and the vertical span, both 1 map unit per
     * voxel.  The rasteriser (a later stage) draws it; here we only place
     * and bound it so it sorts among the other vissprites. */
    {
       const voxel_model_t *vox = U_VoxelForSprite(thing->sprite);
       if (vox)
       {
-         fixed_t rad  = ((vox->xsiz > vox->ysiz ? vox->xsiz : vox->ysiz)
-                         << FRACBITS) / 2;
-         fixed_t half = FixedMul(rad, xscale);
-         int vx1 = (centerxfrac - half) >> FRACBITS;
-         int vx2 = ((centerxfrac + half) >> FRACBITS) - 1;
+         /* half the footprint's diagonal at most, whichever way the
+          * model is turned, and the half voxel a cell reaches past its
+          * centre */
+         fixed_t rad  = ((vox->xsiz + vox->ysiz + 2) << FRACBITS) / 2;
+         /* where on the screen: about the thing's own column, as wide as
+          * the model's nearest and farthest cells can reach */
+         fixed_t znear  = tz - rad > MINZ ? tz - rad : MINZ;
+         fixed_t snear  = FixedDiv(projectionx, znear);
+         fixed_t sfar   = FixedDiv(projectionx, tz + rad);
+         fixed_t lo     = FixedMul(tx - rad, tx - rad < 0 ? snear : sfar);
+         fixed_t hi     = FixedMul(tx + rad, tx + rad > 0 ? snear : sfar);
+         int vx1 = (centerxfrac + lo) >> FRACBITS;
+         int vx2 = (centerxfrac + hi) >> FRACBITS;
          fixed_t vgzt;
 
          if (vx1 > viewwidth || vx2 < 0)

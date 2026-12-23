@@ -64,6 +64,9 @@ void U_LoadVoxels(void);
 const voxel_model_t *U_VoxelForSprite(int spritenum);
 
 int  U_VoxelCount(void);
+/* The models by number, 0 to U_VoxelCount() - 1, and a model's number. */
+const voxel_model_t *U_VoxelModel(int num);
+int  U_VoxelNum(const voxel_model_t *vox);
 void U_FreeVoxels(void);
 
 #endif

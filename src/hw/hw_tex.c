@@ -10,6 +10,8 @@
 #include <string.h>
 
 #include "hw_local.h"
+#include "../m_fixed.h"
+#include "../u_voxel.h"
 #include "../doomstat.h"
 #include "../r_data.h"
 #include "../r_patch.h"
@@ -271,6 +273,51 @@ static void hw_make_flat(int n)
    flat_tab[n].handle = hw_upload((unsigned)dim, (unsigned)dim, HW_TEX_REPEAT);
 }
 
+void HW_VoxelAtlas(int numslabs, int zsiz, int *w, int *h, int *band)
+{
+   int wide = 256, bands;
+   /* a run's length is a byte */
+   if (zsiz > 255)
+      zsiz = 255;
+   if (zsiz < 1)
+      zsiz = 1;
+   *band = zsiz;
+   /* as wide as keeps it no taller than 2048, where that can be */
+   while (wide < 2048 && ((numslabs + wide - 1) / wide) * zsiz > 2048)
+      wide *= 2;
+   bands = (numslabs + wide - 1) / wide;
+   *w = wide;
+   *h = (bands > 0 ? bands : 1) * zsiz;
+}
+
+static unsigned *voxel_tex;
+static int       voxel_n;
+
+static void hw_make_voxel(int n)
+{
+   const voxel_model_t *vox = U_VoxelModel(n);
+   unsigned char *out;
+   int w, h, band, s, k;
+
+   if (n < 0 || n >= voxel_n || voxel_tex[n] || !vox || !vox->slabs)
+      return;
+   HW_VoxelAtlas(vox->numslabs, vox->zsiz, &w, &h, &band);
+   out = hw_scratch((unsigned)(w * h * 4));
+   memset(out, 0, (size_t)w * h * 4);
+   for (s = 0; s < vox->numslabs; s++)
+   {
+      const voxslab_t *sl = &vox->slabs[s];
+      unsigned char *to = out + ((size_t)(s / w) * band * w + (s % w)) * 4;
+      for (k = 0; k < sl->zleng && k < band; k++, to += (size_t)w * 4)
+      {
+         const unsigned char *rgb = pal_rgb[vox->pal_remap[sl->col[k]]];
+         to[0] = rgb[0]; to[1] = rgb[1]; to[2] = rgb[2]; to[3] = 255;
+      }
+   }
+   making_kind = "voxel"; making_num = n;
+   voxel_tex[n] = hw_upload((unsigned)w, (unsigned)h, 0);
+}
+
 const hw_texinfo_t *HW_TexLump(int lump)
 {
    const rpatch_t *p;
@@ -487,6 +534,12 @@ unsigned HW_TexHandle(unsigned texref)
             hw_make_wall_bright(n);
          }
          return wall_bright[n] ? wall_bright[n] : white_tex;
+      case HW_TK_VOXEL:
+         if (n < 0 || n >= voxel_n)
+            return white_tex;
+         if (!voxel_tex[n])
+            hw_make_voxel(n);
+         return voxel_tex[n] ? voxel_tex[n] : white_tex;
       case HW_TK_FLATBRIGHT:
          if (n < 0 || n >= flat_n)
             return white_tex;
@@ -539,6 +592,7 @@ const unsigned char *HW_ThingXlat(const struct mobj_s *mo)
 
 static void hw_tables_free(void)
 {
+   free(voxel_tex); voxel_tex = NULL; voxel_n = 0;
    free(wall_tab); wall_tab = NULL; wall_n = 0;
    free(flat_tab); flat_tab = NULL; flat_n = 0;
    free(lump_tab); lump_tab = NULL; lump_n = 0;
@@ -557,6 +611,8 @@ static void hw_tables_alloc(void)
    lump_tab = (hw_texinfo_t *)calloc((size_t)lump_n + 1, sizeof(*lump_tab));
    wall_bright = (unsigned *)calloc((size_t)wall_n + 1, sizeof(unsigned));
    flat_bright = (unsigned *)calloc((size_t)flat_n + 1, sizeof(unsigned));
+   voxel_n = U_VoxelCount();
+   voxel_tex = (unsigned *)calloc((size_t)voxel_n + 1, sizeof(unsigned));
    tex_bytes = 0;
 }
 
@@ -586,6 +642,7 @@ void HW_TexLevel(void)
    int istexture, base, num;
 
    if (!wall_tab || wall_n != numtextures || lump_n != numlumps
+         || voxel_n != U_VoxelCount()
          || tex_bytes > 384ul * 1024 * 1024)
       HW_TexInit();
 
@@ -735,6 +792,9 @@ void HW_TexLevel(void)
    for (i = firstspritelump; i <= lastspritelump && i < lump_n; i++)
       if (lump_tab[i].handle)
          HW_TexLumpBright(i);
+   /* the voxel models */
+   for (i = 0; i < voxel_n; i++)
+      hw_make_voxel(i);
    /* what a decal is drawn with */
    for (i = 0; i < U_DecalCount(); i++)
    {

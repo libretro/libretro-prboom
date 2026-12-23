@@ -593,6 +593,105 @@ int main(int argc, char **argv)
       fclose(f);
       return 0;
    }
+   /* mkvoxel=<path>: writes a PWAD with a voxel model, a striped box 16
+    * by 12 by 40 with a hole through it, and a VOXELDEF that gives it to
+    * the commoner monsters, pickups and lamps */
+   if (argc == 2 && !strncmp(argv[1], "mkvoxel=", 8))
+   {
+      static const char def[] =
+         "VXBOX = \"POSS\"\nVXBOX = \"SPOS\"\nVXBOX = \"TROO\"\n"
+         "VXBOX = \"SARG\"\nVXBOX = \"HEAD\"\nVXBOX = \"SKUL\"\n"
+         "VXBOX = \"BAR1\"\nVXBOX = \"CLIP\"\nVXBOX = \"STIM\"\n"
+         "VXBOX = \"MEDI\"\nVXBOX = \"SHEL\"\nVXBOX = \"AMMO\"\n"
+         "VXBOX = \"BON1\"\nVXBOX = \"BON2\"\nVXBOX = \"ARM1\"\n"
+         "VXBOX = \"COLU\"\nVXBOX = \"TLMP\"\nVXBOX = \"CAND\"\n";
+      enum { XS = 16, YS = 12, ZS = 40 };
+      static unsigned char kvx[65536], dir[32];
+      unsigned char *xoff, *xyoff, *vox, *p;
+      uint32_t v, deflen = (uint32_t)(sizeof(def) - 1), kvxlen;
+      int x, y, z, i;
+      FILE *f = fopen(argv[1] + 8, "wb");
+      if (!f)
+         return 2;
+      v = XS; memcpy(kvx + 4, &v, 4);
+      v = YS; memcpy(kvx + 8, &v, 4);
+      v = ZS; memcpy(kvx + 12, &v, 4);
+      v = (XS / 2) << 8; memcpy(kvx + 16, &v, 4);
+      v = (YS / 2) << 8; memcpy(kvx + 20, &v, 4);
+      v = ZS << 8;       memcpy(kvx + 24, &v, 4);
+      xoff  = kvx + 28;
+      xyoff = xoff + 4 * (XS + 1);
+      vox   = xyoff + 2 * XS * (YS + 1);
+      p     = vox;
+      for (x = 0; x < XS; x++)
+      {
+         unsigned char *plane = p;
+         v = (uint32_t)(p - vox) + 1000u;    /* only differences count */
+         memcpy(xoff + 4 * x, &v, 4);
+         for (y = 0; y < YS; y++)
+         {
+            int edge = x == 0 || x == XS - 1 || y == 0 || y == YS - 1;
+            /* a hole from z 12 to 20 through the middle columns */
+            int hole = x >= 5 && x < 11;
+            int flags = (x == 0 ? 1 : 0) | (x == XS - 1 ? 2 : 0)
+                      | (y == 0 ? 4 : 0) | (y == YS - 1 ? 8 : 0);
+            uint16_t o = (uint16_t)(p - plane);
+            memcpy(xyoff + 2 * (x * (YS + 1) + y), &o, 2);
+            for (i = 0; i < 2; i++)
+            {
+               int z0 = i ? (hole ? 20 : ZS) : 0;
+               int z1 = i ? ZS : (hole ? 12 : ZS);
+               int sides = flags | ((hole && x == 5) ? 1 : 0) | ((hole && x == 10) ? 2 : 0);
+               if (z0 >= z1)
+                  continue;
+               if (edge || (hole && (x == 5 || x == 10)))
+               {
+                  *p++ = (unsigned char)z0;
+                  *p++ = (unsigned char)(z1 - z0);
+                  *p++ = (unsigned char)(sides | (z0 == 0 || hole ? 16 : 0)
+                        | (z1 == ZS || hole ? 32 : 0));
+                  for (z = z0; z < z1; z++)
+                     *p++ = (unsigned char)(1 + ((z / 4 + x / 4) % 3));
+               }
+               else
+               {
+                  /* inside, only what is seen from above and below */
+                  *p++ = (unsigned char)z0; *p++ = 1; *p++ = 16;
+                  *p++ = 4;
+                  *p++ = (unsigned char)(z1 - 1); *p++ = 1; *p++ = 32;
+                  *p++ = 4;
+               }
+            }
+         }
+         {
+            uint16_t o = (uint16_t)(p - plane);
+            memcpy(xyoff + 2 * (x * (YS + 1) + YS), &o, 2);
+         }
+      }
+      v = (uint32_t)(p - vox) + 1000u;
+      memcpy(xoff + 4 * XS, &v, 4);
+      /* the palette, six bits a channel: red, green, blue, yellow */
+      memset(p, 0, 768);
+      p[3] = 63; p[7] = 63; p[11] = 63; p[12] = 63; p[13] = 63;
+      p += 768;
+      kvxlen = (uint32_t)(p - kvx);
+      v = kvxlen - 4; memcpy(kvx, &v, 4);
+      fwrite("PWAD", 1, 4, f);
+      v = 2;                       fwrite(&v, 4, 1, f);
+      v = 12 + deflen + kvxlen;    fwrite(&v, 4, 1, f);
+      fwrite(def, 1, deflen, f);
+      fwrite(kvx, 1, kvxlen, f);
+      memset(dir, 0, sizeof(dir));
+      v = 12;           memcpy(dir, &v, 4);
+      memcpy(dir + 4, &deflen, 4);
+      memcpy(dir + 8, "VOXELDEF", 8);
+      v = 12 + deflen;  memcpy(dir + 16, &v, 4);
+      memcpy(dir + 20, &kvxlen, 4);
+      memcpy(dir + 24, "VXBOX", 5);
+      fwrite(dir, 1, sizeof(dir), f);
+      fclose(f);
+      return 0;
+   }
    if (argc < 3)
    {
       fprintf(stderr, "usage: hw_host <core> <content> [frames=N] [dump=a,b] [out=prefix] [option=value]\n");

@@ -37,6 +37,7 @@
 #include "../vid_mode.h"
 #include "../u_brightmap.h"
 #include "../u_dynlight.h"
+#include "../u_voxel.h"
 #include "../p_skybox.h"
 #include "../u_zanimdefs.h"
 
@@ -2883,6 +2884,111 @@ void HW_SceneSubsectors(hw_ctx_t *c, int first, int last, int step)
 
 /* --- things ------------------------------------------------------------ */
 
+/* A thing whose sprite is bound to a voxel model: the model's faces, a
+ * unit to the voxel, standing on the thing's spot and turned as it
+ * faces.  A run of voxels is four upright quads and two caps, each
+ * textured with the run's column of the model's texture; KVX's own
+ * flags and the side seen from leave most of them out. */
+static void hw_voxel(hw_ctx_t *c, const voxel_model_t *vox, float x, float y,
+      float z, angle_t yaw, int light, int bright, float dist)
+{
+   /* the four sides, in the model's x and y: left, right, front, back */
+   static const float side_c[4][4] = {      /* its ends: x, x, then y, y */
+      {-0.5f, -0.5f, -0.5f,  0.5f}, { 0.5f,  0.5f,  0.5f, -0.5f},
+      { 0.5f, -0.5f, -0.5f, -0.5f}, {-0.5f,  0.5f,  0.5f,  0.5f} };
+   unsigned ref = HW_TEXREF(HW_TK_VOXEL, (unsigned)U_VoxelNum(vox));
+   float rc = HW_F(finecosine[yaw >> ANGLETOFINESHIFT]);
+   float rs = HW_F(finesine[yaw >> ANGLETOFINESHIFT]);
+   float px = HW_F(vox->xpiv), py = HW_F(vox->ypiv);
+   float tw, th, vlx, vly;
+   int   aw, ah, band, seen[4], cx, cy, i;
+
+   if (!vox->columns || !vox->slabs)
+      return;
+   HW_VoxelAtlas(vox->numslabs, vox->zsiz, &aw, &ah, &band);
+   tw = (float)aw; th = (float)ah;
+   /* where the view is, in the model's own axes */
+   vlx = (hw_view.x - x) * rc + (hw_view.y - y) * rs;
+   vly = (hw_view.y - y) * rc - (hw_view.x - x) * rs;
+
+   for (cx = 0; cx < vox->xsiz; cx++)
+   {
+      float lx = (float)cx - px;
+      seen[0] = vlx < lx - 0.5f;
+      seen[1] = vlx > lx + 0.5f;
+      for (cy = 0; cy < vox->ysiz; cy++)
+      {
+         const voxcolumn_t *col = &vox->columns[cx * vox->ysiz + cy];
+         float ly = (float)cy - py;
+         float wx[4], wy[4];
+         int   si;
+         if (col->count <= 0)
+            continue;
+         seen[2] = vly < ly - 0.5f;
+         seen[3] = vly > ly + 0.5f;
+         /* the cell's corners in the world: -x-y, +x-y, +x+y, -x+y */
+         for (i = 0; i < 4; i++)
+         {
+            float ox = lx + ((i == 1 || i == 2) ? 0.5f : -0.5f);
+            float oy = ly + (i >= 2 ? 0.5f : -0.5f);
+            wx[i] = x + ox * rc - oy * rs;
+            wy[i] = y + ox * rs + oy * rc;
+         }
+         for (si = 0; si < col->count; si++)
+         {
+            int s = col->first + si, f;
+            const voxslab_t *sl = &vox->slabs[s];
+            float zt = z + (float)(vox->zsiz - sl->ztop);
+            float zb = zt - (float)sl->zleng;
+            float u  = ((float)(s % aw) + 0.5f) / tw;
+            float v0 = (float)((s / aw) * band) / th;
+            float v1 = v0 + (float)sl->zleng / th;
+            hw_vertex_t *v;
+            /* never at the cost of the scene itself */
+            if (c->vcount + 24u > c->vcap - c->vcap / 4
+                  || c->nprims + 6u > c->pcap - c->pcap / 4)
+               return;
+            for (f = 0; f < 4; f++)
+            {
+               float ax, ay, bx, by;
+               if (!seen[f] || !(sl->cullflags & (1 << f)))
+                  continue;
+               ax = x + (lx + side_c[f][0]) * rc - (ly + side_c[f][2]) * rs;
+               ay = y + (lx + side_c[f][0]) * rs + (ly + side_c[f][2]) * rc;
+               bx = x + (lx + side_c[f][1]) * rc - (ly + side_c[f][3]) * rs;
+               by = y + (lx + side_c[f][1]) * rs + (ly + side_c[f][3]) * rc;
+               v = HW_Alloc(c, ref, HW_ST_OPAQUE, c->view, 4, dist);
+               if (!v)
+                  return;
+               hw_put(v + 0, ax, ay, zt, u, v0, light, bright, 255);
+               hw_put(v + 1, ax, ay, zb, u, v1, light, bright, 255);
+               hw_put(v + 2, bx, by, zb, u, v1, light, bright, 255);
+               hw_put(v + 3, bx, by, zt, u, v0, light, bright, 255);
+            }
+            /* the caps: the run's first voxel on top, its last below */
+            if ((sl->cullflags & 16) && hw_view.z > zt)
+            {
+               float vt = v0 + 0.5f / th;
+               v = HW_Alloc(c, ref, HW_ST_OPAQUE, c->view, 4, dist);
+               if (!v)
+                  return;
+               for (i = 0; i < 4; i++)
+                  hw_put(v + i, wx[i], wy[i], zt, u, vt, light, bright, 255);
+            }
+            if ((sl->cullflags & 32) && hw_view.z < zb)
+            {
+               float vt = v1 - 0.5f / th;
+               v = HW_Alloc(c, ref, HW_ST_OPAQUE, c->view, 4, dist);
+               if (!v)
+                  return;
+               for (i = 0; i < 4; i++)
+                  hw_put(v + i, wx[3 - i], wy[3 - i], zb, u, vt, light, bright, 255);
+            }
+         }
+      }
+   }
+}
+
 void HW_SceneThings(hw_ctx_t *c)
 {
    int k;
@@ -2924,6 +3030,20 @@ void HW_SceneThings(hw_ctx_t *c)
       frame  = thing->frame & FF_FRAMEMASK;
       if (!sprdef->spriteframes || frame >= sprdef->numframes)
          continue;
+      /* a sprite bound to a voxel model is drawn as the model */
+      {
+         const voxel_model_t *vox = U_VoxelForSprite(thing->sprite);
+         if (vox)
+         {
+            light = thing->subsector->sector->lightlevel + (hw_view.extralight << 4);
+            if (R_DynLightsActive())
+               light += R_DynLightBoost(fx >> FRACBITS, fy >> FRACBITS,
+                     (fz + (thing->height >> 1)) >> FRACBITS);
+            hw_voxel(c, vox, x, y, z, thing->angle, light,
+                  (thing->frame & FF_FULLBRIGHT) ? 255 : 0, dist);
+            continue;
+         }
+      }
       sprframe = &sprdef->spriteframes[frame];
       if (sprframe->rotate)
       {

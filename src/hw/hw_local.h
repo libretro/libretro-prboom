@@ -21,6 +21,7 @@
 #define HW_TK_HANDLE  4u   /* the renderer's handle itself */
 #define HW_TK_WALLBRIGHT 5u /* a wall texture's brightmapped texels alone */
 #define HW_TK_FLATBRIGHT 6u
+#define HW_TK_VOXEL   7u   /* a voxel model's runs of colour, by model */
 #define HW_TEXREF(kind, num) (((kind) << 28) | (unsigned)(num))
 #define HW_TEXREF_KIND(r) ((r) >> 28)
 #define HW_TEXREF_NUM(r)  ((r) & 0x0fffffffu)
@@ -72,6 +73,11 @@ hw_vertex_t *HW_Alloc(hw_ctx_t *c, unsigned texref, int state, int view,
 float HW_LightFactor(int light, float dist);
 
 /* hw_tex.c */
+/* A voxel model's texture: every run of voxels is a column of texels one
+ * wide, the runs side by side in bands as tall as a run can be.  Gives
+ * the texture's size and a band's height; run s is at x = s % w, from
+ * y = (s / w) * band. */
+void HW_VoxelAtlas(int numslabs, int zsiz, int *w, int *h, int *band);
 typedef struct hw_texinfo
 {
    unsigned handle;

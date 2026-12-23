@@ -107,14 +107,13 @@ void R_DrawVoxel(vissprite_t *vis)
       fixed_t tr_y = wy - viewy;
       fixed_t tz = FixedMul(tr_x, viewcos) - FixedMul(tr_y, -viewsin);
       fixed_t tx, xscale, sxf, vsize;
-      int sxl, sxr, sxc;
+      int sxl, sxr;
 
       if (tz < (FRACUNIT * 4))
         continue;
       tx = -(FixedMul(tr_y, viewcos) + FixedMul(tr_x, -viewsin));
       xscale = FixedDiv(projectionx, tz);
       sxf = centerxfrac + FixedMul(tx, xscale);
-      sxc = sxf >> FRACBITS;
       /* one voxel's projected width in pixels: fill from this column's
        * centre to where the next column projects, so adjacent columns tile
        * with no horizontal gaps (a point/!tiling splat shows the model as a
@@ -122,10 +121,12 @@ void R_DrawVoxel(vissprite_t *vis)
       vsize = FixedMul(scale, xscale);
       sxl = (sxf - (vsize >> 1)) >> FRACBITS;
       sxr = (sxf + (vsize >> 1) + (FRACUNIT >> 1)) >> FRACBITS;
-      if (sxl < 0) sxl = 0;
-      if (sxr >= SCREENWIDTH) sxr = SCREENWIDTH - 1;
-      if (sxr < sxl) sxr = sxl;
-      if (sxc < 0 || sxc >= SCREENWIDTH) { if (sxr < sxl) continue; }
+      /* only the columns the vissprite spans: R_DrawSprite made the clip
+       * arrays for those and no others */
+      if (sxl < vis->x1) sxl = vis->x1;
+      if (sxr > vis->x2) sxr = vis->x2;
+      if (sxr < sxl)
+        continue;
 
       if (c->count <= 0)
         continue;

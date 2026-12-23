@@ -136,8 +136,14 @@ in `HW_SceneLevel` and only read while drawing, from any thread
 output's channels (`VID_CMAX_*`) in software, so 16-bit, 24-bit and
 the hardware renderers show the same strength.
 
+A thing whose sprite a VOXELDEF binds to a KVX model is drawn as the
+model's faces (`hw_voxel`): a run of voxels is up to four upright quads
+and two caps, textured with the run's own column of the model's
+texture (`HW_TK_VOXEL`, made with the level's other textures), and
+KVX's face flags and the side seen from leave most of them out.
+
 What the hardware renderers do not draw yet, and software does: sector
-and line portals, voxels, the screen wipe and HDR output
+and line portals, the screen wipe and HDR output
 (Color Format's HDR entry gives way to 24-bit while a hardware renderer
 draws). A Boom colormap is drawn as the colour that best
 fits it, not through the map itself. Each is a renderer feature to add

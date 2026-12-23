@@ -202,13 +202,14 @@ static void vox_parse_defs(voxdef_t **out, int *nout)
     strncpy(d.name, s.string, 8);
     strncpy(d.sprite, s.string, 4);
 
-    if (U_GetNextToken(&s, TRUE) && s.token == '=')
+    /* (looked for without being taken: what follows a definition that
+     * has no '=' or no block is the next definition's name) */
+    if (U_CheckToken(&s, '='))
     {
       if (U_GetNextToken(&s, TRUE) &&
           (s.token == TK_StringConst || s.token == TK_Identifier))
         strncpy(d.sprite, s.string, 4);
-      /* peek for an options block */
-      if (U_GetNextToken(&s, TRUE) && s.token == '{')
+      if (U_CheckToken(&s, '{'))
       {
         while (U_GetNextToken(&s, TRUE) && s.token != '}')
           if (s.token == TK_Identifier &&
@@ -313,6 +314,16 @@ const voxel_model_t *U_VoxelForSprite(int spritenum)
 int U_VoxelCount(void)
 {
   return num_models;
+}
+
+const voxel_model_t *U_VoxelModel(int num)
+{
+  return (num >= 0 && num < num_models) ? &models[num] : NULL;
+}
+
+int U_VoxelNum(const voxel_model_t *vox)
+{
+  return vox ? (int)(vox - models) : -1;
 }
 
 void U_FreeVoxels(void)

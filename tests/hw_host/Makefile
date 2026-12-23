@@ -49,6 +49,11 @@ LIGHT_FAR ?= 85
 # software's spans leave out, which the count of holes takes for cracks.
 GLOW_FAR   ?= 10
 GLOW_HOLES ?= 24
+# with a voxel model in place of the commoner monsters and pickups:
+# drawn as sprites the frames are up to 75 per mille away from
+# software's, as the model 8.  The software run is a check of its own:
+# it used to write outside the picture for a model off the centre.
+VOX_FAR    ?= 20
 # a new game, then the menu opened and shut and the automap opened and
 # shut: the 2D layer must follow, and the automap must have the lines the
 # view saw
@@ -137,6 +142,18 @@ check: all
 	      || { grep '^against' check_cmp.txt; cat check.log; echo "FAILED: $$r against the software renderer, glowing flats and walls"; exit 1; }; \
 	   grep -c '^against' check_cmp.txt | grep -q '^5$$' || { echo "FAILED: $$r compared too few frames"; exit 1; }; \
 	done; \
+	./hw_host mkvoxel=check_vox.wad; \
+	printf '%s\n%s\n' "$(abspath $(IWAD))" check_vox.wad > check_vox.m3u; \
+	./hw_host $(CORE) check_vox.m3u frames=$(LONG) dump=$(LONG_DUMP) out=check_vsw $(SAME) \
+	   prboom-renderer=software >/dev/null 2>check.log \
+	   || { cat check.log; echo "FAILED: software reference, voxel models"; exit 1; }; \
+	for r in gl1 arb2 es2 es3 es31 vulkan; do \
+	   VK_ICD_FILENAMES=$(LVP) ./hw_host $(CORE) check_vox.m3u frames=$(LONG) dump=$(LONG_DUMP) out=check_vcmp \
+	      $(SAME) prboom-renderer=$$r prboom-render_threads=4 misses=0 \
+	      against=check_vsw bar=0 far=$(VOX_FAR) holes=8 2>check.log >check_cmp.txt \
+	      || { grep '^against' check_cmp.txt; cat check.log; echo "FAILED: $$r against the software renderer, voxel models"; exit 1; }; \
+	   grep -c '^against' check_cmp.txt | grep -q '^5$$' || { echo "FAILED: $$r compared too few frames"; exit 1; }; \
+	done; \
 	./hw_host $(CORE) $(IWAD) frames=$(UI_FRAMES) dump=$(UI_DUMP) out=check_uisw $(SAME) press=$(UI_PRESS) \
 	   prboom-renderer=software >/dev/null 2>check.log \
 	   || { cat check.log; echo "FAILED: software reference for the menu and automap"; exit 1; }; \
@@ -149,7 +166,8 @@ check: all
 
 clean:
 	rm -f hw_host check_*.ppm check_*.txt check.log check_nopnames.wad \
-	   check_lights.wad check_lights.m3u check_glow.wad check_glow.m3u
-	rm -rf check_nopnames check_lights check_glow
+	   check_lights.wad check_lights.m3u check_glow.wad check_glow.m3u \
+	   check_vox.wad check_vox.m3u
+	rm -rf check_nopnames check_lights check_glow check_vox
 
 .PHONY: all check clean

@@ -43,6 +43,7 @@ typedef struct hw_prim
 } hw_prim_t;
 
 #define HW_KEEP_CTX 17         /* contexts that may build */
+#define HW_VIEW_NEAR 4.0f
 #define HW_IN_STORE 0x80000000u  /* in hw_prim_t.first: of the store */
 
 /* A prim kept from frame to frame: seen from the side of the point p
@@ -106,6 +107,7 @@ extern unsigned hw_caps;       /* hw_be's, once its context is up */
 /* hw_main.c */
 hw_vertex_t *HW_Alloc(hw_ctx_t *c, unsigned texref, int state, int view,
       unsigned nverts, float order);
+/* the brightness of a light level at a distance: the shaders' */
 float HW_LightFactor(int light, float dist);
 
 /* hw_tex.c */

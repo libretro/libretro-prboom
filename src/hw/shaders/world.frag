@@ -19,10 +19,9 @@ void main()
    vec4 t = texture(u_tex, v_uv) * v_color;
    if (t.a < u.params.x)
       discard;
-   /* sixteen sector levels, each falling off with distance through the
-    * 32 colormaps */
-   float level = (15.0 - floor(v_light.x * 0.0625 + 0.01)) * 4.0
-               - 1280.0 / max(v_light.z, 1.0);
+   /* a light level, falling off with distance through the 32 colormaps;
+    * the quarter is for software's dropping fractions of one */
+   float level = 60.25 - v_light.x * 0.25 - 1280.0 / max(v_light.z, 1.0);
    float f = max(1.0 - clamp(level, 0.0, 31.0) * 0.03125, v_light.y);
    vec3 c = t.rgb * f;
    float g = 1.0 - dot(c, vec3(0.299, 0.587, 0.114));

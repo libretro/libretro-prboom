@@ -129,7 +129,19 @@ list of batches; a renderer (`hw_gl.c`, `hw_vk.c`, `hw_d3d9.c`,
 - **A sprite is not cut by its own floor or ceiling.** Software clips a
   thing by what stands in front of it alone. The part of a sprite beyond
   the plane is drawn where the line of sight meets the plane
-  (`hw_sprite_rows`): the same pixels, at a depth that shows.
+  (`hw_sprite_rows`): the same pixels, at a depth that shows. The part
+  past a wall the thing stands before goes the same way
+  (`hw_sprite_cols`), and a nearer sprite such a part would cover is
+  drawn nearer still (`hw_sprites_order`).
+- **Never read the frame's vertices back.** They may be mapped GPU
+  memory. What needs a second look is made in plain memory and copied
+  once, as sprites are (`spr_v`).
+- **One light formula, in five places.** `world.frag` (and its bytecode),
+  the GLSL and the ARB program in `hw_gl.c`, `HW_LightFactor` and
+  `light_dark` must say the same. It is software's average: 64 levels on
+  walls and sprites, 16 on planes, and a plane lit as 8 units further
+  away than it is (`hw_vertex_t.further`), since software rounds its
+  distance up to the next 16.
 - **What the view sees goes on the automap.** `hw_seg_clip` sets
   `ML_MAPPED` as the software renderer's wall drawing does.
 - **The floor is one mesh, and the walls stand on it.** A subsector's
@@ -201,8 +213,7 @@ renderer knows of any of this beyond the count of views. Changing
 objects rebuilt: the Makefile tracks no headers.
 
 What the hardware renderers do not draw yet, and software does: horizon
-portals (Sector_SetPortal types 3 and 4, Line_Horizon), the screen wipe
-and HDR output
+portals (Sector_SetPortal types 3 and 4, Line_Horizon) and HDR output
 (Color Format's HDR entry gives way to 24-bit while a hardware renderer
 draws). A Boom colormap is drawn as the colour that best
 fits it, not through the map itself. Each is a renderer feature to add

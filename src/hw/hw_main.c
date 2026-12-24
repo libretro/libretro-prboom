@@ -36,7 +36,7 @@
 #endif
 
 #define HW_MAX_SLICES (HW_KEEP_CTX - 1)
-#define HW_NEAR 4.0f
+#define HW_NEAR HW_VIEW_NEAR
 #define HW_FAR  65536.0f
 /* the software screen's "nothing drawn here" */
 #define HW_KEY32 0x00010203u
@@ -154,7 +154,10 @@ float HW_LightFactor(int light, float dist)
    float level;
    if (dist < 1.0f)
       dist = 1.0f;
-   level = (float)((15 - (light >> 4)) * 4) - 1280.0f / dist;
+   if (light < 0)   light = 0;
+   light = (light + 3) & ~3;
+   if (light > 255) light = 255;
+   level = 60.25f - (float)light * 0.25f - 1280.0f / dist;
    if (level < 0.0f)  level = 0.0f;
    if (level > 31.0f) level = 31.0f;
    return 1.0f - level * (1.0f / 32.0f);
@@ -865,7 +868,7 @@ static void hw_quad2d(unsigned texref, float x0, float y0, float x1, float y1,
       v[i].g = (unsigned char)(rgba[1] * 255.0f);
       v[i].b = (unsigned char)(rgba[2] * 255.0f);
       v[i].a = (unsigned char)(rgba[3] * 255.0f);
-      v[i].light = 255; v[i].bright = 255; v[i].pad0 = v[i].pad1 = 0;
+      v[i].light = 255; v[i].bright = 255; v[i].further = v[i].pad = 0;
    }
 }
 
@@ -1049,7 +1052,7 @@ static void hw_overlay_draw(void)
          v[i].u = i >= 2 ? 1.0f : 0.0f;
          v[i].v = (float)row / (float)overlay_h;
          v[i].r = v[i].g = v[i].b = v[i].a = 255;
-         v[i].light = 255; v[i].bright = 255; v[i].pad0 = v[i].pad1 = 0;
+         v[i].light = 255; v[i].bright = 255; v[i].further = v[i].pad = 0;
       }
    }
 }
@@ -1261,7 +1264,7 @@ static void hw_still_quad(unsigned texref, float x0, float y0, float x1, float y
       v[i].u = right ? u1 : u0;
       v[i].v = low ? v1 : v0;
       v[i].r = v[i].g = v[i].b = v[i].a = 255;
-      v[i].light = 255; v[i].bright = 255; v[i].pad0 = v[i].pad1 = 0;
+      v[i].light = 255; v[i].bright = 255; v[i].further = v[i].pad = 0;
    }
 }
 

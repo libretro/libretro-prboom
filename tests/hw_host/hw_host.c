@@ -280,16 +280,18 @@ static bool environment(unsigned cmd, void *data)
  *   solid 4 by 4 blocks of the view that differ all over: a piece of
  *         something missing, or drawn another way, and not the texel to
  *         one side that edges and far walls are full of
- * bar=, far=, holes= and solid= are the most each may be before the run
- * fails. */
+ *   shade blocks of the view, 8 by 8, a good deal lighter or darker
+ *         than the other frame has them, whatever their texels
+ * bar=, far=, holes=, solid= and shade= are the most each may be before
+ * the run fails. */
 static const char *against;
-static unsigned max_bar = ~0u, max_far = ~0u, max_holes = ~0u, max_solid = ~0u;
+static unsigned max_bar = ~0u, max_far = ~0u, max_holes = ~0u, max_solid = ~0u, max_shade = ~0u;
 static int measure_failed;
 
 static void measure(const unsigned char *rgb, unsigned w, unsigned h)
 {
    unsigned view_h = h * 160 / 200, bar_y = h - h * 30 / 200;
-   unsigned x, y, rw = 0, rh = 0, bar = 0, astray = 0, holes = 0, solid = 0;
+   unsigned x, y, rw = 0, rh = 0, bar = 0, astray = 0, holes = 0, solid = 0, shade = 0;
    unsigned char *ref = NULL;
    char name[512];
    FILE *f;
@@ -356,9 +358,22 @@ static void measure(const unsigned char *rgb, unsigned w, unsigned h)
          }
          solid += n == 16;
       }
-   printf("against %u bar %u far %u holes %u solid %u\n", frame_no, bar, astray, holes, solid);
+   for (y = 0; y + 8 <= view_h; y += 8)
+      for (x = 0; x + 8 <= w; x += 8)
+      {
+         int sum = 0;
+         unsigned i;
+         for (i = 0; i < 64 * 3; i++)
+         {
+            size_t at = ((size_t)(y + i / 24) * w + x) * 3 + i % 24;
+            sum += rgb[at] - ref[at];
+         }
+         shade += abs(sum) > 12 * 64 * 3;
+      }
+   printf("against %u bar %u far %u holes %u solid %u shade %u\n",
+         frame_no, bar, astray, holes, solid, shade);
    free(ref);
-   if (bar > max_bar || astray > max_far || holes > max_holes || solid > max_solid)
+   if (bar > max_bar || astray > max_far || holes > max_holes || solid > max_solid || shade > max_shade)
       measure_failed = 1;
 }
 
@@ -581,6 +596,91 @@ static int gl_start(unsigned w, unsigned h)
 }
 #endif
 
+static int is_map_part(const char *n)
+{
+   static const char *const parts[] = { "THINGS", "LINEDEFS", "SIDEDEFS", "VERTEXES", "SEGS",
+      "SSECTORS", "NODES", "SECTORS", "REJECT", "BLOCKMAP" };
+   size_t i;
+   for (i = 0; i < sizeof(parts) / sizeof(parts[0]); i++)
+      if (!strncmp(n, parts[i], 8))
+         return 1;
+   return (n[0] == 'E' && n[2] == 'M' && !n[4]) || !strncmp(n, "MAP", 3);
+}
+
+/* a PWAD of an IWAD's sprites or maps, changed (mksink=, mkdim=); arg is
+ * <iwad>=<path> */
+static int wad_from(char *arg, int maps)
+{
+   char *out = strrchr(arg, '=');
+   FILE *in, *f;
+   unsigned char *wad, *dir;
+   uint32_t size, n, dirp, k, put = 0, at = 12;
+   int inside = 0;
+   *out++ = 0;
+   in = fopen(arg, "rb");
+   f  = fopen(out, "wb");
+   if (!in || !f)
+      return 2;
+   fseek(in, 0, SEEK_END);
+   size = (uint32_t)ftell(in);
+   fseek(in, 0, SEEK_SET);
+   wad = (unsigned char *)malloc(size);
+   if (!wad || fread(wad, 1, size, in) != size)
+      return 2;
+   memcpy(&n, wad + 4, 4);
+   memcpy(&dirp, wad + 8, 4);
+   dir = (unsigned char *)calloc(n, 16);
+   fseek(f, 12, SEEK_SET);
+   for (k = 0; k < n; k++)
+   {
+      unsigned char *e = wad + dirp + k * 16;
+      char name[9];
+      uint32_t pos, len, i;
+      int16_t v;
+      memcpy(&pos, e, 4);
+      memcpy(&len, e + 4, 4);
+      memcpy(name, e + 8, 8);
+      name[8] = 0;
+      if (!strcmp(name, "S_START"))
+         inside = 1;
+      if (maps ? !is_map_part(name) : !inside)
+         continue;
+      memcpy(dir + put * 16, &at, 4);
+      memcpy(dir + put * 16 + 4, &len, 4);
+      memcpy(dir + put * 16 + 8, e + 8, 8);
+      put++;
+      if (!maps && len > 8)
+      {
+         memcpy(&v, wad + pos + 4, 2);
+         v = (int16_t)(v + 24);
+         memcpy(wad + pos + 4, &v, 2);
+         memcpy(&v, wad + pos + 6, 2);
+         v = (int16_t)(v - 14);
+         memcpy(wad + pos + 6, &v, 2);
+      }
+      if (maps && !strcmp(name, "SECTORS"))
+         for (i = 0; i + 26 <= len; i += 26)
+         {
+            v = 104;
+            memcpy(wad + pos + i + 20, &v, 2);
+         }
+      fwrite(wad + pos, 1, len, f);
+      at += len;
+      if (!strcmp(name, "S_END"))
+         break;
+   }
+   fwrite(dir, 16, put, f);
+   fseek(f, 0, SEEK_SET);
+   fwrite("PWAD", 1, 4, f);
+   fwrite(&put, 4, 1, f);
+   fwrite(&at, 4, 1, f);
+   fclose(f);
+   fclose(in);
+   free(wad);
+   free(dir);
+   return 0;
+}
+
 int main(int argc, char **argv)
 {
    void *so;
@@ -653,65 +753,14 @@ int main(int argc, char **argv)
       return 0;
    }
    /* mksink=<iwad>=<path>: writes a PWAD of the IWAD's sprites, each 14
-    * lower than it was, so that what stands on a floor reaches well
-    * below it, as some WADs' pickups do */
+    * lower than it was and 24 to the left, so that what stands on a
+    * floor reaches well below it, as some WADs' pickups do, and what is
+    * by a wall into the wall.
+    * mkdim=<iwad>=<path>: one of its maps, every sector at light 104 */
    if (argc == 2 && !strncmp(argv[1], "mksink=", 7) && strrchr(argv[1] + 7, '='))
-   {
-      char *out = strrchr(argv[1] + 7, '=');
-      FILE *in, *f;
-      unsigned char *wad, *dir;
-      uint32_t size, n, dirp, k, put = 0, at = 12;
-      int inside = 0;
-      *out++ = 0;
-      in = fopen(argv[1] + 7, "rb");
-      f  = fopen(out, "wb");
-      if (!in || !f)
-         return 2;
-      fseek(in, 0, SEEK_END);
-      size = (uint32_t)ftell(in);
-      fseek(in, 0, SEEK_SET);
-      wad = (unsigned char *)malloc(size);
-      if (!wad || fread(wad, 1, size, in) != size)
-         return 2;
-      memcpy(&n, wad + 4, 4);
-      memcpy(&dirp, wad + 8, 4);
-      dir = (unsigned char *)calloc(n, 16);
-      fseek(f, 12, SEEK_SET);
-      for (k = 0; k < n; k++)
-      {
-         unsigned char *e = wad + dirp + k * 16;
-         uint32_t pos, len;
-         memcpy(&pos, e, 4);
-         memcpy(&len, e + 4, 4);
-         if (!strncmp((char *)e + 8, "S_START", 8))
-            inside = 1;
-         if (!inside)
-            continue;
-         memcpy(dir + put * 16, &at, 4);
-         memcpy(dir + put * 16 + 4, &len, 4);
-         memcpy(dir + put * 16 + 8, e + 8, 8);
-         put++;
-         if (len > 8)
-         {
-            int16_t top_offset;
-            memcpy(&top_offset, wad + pos + 6, 2);
-            top_offset = (int16_t)(top_offset - 14);
-            memcpy(wad + pos + 6, &top_offset, 2);
-         }
-         fwrite(wad + pos, 1, len, f);
-         at += len;
-         if (!strncmp((char *)e + 8, "S_END", 8))
-            break;
-      }
-      fwrite(dir, 16, put, f);
-      fseek(f, 0, SEEK_SET);
-      fwrite("PWAD", 1, 4, f);
-      fwrite(&put, 4, 1, f);
-      fwrite(&at, 4, 1, f);
-      fclose(f);
-      fclose(in);
-      return 0;
-   }
+      return wad_from(argv[1] + 7, 0);
+   if (argc == 2 && !strncmp(argv[1], "mkdim=", 6) && strrchr(argv[1] + 6, '='))
+      return wad_from(argv[1] + 6, 1);
    /* mkglow=<path>: writes a PWAD whose GLDEFS makes common floors,
     * ceilings and wall textures of the first episode glow, for the run
     * with glowing flats and walls */
@@ -1002,6 +1051,8 @@ int main(int argc, char **argv)
          max_bar = (unsigned)strtoul(argv[i] + 4, NULL, 10);
       else if (!strncmp(argv[i], "far=", 4))
          max_far = (unsigned)strtoul(argv[i] + 4, NULL, 10);
+      else if (!strncmp(argv[i], "shade=", 6))
+         max_shade = (unsigned)strtoul(argv[i] + 6, NULL, 10);
       else if (!strncmp(argv[i], "solid=", 6))
          max_solid = (unsigned)strtoul(argv[i] + 6, NULL, 10);
       else if (!strncmp(argv[i], "holes=", 6))

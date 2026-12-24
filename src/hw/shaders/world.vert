@@ -26,5 +26,5 @@ void main()
    gl_Position = u.mvp * p;
    v_uv    = a_uv;
    v_color = a_color;
-   v_light = vec3(a_light.x * 255.0, a_light.y, dot(p, u.lightplane));
+   v_light = vec3(a_light.x * 255.0, a_light.y, dot(p, u.lightplane) + a_light.z * 255.0);
 }

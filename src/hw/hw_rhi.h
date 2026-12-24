@@ -22,7 +22,9 @@ typedef struct hw_vertex
    float x, y, z;
    float u, v;
    unsigned char r, g, b, a;
-   unsigned char light, bright, pad0, pad1;
+   unsigned char light, bright;
+   unsigned char further;   /* map units its light falls off by, on top of its distance */
+   unsigned char pad;
 } hw_vertex_t;
 
 enum hw_state

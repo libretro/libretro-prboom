@@ -145,6 +145,24 @@ const char *S_HexenMapSong(int map)
   return hexen_map_song[map];
 }
 
+/* the names SNDINFO changed, as they were, by sound */
+static const char **sndinfo_tag;
+static int          sndinfo_count;
+
+static void S_FreeSndInfo(void)
+{
+  int i;
+  for (i = 0; sndinfo_tag && i < sndinfo_count && i < num_sfx; i++)
+    if (sndinfo_tag[i])
+    {
+      free((void *)S_sfx[i].name);
+      S_sfx[i].name = sndinfo_tag[i];
+    }
+  free((void *)sndinfo_tag);
+  sndinfo_tag   = NULL;
+  sndinfo_count = 0;
+}
+
 /* Hexen sounds are indirected through the SNDINFO lump: the S_sfx table
  * ships with each entry's *logical* name (e.g. "PlayerFighterGrunt"), and
  * SNDINFO maps that to the actual lump ("fgtgrunt").  Doom and Heretic name
@@ -160,6 +178,7 @@ void S_HexenLoadSndInfo(void)
   char        tag[64], lmp[64];
 
   memset(hexen_map_song, 0, sizeof(hexen_map_song));
+  S_FreeSndInfo();
 
   lump = (W_CheckNumForName)("SNDINFO", ns_global);
   if (lump < 0)
@@ -168,6 +187,10 @@ void S_HexenLoadSndInfo(void)
   buf = (const char *)W_CacheLumpNum(lump);
   if (!buf || len <= 0)
     return;
+  sndinfo_tag = (const char **)calloc((size_t)num_sfx + 1, sizeof(*sndinfo_tag));
+  if (!sndinfo_tag)
+    return;
+  sndinfo_count = num_sfx;
 
   i = 0;
   while (i < len)
@@ -250,7 +273,8 @@ void S_HexenLoadSndInfo(void)
       for (s = 1; s < num_sfx; s++)
         if (S_sfx[s].name && !strcasecmp(S_sfx[s].name, tag))
         {
-          S_sfx[s].name = strdup(lmp);
+          sndinfo_tag[s] = S_sfx[s].name;
+          S_sfx[s].name  = strdup(lmp);
           break;
         }
     }
@@ -333,6 +357,7 @@ void S_Shutdown(void)
    free(channels);
    channels = NULL;
    numChannels = 0;
+   S_FreeSndInfo();
 
    /* Invalidate cached music lump numbers so the next session
     * re-resolves them against whatever WAD is now loaded. */

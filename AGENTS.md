@@ -128,9 +128,10 @@ list of batches; a renderer (`hw_gl.c`, `hw_vk.c`, `hw_d3d9.c`,
   software one and fails on a status bar that differs, a part of the
   view that is missing or background showing between polygons), the C89
   lane over the renderer files with gcc and
-  mingw-w64, and the Windows build. The Direct3D renderers cannot run on
-  the Linux workflow: a change to one is run on Windows before it goes
-  in, and the delivery says so.
+  mingw-w64, and the Windows build. The Direct3D renderers run on Linux
+  too: `make -C tests/hw_host check-d3d IWAD=... VKD3D=...` plays the
+  demos with the Windows core under Wine, with vkd3d-proton for Direct3D
+  12, and holds each up against the software renderer.
 
 Dynamic lights are the scene builder's (`hw_light_poly`): the part of
 a wall or a plane a light reaches is drawn again over it, added, with

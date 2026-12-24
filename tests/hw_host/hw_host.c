@@ -11,7 +11,7 @@
  *   hw_host <core> <content> [frames=N] [dump=a,b,c] [out=prefix]
  *           [misses=N] [upscale=WxH] [press=id@frame[+held],...]
  *           [against=prefix] [bar=N] [far=N] [holes=N] [driver=vulkan]
- *           [rows=N] [drawn=N]
+ *           [rows=N] [drawn=N] [kept=N] [without=function]
  *           [option=value ...]
  *
  * Exits 3 when the core reports more textures made on the draw path, or
@@ -22,16 +22,26 @@
 #include <string.h>
 #include <stdarg.h>
 #include <stdint.h>
+#ifdef HOST_D3D
+#include <windows.h>
+#define dlopen(path, how) ((void *)LoadLibraryA(path))
+#define dlsym(so, name)   ((void *)(uintptr_t)GetProcAddress((HMODULE)(so), name))
+#define dlerror()         "hw_host: the core did not load"
+#else
 #include <dlfcn.h>
 
 #include <EGL/egl.h>
 #include <EGL/eglext.h>
 #include <GL/gl.h>
 #include <GL/glext.h>
+#endif
 
 #include "libretro.h"
 #ifdef HOST_VULKAN
 #include "hw_host_vk.h"
+#endif
+#ifdef HOST_D3D
+#include "hw_host_d3d.h"
 #endif
 
 #define MAX_VARS 64
@@ -68,11 +78,15 @@ static unsigned rows_sent, rows_frames, rows_allowed = ~0u;
 /* drawn=N: the most rows of the 2D layer the core may have the GPU draw
  * per frame, on average: a view with nothing over it is not blended over */
 static unsigned rows_drawn = ~0u, drawn_allowed = ~0u;
+/* kept=N: the fewest subsectors the core must draw from the renderer's
+ * store per frame, on average */
+static unsigned kept_drawn, kept_wanted;
 static int saw_report;
 /* a level whose floor mesh did not close: fails a run given misses= */
 static int saw_open_mesh;
 static unsigned up_w, up_h;
 
+#ifndef HOST_D3D
 /* GL */
 static EGLDisplay dpy;
 static EGLContext ctx;
@@ -94,6 +108,7 @@ static void (*pglReadPixels)(GLint, GLint, GLsizei, GLsizei, GLenum, GLenum, voi
 static void (*pglPixelStorei)(GLenum, GLint);
 static GLenum (*pglGetError)(void);
 static unsigned gl_errors;
+#endif
 
 static void core_log(enum retro_log_level level, const char *fmt, ...)
 {
@@ -109,6 +124,8 @@ static void core_log(enum retro_log_level level, const char *fmt, ...)
       sscanf(p, "textures made on the draw path %u, stream spills %u",
             &reported_misses, &reported_spills);
    }
+   if ((p = strstr(buf, "store: ")) != NULL)
+      sscanf(p, "store: %u subsectors drawn", &kept_drawn);
    if (strstr(buf, "floor mesh: "))
       saw_open_mesh = 1;
    if ((p = strstr(buf, "2D layer: ")) != NULL)
@@ -118,11 +135,17 @@ static void core_log(enum retro_log_level level, const char *fmt, ...)
       fputs(buf, stderr);
 }
 
+#ifndef HOST_D3D
 static uintptr_t get_fbo(void) { return fbo; }
+/* without=<function>: one the context is to be without */
+static const char *without;
 static retro_proc_address_t get_proc(const char *sym)
 {
+   if (without && !strcmp(sym, without))
+      return NULL;
    return (retro_proc_address_t)eglGetProcAddress(sym);
 }
+#endif
 
 static bool environment(unsigned cmd, void *data)
 {
@@ -168,6 +191,14 @@ static bool environment(unsigned cmd, void *data)
             return true;
          }
 #endif
+#ifdef HOST_D3D
+         if (cb->context_type != RETRO_HW_CONTEXT_D3D9 && cb->context_type != RETRO_HW_CONTEXT_D3D11
+               && cb->context_type != RETRO_HW_CONTEXT_D3D12)
+            return false;
+         hw = *cb;
+         have_hw = 1;
+         return true;
+#else
          if (driver_vulkan)
             return false;
          if (cb->context_type != RETRO_HW_CONTEXT_OPENGL
@@ -181,7 +212,21 @@ static bool environment(unsigned cmd, void *data)
          hw = *cb;
          have_hw = 1;
          return true;
+#endif
       }
+#ifdef HOST_D3D
+      case RETRO_ENVIRONMENT_GET_HW_RENDER_CONTEXT_NEGOTIATION_INTERFACE_SUPPORT:
+         ((struct retro_hw_render_context_negotiation_interface *)data)->interface_version = 1;
+         return true;
+      case RETRO_ENVIRONMENT_SET_HW_RENDER_CONTEXT_NEGOTIATION_INTERFACE:
+         host_d3d_negotiate(data);
+         return true;
+      case RETRO_ENVIRONMENT_GET_HW_RENDER_INTERFACE:
+         if (!have_hw)
+            return false;
+         *(const struct retro_hw_render_interface **)data = host_d3d_interface();
+         return *(void **)data != NULL;
+#endif
       case RETRO_ENVIRONMENT_GET_PREFERRED_HW_RENDER:
          /* driver=vulkan: RetroArch on its Vulkan driver with driver
           * switching off, which names the driver and returns false */
@@ -236,7 +281,7 @@ static int measure_failed;
 static void measure(const unsigned char *rgb, unsigned w, unsigned h)
 {
    unsigned view_h = h * 160 / 200, bar_y = h - h * 30 / 200;
-   unsigned x, y, rw = 0, rh = 0, bar = 0, far = 0, holes = 0;
+   unsigned x, y, rw = 0, rh = 0, bar = 0, astray = 0, holes = 0;
    unsigned char *ref = NULL;
    char name[512];
    FILE *f;
@@ -272,7 +317,7 @@ static void measure(const unsigned char *rgb, unsigned w, unsigned h)
          if (y >= bar_y && d > 6)
             bar++;
          if (y < view_h && d > 240)
-            far++;
+            astray++;
          if (y > 0 && y + 1 < view_h && x > 0 && x + 1 < w
                && c - (q[0] + q[1] + q[2]) > 150)
          {
@@ -291,9 +336,9 @@ static void measure(const unsigned char *rgb, unsigned w, unsigned h)
          }
       }
    free(ref);
-   far = (unsigned)((uint64_t)far * 1000u / ((uint64_t)w * view_h));
-   printf("against %u bar %u far %u holes %u\n", frame_no, bar, far, holes);
-   if (bar > max_bar || far > max_far || holes > max_holes)
+   astray = (unsigned)((uint64_t)astray * 1000u / ((uint64_t)w * view_h));
+   printf("against %u bar %u far %u holes %u\n", frame_no, bar, astray, holes);
+   if (bar > max_bar || astray > max_far || holes > max_holes)
       measure_failed = 1;
 }
 
@@ -340,6 +385,13 @@ static void video_refresh(const void *data, unsigned w, unsigned h, size_t pitch
    rgb = (unsigned char *)malloc((size_t)w * h * 3);
    if (data == RETRO_HW_FRAME_BUFFER_VALID)
    {
+#ifdef HOST_D3D
+      if (!host_d3d_read(want_dump() ? rgb : NULL, w, h) || !want_dump())
+      {
+         free(rgb);
+         return;
+      }
+#else
 #ifdef HOST_VULKAN
       if (hw.context_type == RETRO_HW_CONTEXT_VULKAN)
       {
@@ -364,6 +416,7 @@ static void video_refresh(const void *data, unsigned w, unsigned h, size_t pitch
          while (pglGetError() != GL_NO_ERROR)
             gl_errors++;
       }
+#endif
    }
    else
    {
@@ -412,6 +465,7 @@ static int16_t input_state(unsigned port, unsigned dev, unsigned idx, unsigned i
    return 0;
 }
 
+#ifndef HOST_D3D
 static int gl_start(unsigned w, unsigned h)
 {
    EGLint cfg_attr[] = { EGL_SURFACE_TYPE, EGL_PBUFFER_BIT, EGL_RENDERABLE_TYPE, EGL_OPENGL_BIT, EGL_NONE };
@@ -497,6 +551,7 @@ static int gl_start(unsigned w, unsigned h)
       ;
    return 1;
 }
+#endif
 
 int main(int argc, char **argv)
 {
@@ -828,6 +883,12 @@ int main(int argc, char **argv)
          rows_allowed = (unsigned)strtoul(argv[i] + 5, NULL, 10);
       else if (!strncmp(argv[i], "drawn=", 6))
          drawn_allowed = (unsigned)strtoul(argv[i] + 6, NULL, 10);
+      else if (!strncmp(argv[i], "kept=", 5))
+         kept_wanted = (unsigned)strtoul(argv[i] + 5, NULL, 10);
+#ifndef HOST_D3D
+      else if (!strncmp(argv[i], "without=", 8))
+         without = argv[i] + 8;
+#endif
       else if (!strcmp(argv[i], "driver=vulkan"))
          driver_vulkan = 1;
       else if (!strncmp(argv[i], "against=", 8))
@@ -902,6 +963,10 @@ int main(int argc, char **argv)
    core.get_system_av_info(&av);
    if (have_hw)
    {
+#ifdef HOST_D3D
+      if (!host_d3d_start(hw.context_type))
+         return 2;
+#else
 #ifdef HOST_VULKAN
       if (hw.context_type == RETRO_HW_CONTEXT_VULKAN)
       {
@@ -912,6 +977,7 @@ int main(int argc, char **argv)
 #endif
       if (!gl_start(av.geometry.max_width, av.geometry.max_height))
          return 2;
+#endif
       hw.context_reset();
    }
    for (frame_no = 0; frame_no < frames; frame_no++)
@@ -920,11 +986,16 @@ int main(int argc, char **argv)
       hw.context_destroy();
    core.unload_game();
    core.deinit();
+#ifdef HOST_D3D
+   if (have_hw && !host_d3d_stop())
+      rc = 3;
+#else
    if (have_hw && hw.context_type != RETRO_HW_CONTEXT_VULKAN && gl_errors)
    {
       fprintf(stderr, "hw_host: %u GL errors\n", gl_errors);
       rc = 3;
    }
+#endif
 #ifdef HOST_VULKAN
    if (have_hw && hw.context_type == RETRO_HW_CONTEXT_VULKAN && !host_vk_stop())
       rc = 3;
@@ -944,6 +1015,12 @@ int main(int argc, char **argv)
       else
          fprintf(stderr, "hw_host: %u rows of the 2D layer drawn in %u frames (allowed %u a frame)\n",
                rows_drawn, rows_frames, drawn_allowed);
+      rc = 3;
+   }
+   if (kept_drawn / (frames ? frames : 1) < kept_wanted)
+   {
+      fprintf(stderr, "hw_host: %u subsectors drawn from the store in %u frames (wanted %u a frame)\n",
+            kept_drawn, frames, kept_wanted);
       rc = 3;
    }
    if (have_hw && misses_allowed != ~0u && saw_open_mesh)

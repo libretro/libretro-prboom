@@ -58,3 +58,15 @@ jobs:
 
       - name: The Windows core's own objects take no lock and stop for nothing
         run: NM=x86_64-w64-mingw32-nm tools/no_locks_no_abort.sh prboom_libretro.dll
+
+      - name: Install Wine and a Direct3D 12 that takes DXIL
+        run: |
+          sudo apt-get install -y --no-install-recommends wine64 wine xvfb xauth zstd
+          curl -sL -o vkd3d.tar.zst \
+            https://github.com/HansKristian-Work/vkd3d-proton/releases/download/v2.14.1/vkd3d-proton-2.14.1.tar.zst
+          echo "ac70ccfe01d610b51ca67a0a44e4f24f5da29c665facc0c2faf47e0818d23168  vkd3d.tar.zst" | sha256sum -c
+          tar --zstd -xf vkd3d.tar.zst
+
+      - name: The Windows core draws with Direct3D 9, 11 and 12
+        run: |
+          xvfb-run -a make -C tests/hw_host check-d3d VKD3D=$PWD/vkd3d-proton-2.14.1/x64

@@ -200,10 +200,47 @@ check: all
 	done; \
 	echo "hw_host: all renderers passed"
 
+# Direct3D: the Windows core under Wine, on Mesa's software rasterizers,
+# held up against the software renderer as the others are.  Direct3D 12
+# is vkd3d-proton's, whose two DLLs are looked for beside the host: what
+# Wine 9 has of its own does not take DXIL.
+#
+#   make platform=win CC=x86_64-w64-mingw32-gcc
+#   make -C tests/hw_host check-d3d IWAD=freedoom1.wad VKD3D=/path/to/x64
+MINGW  ?= x86_64-w64-mingw32-gcc
+DLL    ?= ../../prboom_libretro.dll
+VKD3D  ?= .
+WINE   ?= env -i HOME="$$HOME" PATH="$$PATH" DISPLAY="$$DISPLAY" WINEPREFIX="$(abspath .)/check_wine" \
+	WINEDEBUG=-all WINEDLLOVERRIDES="mscoree,mshtml=;d3d12,d3d12core=n,b" VK_ICD_FILENAMES=$(LVP)
+D3D_FRAMES ?= 1550
+D3D_DUMP   ?= 1260,1400,1540
+D3DS       ?= d3d9 d3d11 d3d12
+D3DHOST     = $(WINE) wine hw_host_d3d.exe $(DLL) $(IWAD) frames=$(D3D_FRAMES) dump=$(D3D_DUMP) $(SAME)
+
+hw_host_d3d.exe: hw_host.c hw_host_d3d.c hw_host_d3d.h
+	$(MINGW) -O1 -g -Wall -W -Wno-unused-parameter -DHOST_D3D -I../../libretro/libretro-common/include \
+	   -o $@ hw_host.c hw_host_d3d.c -ld3d9 -ld3d11 -ld3d12 -ldxguid -static-libgcc
+
+check-d3d: hw_host_d3d.exe
+	@test -f $(IWAD) || { echo "no IWAD at $(IWAD); pass IWAD=<path>"; exit 2; }
+	@set -e; for f in d3d12.dll d3d12core.dll; do \
+	   [ $(VKD3D)/$$f -ef $$f ] || cp $(VKD3D)/$$f .; \
+	done; \
+	$(D3DHOST) out=check_dsw prboom-renderer=software >check_cmp.txt 2>check.log \
+	   || { cat check.log; echo "FAILED: software reference under Wine"; exit 1; }; \
+	for r in $(D3DS); do \
+	   $(D3DHOST) out=check_dcmp prboom-renderer=$$r prboom-render_threads=4 \
+	      misses=0 against=check_dsw bar=0 far=5 holes=6 rows=40 drawn=160 >check_cmp.txt 2>check.log \
+	      || { grep '^against' check_cmp.txt; cat check.log; echo "FAILED: $$r"; exit 1; }; \
+	   grep -c '^against' check_cmp.txt | grep -q '^3$$' || { cat check.log; echo "FAILED: $$r compared too few frames"; exit 1; }; \
+	   grep 'renderer, ' check.log || true; grep '^against' check_cmp.txt; \
+	done; \
+	echo "hw_host: Direct3D passed"
+
 clean:
-	rm -f hw_host check_*.ppm check_*.txt check.log check_nopnames.wad \
+	rm -f hw_host hw_host_d3d.exe d3d12.dll d3d12core.dll check_*.ppm check_*.txt check.log check_nopnames.wad \
 	   check_lights.wad check_lights.m3u check_glow.wad check_glow.m3u \
 	   check_vox.wad check_vox.m3u check_portal.wad check_portal.m3u
-	rm -rf check_nopnames check_lights check_glow check_vox check_portal
+	rm -rf check_wine check_nopnames check_lights check_glow check_vox check_portal
 
-.PHONY: all check clean
+.PHONY: all check check-d3d clean

@@ -370,12 +370,14 @@ static int dx12_root_serialized(void)
    params[0].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
    srv.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
    srv.NumDescriptors = 1;
+   srv.RegisterSpace  = 1;     /* the texture is in the shaders' set 1 */
    params[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
    params[1].DescriptorTable.NumDescriptorRanges = 1;
    params[1].DescriptorTable.pDescriptorRanges = &srv;
    params[1].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
    samp.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SAMPLER;
    samp.NumDescriptors = 1;
+   samp.RegisterSpace  = 1;
    params[2].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
    params[2].DescriptorTable.NumDescriptorRanges = 1;
    params[2].DescriptorTable.pDescriptorRanges = &samp;

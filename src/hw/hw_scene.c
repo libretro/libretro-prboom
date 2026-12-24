@@ -1816,15 +1816,17 @@ void HW_SceneLevel(void)
  * to be kept on the next one that finds it still: a door on the move or
  * a flickering light costs what it did, and the store is not written
  * for it.  A 3D floor's shape and look are those of its control sector
- * and count for the sectors it is in.  Deep water, portals and
- * polyobjects are not kept, nor is anything on a frame whose vertices carry more than
+ * and count for the sectors it is in, and deep water is what
+ * R_FakeFlat makes of it, seen from where the view is: above it, under
+ * it or over the ceiling.  Portals and polyobjects are not kept, nor is anything on a frame whose vertices carry more than
  * the level: a gun's flash, a colormap.  Dynamic lights and what
  * glows draw the kept vertices again. */
 typedef struct
 {
    fixed_t fh, ch, fx, fy, cx, cy;
+   fixed_t rfh, rch, bfh, bch;          /* deep water's: its own, and from beyond */
    const secplane_t *fslope, *cslope;   /* they stay as the level made them */
-   int fpic, cpic, ftrans, ctrans;
+   int fpic, cpic, ftrans, ctrans, bcpic;
    int light, flight, clight;
    int odd;                 /* 1: not kept, nor what is around it; 2: not kept */
    unsigned shape, look;    /* counts */
@@ -2039,17 +2041,36 @@ static const lineportal_t *hw_line_portal(const seg_t *seg);
 static keep_sec_t *keep_count(int id)
 {
    keep_sec_t *k = &keep_sec[id];
-   const sector_t *s = &sectors[id];
+   sector_t *raw = &sectors[id];
+   const sector_t *s;
    sector_t tempsec;
-   int fl, cl, ft = s->floorpic, ct = s->ceilingpic;
+   int fl, cl, ft, ct;
    if (k->stamp == stamp)
       return k;
    k->stamp = stamp;
    k->slabs = 0;
-   k->odd   = s->heightsec != -1 ? 1 : hw_portal(id, 0) || hw_portal(id, 1) ? 2 : 0;
-   if (k->odd == 1)
-      return k;
-   R_FakeFlat((sector_t *)s, &tempsec, &fl, &cl, FALSE);
+   k->odd   = hw_portal(id, 0) || hw_portal(id, 1) ? 2 : 0;
+   if (raw->heightsec != -1)
+   {
+      if (raw->ffloors)
+      {
+         k->odd = 1;
+         return k;
+      }
+      s = R_FakeFlat(raw, &tempsec, NULL, NULL, TRUE);
+      if (k->rfh != raw->floorheight || k->rch != raw->ceilingheight
+            || k->bfh != s->floorheight || k->bch != s->ceilingheight
+            || k->bcpic != s->ceilingpic)
+      {
+         k->rfh = raw->floorheight; k->rch = raw->ceilingheight;
+         k->bfh = s->floorheight;   k->bch = s->ceilingheight;
+         k->bcpic = s->ceilingpic;
+         k->shape++;
+      }
+   }
+   s  = R_FakeFlat(raw, &tempsec, &fl, &cl, FALSE);
+   ft = s->floorpic;
+   ct = s->ceilingpic;
    if (ft != skyflatnum && !(ft & PL_SKYFLAT)) ft = flattranslation[ft];
    if (ct != skyflatnum && !(ct & PL_SKYFLAT)) ct = flattranslation[ct];
    if (k->fh != s->floorheight || k->ch != s->ceilingheight
@@ -2084,7 +2105,8 @@ static void keep_slabs(keep_sec_t *k, const sector_t *s)
    for (ff = s->ffloors; ff; ff = ff->next, f++)
    {
       const keep_sec_t *m = keep_count((int)(ff->model - sectors));
-      if (m->odd & 1)
+      /* a slab is the control sector as it is, not as deep water has it */
+      if (ff->model->heightsec != -1)
       {
          k->odd = 1;
          return;
@@ -2313,9 +2335,12 @@ static void keep_emit(hw_ctx_t *c, int num, const hw_kprim_t *k, unsigned n)
 {
    unsigned i;
    int lights = hw_lights_on() && c->num_lit != 0;
+   sector_t tempsec;
    const sector_t *sec = subsectors[num].sector;
+   const sector_t *front = sec->heightsec == -1 ? sec
+      : R_FakeFlat((sector_t *)sec, &tempsec, NULL, NULL, FALSE);
    int flats = !hw_view.fullbright && u_glow_present
-      && (U_GlowForFlat(sec->floorpic) || U_GlowForFlat(sec->ceilingpic));
+      && (U_GlowForFlat(front->floorpic) || U_GlowForFlat(front->ceilingpic));
    int pools = !hw_view.fullbright && R_GlowSector((int)(sec - sectors));
    for (i = 0; i < n; i++, k++)
    {
@@ -2342,7 +2367,7 @@ static void keep_emit(hw_ctx_t *c, int num, const hw_kprim_t *k, unsigned n)
          if (lights)
             hw_src_lights(c, &l, &k->px, &k->nx);
          if (k->nz == 0.0f && flats)
-            hw_src_flats(&l, sec, k->pz, k->zhi);
+            hw_src_flats(&l, front, k->pz, k->zhi);
          if (k->nz != 0.0f && pools && k->nx == 0.0f && k->ny == 0.0f)
             hw_src_lines(&l, num, (fixed_t)(k->pz * 65536.0f));
          hw_light_prims(c, c->nprims - 1, c->nprims, &l);

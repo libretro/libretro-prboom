@@ -132,7 +132,7 @@ Doom.
   moves on (`keep_visit`: its sectors' shape and look; `keep_sides`: its
   segs). **Anything new that `hw_seg`, `hw_wall` or `hw_plane` reads must
   be in those counts**, or turn the store off (`HW_KeepBegin`) or the
-  subsector away (`odd`), as deep water, portals,
+  subsector away (`odd`), as portals,
   polyobjects, a gun's flash and colormaps do. A
   frame writes the store only by copies from its own stream, made on the
   GPU after its draws, so no frame in flight sees it change and nothing

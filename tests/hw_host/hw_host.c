@@ -1133,11 +1133,15 @@ int main(int argc, char **argv)
     * ceiling of the one the player is in sloped to meet the other's.
     * mkslab=<path>: those two, and in the second a 3D floor to be
     * seen through and over it a solid one, which the line between the
-    * rooms lowers when used */
+    * rooms lowers when used.
+    * mkwater=<path>: those two under deep water, which the line between
+    * them raises over the view when used */
    if (argc == 2 && (!strncmp(argv[1], "mkportal=", 9) || !strncmp(argv[1], "mkhorizon=", 10)
-            || !strncmp(argv[1], "mkslope=", 8) || !strncmp(argv[1], "mkslab=", 7)))
+            || !strncmp(argv[1], "mkslope=", 8) || !strncmp(argv[1], "mkslab=", 7)
+            || !strncmp(argv[1], "mkwater=", 8)))
    {
       int hor = argv[1][2] == 'h', slo = !strncmp(argv[1], "mkslope", 7), slab = !strncmp(argv[1], "mkslab", 6);
+      int wet = !strncmp(argv[1], "mkwater", 7);
       static const short vert[14][2] = {
          {0, 0}, {0, 256}, {128, 256}, {128, 0}, {256, 256}, {256, 0},
          {1024, 0}, {1024, 256}, {1280, 256}, {1280, 0},
@@ -1174,7 +1178,7 @@ int main(int argc, char **argv)
       FILE *f = fopen(strchr(argv[1], '=') + 1, "wb");
       if (!f)
          return 2;
-      m += sprintf(map + m, "namespace = \"zdoom\";\n");
+      m += sprintf(map + m, "namespace = \"%s\";\n", wet ? "doom" : "zdoom");
       for (k = 0; k < 14; k++)
          m += sprintf(map + m, "vertex { x = %d.0; y = %d.0; }\n", vert[k][0], vert[k][1]);
       for (k = 0; k < 4 && slab; k++)
@@ -1183,7 +1187,13 @@ int main(int argc, char **argv)
                k < 2 ? 0 : k == 2 ? 72 : 16, k < 2 ? 128 : k == 2 ? 80 : 24, flat[k],
                k == 2 ? "FLAT5_4" : "CEIL3_5", k < 2 ? 160 : 224,
                k == 1 ? " id = 7;" : k == 2 ? " id = 8;" : " special = 65;");
-      for (k = 0; k < 4 && !slab; k++)
+      for (k = 0; k < 4 && wet; k++)
+         m += sprintf(map + m, "sector { heightfloor = %d; heightceiling = %d; "
+               "texturefloor = \"%s\"; textureceiling = \"%s\"; lightlevel = %d;%s }\n",
+               k < 2 ? 0 : 24, k == 1 ? 112 : 128, k == 2 ? "FWATER1" : flat[k],
+               k == 2 ? "FLAT5_4" : "CEIL3_5", k < 2 ? 160 : 224,
+               k < 2 ? " id = 7;" : k == 2 ? " id = 8;" : "");
+      for (k = 0; k < 4 && !slab && !wet; k++)
          m += sprintf(map + m, "sector { heightfloor = %d; heightceiling = %d; "
                "texturefloor = \"%s\"; textureceiling = \"CEIL3_5\"; lightlevel = %d;%s }\n",
                slo && k == 1 ? 40 : k < 2 ? 0 : -160, slo && k == 1 ? 104 : k < 2 ? 128 : 0, k == 2 && hor ? "NUKAGE1" : flat[k], k < 2 ? 160 : 255,
@@ -1196,7 +1206,8 @@ int main(int argc, char **argv)
          m += sprintf(map + m, "linedef { v1 = %d; v2 = %d; sidefront = %d; %s%s }\n",
                line[k][0], line[k][1], k,
                k == 2 ? "sideback = 15; twosided = true;" : "blocking = true;",
-               slab ? k == 2 ? " special = 20; arg0 = 8; arg1 = 8; arg2 = 24; playeruse = true; repeatspecial = true;"
+               wet ? k == 2 ? " special = 161; id = 8;" : k == 7 ? " special = 242; id = 7;" : ""
+               : slab ? k == 2 ? " special = 20; arg0 = 8; arg1 = 8; arg2 = 24; playeruse = true; repeatspecial = true;"
                   : k == 7 ? " special = 160; arg0 = 7; arg1 = 1; arg3 = 255;"
                   : k == 11 ? " special = 160; arg0 = 7; arg1 = 3; arg3 = 128;" : ""
                : slo ? k == 2 ? " special = 181; arg0 = 1; arg1 = 1;" : ""
@@ -1210,11 +1221,11 @@ int main(int argc, char **argv)
                /* and its ceiling a skybox portal: the camera stands in
                 * the second room */
                : k == 7 ? " special = 57; arg0 = 5; arg1 = 2; arg2 = 1;" : "");
-      for (k = 0; k < (hor || slo || slab ? 1 : 7); k++)
+      for (k = 0; k < (hor || slo || slab || wet ? 1 : 7); k++)
          m += sprintf(map + m, "thing { x = %d.0; y = %d.0; angle = %d; type = %d; id = %d; "
                "skill1 = true; skill2 = true; skill3 = true; skill4 = true; "
                "skill5 = true; single = true; }\n",
-               slab ? 80 : thing[k][0], slab ? 128 : thing[k][1], slab ? 0 : 45, thing[k][2], thing[k][3]);
+               slab || wet ? 80 : thing[k][0], slab || wet ? 128 : thing[k][1], slab || wet ? 0 : 45, thing[k][2], thing[k][3]);
 #define P32(x) do { v = (uint32_t)(x); memcpy(nodes + n, &v, 4); n += 4; } while (0)
 #define P16(x) do { uint16_t w16 = (uint16_t)(x); memcpy(nodes + n, &w16, 2); n += 2; } while (0)
       memcpy(nodes, "XGLN", 4); n = 4;

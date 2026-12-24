@@ -86,6 +86,8 @@ void U_ScanClose(u_scanner_t* scanner)
 {
   if (scanner->nextState.string != NULL)
     free(scanner->nextState.string);
+  if (scanner->string != NULL)
+    free(scanner->string);
   if(scanner->data != NULL)
     free(scanner->data);
 }

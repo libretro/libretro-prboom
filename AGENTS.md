@@ -184,21 +184,25 @@ list of batches; a renderer (`hw_gl.c`, `hw_vk.c`, `hw_d3d9.c`,
   12, and holds each up against the software renderer.
 
 Dynamic lights are the renderers' (`light.vert`, `light.frag`): the
-builder names the walls and planes a light may reach (`hw_light_prims`)
-and they are drawn again from the same vertices, the store's too, in
-`HW_ST_LIGHT`, a batch a light. The shader works out the falloff at each
-pixel and adds what the raised light level is worth in the light table,
-and the light's hue. Only OpenGL 1.x, which has no shader, gets patches
-cut up on the CPU with the light in their colours (`hw_light_poly`); do
-not send others that way, nor turn the store off for a light. A sprite
-takes the boost, and the hue as one flat colour over all of it (`HW_SHAPE`: the texture's holes and the
-vertex's colour), but for a full-bright one, as in software. OpenGL 1.x
-has no such thing and puts the hue through the texture.
+builder lists what adds light to a wall or a plane (`hw_src_lights`) and
+draws it once more from the same vertices, the store's too, in
+`HW_ST_LIGHT`, with the whole list (`hw_light_t`). The shader adds up
+their falloff at each pixel, then what the raised light level is worth in
+the light table, and their hues. A pass for each light would look the
+table up for each and come out too bright where they meet; past
+`hw_sources` of them there is no way round it. Only OpenGL 1.x, which has
+no shader, gets patches cut up on the CPU with the light in their colours
+(`hw_light_poly`); do not send others that way, nor turn the store off
+for a light. A sprite takes the boost, and the hue as one flat colour
+over all of it (`HW_SHAPE`: the texture's holes and the vertex's colour),
+but for a full-bright one, as in software. OpenGL 1.x has no such thing
+and puts the hue through the texture.
 
-GLDEFS glow is the CPU's on every renderer (`hw_glow_wall`, `hw_glow_plane`): a
-glowing flat's fade up the walls of its sector and a glowing wall's
-pool on the planes beside it are fans of added light, and the glowing
-surface itself is drawn at full brightness. The glow tables are made
+GLDEFS glow is in the same list: a glowing flat's fade up the walls of
+its sector (`hw_src_flats`) and a glowing wall's pool on the planes
+beside it (`hw_src_lines`). OpenGL 1.x has patches for it too
+(`hw_glow_wall`, `hw_glow_plane`). The glowing surface itself is drawn at
+full brightness. The glow tables are made
 in `HW_SceneLevel` and only read while drawing, from any thread
 (`R_GlowLinesAt`, `R_GlowLineGet`). What glow adds is scaled to the
 output's channels (`VID_CMAX_*`) in software, so 16-bit, 24-bit and

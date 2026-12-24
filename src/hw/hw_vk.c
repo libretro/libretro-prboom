@@ -67,7 +67,8 @@ static PFN_vkGetPhysicalDeviceFormatProperties qvkGetPhysicalDeviceFormatPropert
 #define VK_SLOTS      8
 #define VK_UBO_STRIDE 256
 #define VK_UBO_LIGHTS (HW_ST_COUNT * HW_VIEW_COUNT + 2)
-#define VK_UBO_BLOCKS (VK_UBO_LIGHTS + HW_LIGHTS)
+#define VK_UBO_RANGE  512        /* what a light's block takes, and its stride */
+#define VK_UBO_SIZE   (VK_UBO_LIGHTS * VK_UBO_STRIDE + HW_LIGHTS * VK_UBO_RANGE)
 #define VK_STAGE_SIZE (8u * 1024u * 1024u)
 #define VK_TEXBLOCK   (64u * 1024u * 1024u)
 #define VK_SETS_PER_POOL 4096
@@ -682,12 +683,12 @@ static int vk_slot_make(vk_slot_t *s)
    ai.commandBufferCount = 1;
    if (qvkAllocateCommandBuffers(vk.dev, &ai, &s->cmd) != VK_SUCCESS)
       return 0;
-   if (!vk_buf_make(&s->ubo, VK_UBO_STRIDE * VK_UBO_BLOCKS, VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT, 0))
+   if (!vk_buf_make(&s->ubo, VK_UBO_SIZE, VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT, 0))
       return 0;
    s->ubo_set = vk_set_alloc(vk.fixed_pool, vk.set_ubo);
    bi.buffer = s->ubo.buf;
    bi.offset = 0;
-   bi.range  = VK_UBO_STRIDE;
+   bi.range  = VK_UBO_RANGE;
    memset(&w, 0, sizeof(w));
    w.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
    w.dstSet = s->ubo_set;
@@ -1345,7 +1346,7 @@ static void vk_frame_end(const hw_frame_t *f)
       if (b->state != HW_ST_LIGHT || (int)b->light == done)
          continue;
       done = b->light;
-      blk = (float *)((char *)s->ubo.map + (VK_UBO_LIGHTS + b->light) * VK_UBO_STRIDE);
+      blk = (float *)((char *)s->ubo.map + VK_UBO_LIGHTS * VK_UBO_STRIDE + b->light * VK_UBO_RANGE);
       memcpy(blk, f->mvp[b->view], sizeof(float) * 16);
       memcpy(blk + 16, f->lightplane[b->view], sizeof(float) * 4);
       blk[20] = 0.0f;
@@ -1383,8 +1384,9 @@ static void vk_frame_end(const hw_frame_t *f)
       const hw_batch_t *b = &f->batches[i];
       if (b->state != last_state || b->view != last_view || b->light != last_light)
       {
-         uint32_t off = (uint32_t)((b->state == HW_ST_LIGHT ? VK_UBO_LIGHTS + b->light
-                  : b->state * HW_VIEW_COUNT + b->view) * VK_UBO_STRIDE);
+         uint32_t off = (uint32_t)(b->state == HW_ST_LIGHT
+                  ? VK_UBO_LIGHTS * VK_UBO_STRIDE + b->light * VK_UBO_RANGE
+                  : (b->state * HW_VIEW_COUNT + b->view) * VK_UBO_STRIDE);
          if (b->view != last_view)
          {
             if (b->view != HW_VIEW_2D)

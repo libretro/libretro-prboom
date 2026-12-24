@@ -31,6 +31,7 @@
 #include "../p_sectorportal.h"
 #include "../p_lineportal.h"
 #include "../u_voxel.h"
+#include "../u_dynlight.h"
 
 #ifndef M_PI
 #define M_PI 3.14159265358979323846
@@ -54,6 +55,7 @@ int hw_active;
 int hw_hdr;
 const hw_backend_t *hw_be;
 unsigned hw_caps;
+unsigned hw_sources;
 hw_view_t hw_view;
 unsigned hw_stream_spills;
 const struct retro_hw_render_upscaler_interface *hw_upscaler;
@@ -324,6 +326,7 @@ void HW_ContextReset(void)
    hw_overlay_free();
    HW_TexInit();
    hw_set_capacity(131072u, 0);
+   hw_sources = (hw_caps & HW_CAP_LIGHT2) ? 2 : (hw_caps & HW_CAP_LIGHT4) ? 4 : HW_SOURCES;
    if ((hw_caps & HW_CAP_UPSCALER) && hw_environ)
    {
       const struct retro_hw_render_upscaler_interface *up = NULL;
@@ -603,6 +606,7 @@ static void hw_frame_start(void)
    {
       ctx[i].vcount = 0;
       ctx[i].nprims = 0;
+      ctx[i].nsets  = 0;
       ctx[i].spills = 0;
       ctx[i].seq    = 0.0f;
       ctx[i].view   = HW_VIEW_3D;
@@ -1194,7 +1198,7 @@ static int hw_prim_key(hw_prim_t *p)
          p->key_lo = hw_order_bits(p->order);
          break;
       case HW_ST_LIGHT:
-         hi |= (unsigned)p->order << 8;
+         hi |= (unsigned)p->order << 8;        /* the frame's light by now */
          /* fall through */
       default:
          p->key_hi = hi | p->view | ((p->first & HW_IN_STORE) ? 0x80u : 0u);
@@ -1217,35 +1221,104 @@ static struct
 } prim_string[HW_STRINGS];
 static unsigned string_frame, string_count;
 
-/* The frame's lights, a light for each view it is drawn in.  -1: there
- * are more than the renderer takes. */
+/* The frame's lights: the sets the slices made, those that are the same
+ * as one, by what is in them. */
 static hw_light_t frame_lights[HW_LIGHTS];
-static short light_slot[HW_VIEW_COUNT][DL_MAX_ACTIVE];
-
-static int hw_frame_light(int view, int light)
+#define LIGHT_SLOTS (HW_LIGHTS * 2u)
+static struct
 {
-   short *slot = &light_slot[view][light];
-   if (!frame.num_lights)
-      memset(light_slot, 0, sizeof(light_slot));
-   if (!*slot)
+   unsigned frame;
+   hw_srcset_t *set;
+} light_slot[LIGHT_SLOTS];
+
+static void hw_source_make(hw_source_t *l, unsigned what, float at)
+{
+   unsigned num = what & 0x0fffffffu;
+   float reach, strength, rgb[3], lo = 0.0f;
+   int i;
+   if (what >= HW_SRC_FLAT)
    {
-      hw_light_t *l = &frame_lights[frame.num_lights];
-      float radius, strength, rgb[3], lo;
-      int i;
-      if (frame.num_lights == HW_LIGHTS)
-         return -1;
-      R_DynLightGet(light, l->at, &radius, &strength, rgb);
-      l->at[3] = 1.0f / (radius * radius);
+      /* software adds half the colour at the flat, with 176 levels */
+      const void *gd = U_GlowForFlat((int)num);
+      int col  = U_GlowColor(gd);
+      reach    = (float)U_GlowHeight(gd);
+      strength = 176.0f;
+      rgb[0]   = (float)((col >> 16) & 0xff) * (128.0f / 255.0f / 176.0f);
+      rgb[1]   = (float)((col >> 8) & 0xff) * (128.0f / 255.0f / 176.0f);
+      rgb[2]   = (float)(col & 0xff) * (128.0f / 255.0f / 176.0f);
+      l->at[2]   = at;
+      l->axis[3] = 2.0f;
+   }
+   else if (what >= HW_SRC_LINE)
+   {
+      float seg[4], dx, dy, len;
+      R_GlowLineGet((int)num, seg, &reach, &strength, rgb);
+      dx  = seg[2] - seg[0];
+      dy  = seg[3] - seg[1];
+      len = (float)sqrt(dx * dx + dy * dy);
+      l->at[0]   = seg[0];
+      l->at[1]   = seg[1];
+      l->at[2]   = at;
+      l->axis[0] = dx / len;
+      l->axis[1] = dy / len;
+      l->axis[2] = len;
+      l->axis[3] = 1.0f;
+   }
+   else
+   {
+      R_DynLightGet((int)num, l->at, &reach, &strength, rgb);
+      reach *= reach;
       /* the colour's hue over the grey every light adds */
       lo = rgb[0] < rgb[1] ? rgb[0] : rgb[1];
       lo = rgb[2] < lo ? rgb[2] : lo;
-      for (i = 0; i < 3; i++)
-         l->hue[i] = (rgb[i] - lo) * strength * (float)hw_view.cm[i] * (1.0f / (256.0f * 255.0f));
-      l->hue[3] = strength;
-      frame.lights = frame_lights;
-      *slot = (short)++frame.num_lights;
    }
-   return *slot - 1;
+   l->at[3] = 1.0f / reach;
+   for (i = 0; i < 3; i++)
+      l->hue[i] = (rgb[i] - lo) * strength * (float)hw_view.cm[i] * (1.0f / (256.0f * 255.0f));
+   l->hue[3] = strength;
+}
+
+/* -1: there are more than the renderer takes */
+static int hw_frame_light(hw_srcset_t *set)
+{
+   unsigned h = set->view, k;
+   if (set->slot)
+      return set->slot - 1;
+   for (k = 0; k < set->n; k++)
+      h = (h ^ set->src[k].what ^ hw_order_bits(set->src[k].at)) * 2654435761u;
+   h ^= h >> 15;
+   for (;; h++)
+   {
+      const hw_srcset_t *o;
+      h &= LIGHT_SLOTS - 1u;
+      if (light_slot[h].frame != string_frame)
+         break;
+      o = light_slot[h].set;
+      if (o->n != set->n || o->view != set->view)
+         continue;
+      for (k = 0; k < set->n; k++)
+         if (o->src[k].what != set->src[k].what || o->src[k].at != set->src[k].at)
+            break;
+      if (k == set->n)
+      {
+         set->slot = o->slot;
+         return set->slot - 1;
+      }
+   }
+   if (frame.num_lights == HW_LIGHTS)
+      return -1;
+   {
+      hw_light_t *l = &frame_lights[frame.num_lights];
+      memset(l, 0, sizeof(*l));
+      l->count[0] = (float)set->n;
+      for (k = 0; k < set->n; k++)
+         hw_source_make(&l->src[k], set->src[k].what, set->src[k].at);
+   }
+   frame.lights = frame_lights;
+   set->slot = (short)++frame.num_lights;
+   light_slot[h].frame = string_frame;
+   light_slot[h].set   = set;
+   return set->slot - 1;
 }
 
 /* 1 when the prim starts a string, or is one */
@@ -1530,6 +1603,13 @@ int HW_FinishFrame(const void *screen, unsigned width, unsigned height,
       {
          hw_prim_t *p = &ctx[i].prims[k];
          p->next = NULL;
+         if (p->state == HW_ST_LIGHT)
+         {
+            int light = hw_frame_light(&ctx[i].sets[(int)p->order]);
+            if (light < 0)
+               continue;
+            p->order = (float)light;
+         }
          if (!hw_prim_key(p) || hw_prim_string(p))
             prim_sorted[n++] = p;
       }
@@ -1561,8 +1641,8 @@ int HW_FinishFrame(const void *screen, unsigned width, unsigned height,
       {
          /* it draws vertices the scene has drawn: the indices are more
           * than the stream's vertices ask for */
-         light = hw_frame_light(p->view, (int)p->order);
-         if (light < 0 || ni + cnt > cap_i - cap_i / 4)
+         light = (int)p->order;
+         if (ni + cnt > cap_i - cap_i / 4)
             continue;
       }
       if (ni + cnt > cap_i)

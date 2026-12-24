@@ -27,7 +27,7 @@ for need in spirv/world_vert.h spirv/world_frag.h spirv/screen_vert.h spirv/mv_f
             dxil/world_hdr_frag.h dxil/encode_frag.h \
             d3dbc/world_vert.h d3dbc/world_frag.h \
             spirv/light_vert.h spirv/light_frag.h dxbc/light_vert.h dxbc/light_frag.h \
-            dxil/light_vert.h dxil/light_frag.h d3dbc/light_vert.h d3dbc/light_frag.h; do
+            dxil/light_vert.h dxil/light_frag.h d3dbc/light_vert.h d3dbc/light4_frag.h; do
 	[ -f "$out/$need" ] || { echo "MISSING  $need"; fail=1; }
 done
 # and nothing of the toolchain's intermediate language is in the tree

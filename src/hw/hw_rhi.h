@@ -34,7 +34,7 @@ enum hw_state
    HW_ST_SKYMASK,     /* depth only: holes the sky shows through */
    HW_ST_OPAQUE,      /* depth test and write */
    HW_ST_MASKED,      /* depth test and write, alpha test at 0.5 */
-   HW_ST_LIGHT,       /* the two above again, for what a light adds (hw_light_t) */
+   HW_ST_LIGHT,       /* the two above again, for the light that falls on them (hw_light_t) */
    HW_ST_TRANS,       /* depth test, alpha blend */
    HW_ST_ADD,         /* depth test, additive */
    HW_ST_2D,          /* no depth, alpha blend */
@@ -70,14 +70,24 @@ typedef struct hw_batch
    unsigned num_indices;
 } hw_batch_t;
 
-/* A dynamic light, in the space the vertices are in: light.vert's and
- * light.frag's last two parameters.  One for each view it is drawn in. */
+/* What adds light, in the space the vertices are in: three of light.frag's
+ * src, and as many sources as fall on one surface.  A renderer whose
+ * shader is unrolled reads them all: those past the count are zero. */
+typedef struct hw_source
+{
+   float at[4];             /* w: 1 / a light's radius squared, or glow's reach */
+   float hue[4];            /* where it stands; w: the light levels it adds there */
+   float axis[4];           /* w: 0 a light; 1 glow from a line that starts at `at`,
+                             * xy its direction and z its length; 2 from a flat */
+} hw_source_t;
+#define HW_SOURCES 8
+
 typedef struct hw_light
 {
-   float at[4];             /* w: 1 / radius squared */
-   float hue[4];            /* w: the light levels it adds where it stands */
+   float count[4];          /* x */
+   hw_source_t src[HW_SOURCES];
 } hw_light_t;
-#define HW_LIGHTS 256
+#define HW_LIGHTS 512
 
 /* The store: vertices that stay with the renderer from frame to frame.
  * Nothing writes it but the copies a frame ends with, each a run of the
@@ -97,6 +107,8 @@ typedef struct hw_keep
 #define HW_CAP_UPSCALER       (1 << 4) /* depth and motion vectors can be handed over */
 #define HW_CAP_STORE          (1 << 5) /* has a store (hw_keep_t) */
 
+#define HW_CAP_LIGHT4         (1 << 8) /* light.frag there takes four sources at a time */
+#define HW_CAP_LIGHT2         (1 << 9) /* or two */
 #define HW_CAP_SHOWN          (1 << 7) /* can take the last frame handed over as a still */
 #define HW_CAP_STILL_FLIP     (1 << 6) /* a still's first row is the frame's last */
 

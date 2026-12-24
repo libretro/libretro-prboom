@@ -50,8 +50,10 @@ LIGHT_FAR_GL1 ?= 85
 # drawn the first frame is 85 per mille away from software's, with it 3
 # at most.  A pool on a ledge seen edge-on is a row of bright pixels
 # software's spans leave out, which the count of holes takes for cracks.
-GLOW_FAR   ?= 10
-GLOW_HOLES ?= 24
+# Where pools meet, a pass for each of them and not one for their sum is
+# 23.  OpenGL 1.x has them cut up on the CPU.
+GLOW_ARGS     ?= far=6 holes=10
+GLOW_ARGS_GL1 ?= far=10 holes=24
 # with a voxel model in place of the commoner monsters and pickups:
 # drawn as sprites the frames are up to 75 per mille away from
 # software's, as the model 8.  The software run is a check of its own:
@@ -267,10 +269,10 @@ check: all
 	   prboom-renderer=software >/dev/null 2>check.log \
 	   || { cat check.log; echo "FAILED: software reference, glowing flats and walls"; exit 1; }; \
 	for r in gl1 arb2 es2 es3 es31 vulkan; do \
-	   [ $$r = gl1 ] && x= || x="kept=$(LIT_KEPT)"; \
+	   [ $$r = gl1 ] && x="$(GLOW_ARGS_GL1)" || x="$(GLOW_ARGS) kept=$(LIT_KEPT)"; \
 	   VK_ICD_FILENAMES=$(LVP) ./hw_host $(CORE) check_glow.m3u frames=$(LONG) dump=$(LONG_DUMP) out=check_gcmp \
 	      $(SAME) prboom-renderer=$$r prboom-render_threads=4 misses=0 \
-	      against=check_gsw bar=0 $$x far=$(GLOW_FAR) holes=$(GLOW_HOLES) 2>check.log >check_cmp.txt \
+	      against=check_gsw bar=0 $$x 2>check.log >check_cmp.txt \
 	      || { grep '^against' check_cmp.txt; cat check.log; echo "FAILED: $$r against the software renderer, glowing flats and walls"; exit 1; }; \
 	   grep -c '^against' check_cmp.txt | grep -q '^5$$' || { echo "FAILED: $$r compared too few frames"; exit 1; }; \
 	done; \
@@ -394,6 +396,7 @@ D3DLIGHT    = $(WINE) wine hw_host_d3d.exe $(DLL)
 D3DDIM_ARGS  ?= check_dim.m3u frames=602 dump=420,600 solid=5 shade=75
 D3DCMAP_ARGS ?= check_cmap.m3u frames=802 dump=600,800 solid=40
 D3DLIGHTS_ARGS ?= check_lights.m3u frames=2032 dump=1890,2030 far=$(LIGHT_FAR)
+D3DGLOW_ARGS ?= check_glow.m3u frames=1892 dump=1260,1890 $(GLOW_ARGS)
 D3DHDR_ARGS  ?= frames=902 dump=700,900 hdr=4 prboom-hdr_emissive=8x
 D3DMELT     = $(D3DWINE) frames=$(MELT_FRAMES) dump=$(MELT_DUMP) press=$(MELT_PRESS)
 
@@ -410,11 +413,11 @@ check-d3d: hw_host_d3d.exe
 	   || { cat check.log; echo "FAILED: software reference under Wine"; exit 1; }; \
 	$(D3DMELT) out=check_dmsw prboom-renderer=software >check_cmp.txt 2>check.log \
 	   || { cat check.log; echo "FAILED: software reference under Wine, the melt"; exit 1; }; \
-	for m in dim cmap lights; do \
-	   [ $$m = lights ] && x=check_lights.wad || x=$(IWAD)=check_$$m.wad; \
+	for m in dim cmap lights glow; do \
+	   case $$m in lights|glow) x=check_$$m.wad;; *) x=$(IWAD)=check_$$m.wad;; esac; \
 	   $(WINE) wine hw_host_d3d.exe mk$$m=$$x 2>check.log; \
 	   printf '%s\n%s\n' "$(IWAD)" check_$$m.wad > check_$$m.m3u; \
-	   case $$m in dim) x="$(D3DDIM_ARGS)";; cmap) x="$(D3DCMAP_ARGS)";; *) x="$(D3DLIGHTS_ARGS)";; esac; \
+	   case $$m in dim) x="$(D3DDIM_ARGS)";; cmap) x="$(D3DCMAP_ARGS)";; glow) x="$(D3DGLOW_ARGS)";; *) x="$(D3DLIGHTS_ARGS)";; esac; \
 	   $(D3DLIGHT) $$x $(SAME) out=check_d$$m prboom-renderer=software >check_cmp.txt 2>check.log \
 	      || { cat check.log; echo "FAILED: software reference under Wine, $$m"; exit 1; }; \
 	done; \
@@ -436,8 +439,8 @@ check-d3d: hw_host_d3d.exe
 	   $(D3DMELT) out=check_dmcmp prboom-renderer=$$r misses=0 against=check_dmsw bar=0 far=$(MELT_FAR) \
 	      >check_cmp.txt 2>check.log \
 	      || { grep '^against' check_cmp.txt; cat check.log; echo "FAILED: $$r, the melt"; exit 1; }; \
-	   for m in dim cmap lights; do \
-	      case $$m in dim) x="$(D3DDIM_ARGS)";; cmap) x="$(D3DCMAP_ARGS)";; *) x="$(D3DLIGHTS_ARGS)";; esac; \
+	   for m in dim cmap lights glow; do \
+	      case $$m in dim) x="$(D3DDIM_ARGS)";; cmap) x="$(D3DCMAP_ARGS)";; glow) x="$(D3DGLOW_ARGS)";; *) x="$(D3DLIGHTS_ARGS)";; esac; \
 	      $(D3DLIGHT) $$x $(SAME) out=check_dicmp prboom-renderer=$$r misses=0 against=check_d$$m bar=0 \
 	         >check_cmp.txt 2>check.log \
 	         || { grep '^against' check_cmp.txt; cat check.log; echo "FAILED: $$r, $$m"; exit 1; }; \

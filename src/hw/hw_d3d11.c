@@ -232,7 +232,7 @@ static int dx11_init(void)
       return 0;
    }
    memset(&bd, 0, sizeof(bd));
-   bd.ByteWidth = 128;
+   bd.ByteWidth = 96 + sizeof(hw_light_t);
    bd.Usage = D3D11_USAGE_DYNAMIC;
    bd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
    bd.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;

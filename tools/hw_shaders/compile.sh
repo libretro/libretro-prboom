@@ -45,6 +45,7 @@ world_hdr_frag world.frag frag ps -DHDR
 encode_frag encode.frag frag ps
 light_vert light.vert vert vs
 light_frag light.frag frag ps
+light4_frag light.frag frag ps -DUNROLL
 "
 
 emit() {
@@ -72,16 +73,17 @@ echo "$variants" | while read -r name file stage profile define; do
 	if have spirv-val; then
 		spirv-val --target-env vulkan1.0 "$tmp/$name.spv" || { echo "$name: SPIR-V does not validate"; exit 1; }
 	fi
-	emit "$tmp/$name.spv" "spirv_$name" "$out/spirv/$name.h" "$file" "$glslang_by"
+	[ "$name" = light4_frag ] || emit "$tmp/$name.spv" "spirv_$name" "$out/spirv/$name.h" "$file" "$glslang_by"
 
 	# Direct3D takes the second texture beside the first
 	glslangValidator -V --target-env vulkan1.0 -DMAP_BINDING=1 $define -S "$stage" -o "$tmp/$name.d3d.spv" "$src/$file" > "$tmp/log" 2>&1 \
 		|| { echo "$name: GLSL to SPIR-V failed"; cat "$tmp/log"; exit 1; }
-	for sm in 50 60; do
+	[ "$name" = light4_frag ] || for sm in 50 60; do
 		spirv-cross --hlsl --shader-model $sm --output "$tmp/$name.sm$sm.hlsl" "$tmp/$name.d3d.spv" > "$tmp/log" 2>&1 \
 			|| { echo "$name: SPIR-V to HLSL (SM $sm) failed"; cat "$tmp/log"; exit 1; }
 	done
 
+	if [ "$name" != light4_frag ]; then
 	"$VKD3D" -x hlsl -b dxbc-tpf -p "${profile}_5_0" -e main -o "$tmp/$name.dxbc" "$tmp/$name.sm50.hlsl" > "$tmp/log" 2>&1 \
 		|| { echo "$name: HLSL to DXBC failed"; cat "$tmp/log"; exit 1; }
 	emit "$tmp/$name.dxbc" "dxbc_$name" "$out/dxbc/$name.h" "$file" "$vkd3d_by"
@@ -89,11 +91,13 @@ echo "$variants" | while read -r name file stage profile define; do
 	"$DXC" -nologo -T "${profile}_6_0" -E main -O3 -Fo "$tmp/$name.dxil" "$tmp/$name.sm60.hlsl" > "$tmp/log" 2>&1 \
 		|| { echo "$name: HLSL to DXIL failed"; cat "$tmp/log"; exit 1; }
 	emit "$tmp/$name.dxil" "dxil_$name" "$out/dxil/$name.h" "$file" "$dxc_by"
+	fi
 
-	# Direct3D 9 draws only the world and the light pair, and no HDR
+	# Direct3D 9 draws only the world and the light pair, and no HDR; its
+	# lights are the unrolled ones, which nothing else takes
 	case $name in
 		world_hdr_*) ;;
-		world_*|light_*)
+		world_*|light_vert|light4_*)
 			spirv-cross --hlsl --shader-model 30 --output "$tmp/$name.sm30.hlsl" "$tmp/$name.d3d.spv" > "$tmp/log" 2>&1 \
 				|| { echo "$name: SPIR-V to HLSL (SM 3.0) failed"; cat "$tmp/log"; exit 1; }
 			"$VKD3D" -x hlsl -b d3dbc -p "${profile}_3_0" -e main -o "$tmp/$name.d3dbc" "$tmp/$name.sm30.hlsl" > "$tmp/log" 2>&1 \

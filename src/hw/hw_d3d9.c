@@ -27,7 +27,7 @@
 #include "d3dbc/world_vert.h"
 #include "d3dbc/world_frag.h"
 #include "d3dbc/light_vert.h"
-#include "d3dbc/light_frag.h"
+#include "d3dbc/light4_frag.h"
 
 #define DX9_SLOTS 8
 
@@ -102,7 +102,7 @@ static int dx9_init(void)
       && SUCCEEDED(IDirect3DDevice9_CreateVertexShader(dx.dev, (const DWORD *)(const void *)d3dbc_world_vert, &dx.vs))
       && SUCCEEDED(IDirect3DDevice9_CreatePixelShader(dx.dev, (const DWORD *)(const void *)d3dbc_world_frag, &dx.ps))
       && SUCCEEDED(IDirect3DDevice9_CreateVertexShader(dx.dev, (const DWORD *)(const void *)d3dbc_light_vert, &dx.light_vs))
-      && SUCCEEDED(IDirect3DDevice9_CreatePixelShader(dx.dev, (const DWORD *)(const void *)d3dbc_light_frag, &dx.light_ps))
+      && SUCCEEDED(IDirect3DDevice9_CreatePixelShader(dx.dev, (const DWORD *)(const void *)d3dbc_light4_frag, &dx.light_ps))
       && SUCCEEDED(IDirect3DDevice9_CreateVertexDeclaration(dx.dev, elems, &dx.decl));
    DX9_UNLOCK();
    if (ok)
@@ -415,8 +415,7 @@ static void dx9_frame_end(const hw_frame_t *f)
    IDirect3DDevice9_SetSamplerState(dx.dev, 1, D3DSAMP_ADDRESSV, D3DTADDRESS_CLAMP);
    /* vertex constants: c0-c3 the matrix by columns, c4 the light plane,
     * c5 half a pixel in clip space; pixel constant c0 the parameters.  For
-    * a light the vertex's c5 is where it is and c6 the half pixel, and the
-    * pixel's c1 and c2 are the light */
+    * light the pixel's c0 to c11 are its sources and c12 the parameters */
 
    for (i = 0; i < f->num_batches; i++)
    {
@@ -453,12 +452,10 @@ static void dx9_frame_end(const hw_frame_t *f)
          if (b->state == HW_ST_LIGHT)
          {
             const hw_light_t *l = &f->lights[b->light];
-            IDirect3DDevice9_SetVertexShaderConstantF(dx.dev, 5, l->at, 1);
-            IDirect3DDevice9_SetPixelShaderConstantF(dx.dev, 1, l->at, 1);
-            IDirect3DDevice9_SetPixelShaderConstantF(dx.dev, 2, l->hue, 1);
+            IDirect3DDevice9_SetPixelShaderConstantF(dx.dev, 0, l->src[0].at, 12);
          }
-         IDirect3DDevice9_SetVertexShaderConstantF(dx.dev, b->state == HW_ST_LIGHT ? 6 : 5, hp, 1);
-         IDirect3DDevice9_SetPixelShaderConstantF(dx.dev, 0, p, 1);
+         IDirect3DDevice9_SetVertexShaderConstantF(dx.dev, 5, hp, 1);
+         IDirect3DDevice9_SetPixelShaderConstantF(dx.dev, b->state == HW_ST_LIGHT ? 12 : 0, p, 1);
          last_state = b->state;
          last_light = b->light;
          last_view  = b->view;
@@ -512,7 +509,7 @@ static unsigned dx9_caps(void)
 const hw_backend_t hw_backend_d3d9 =
 {
    "Direct3D 9",
-   HW_CAP_DEPTH_ZERO_ONE | HW_CAP_SHOWN,
+   HW_CAP_DEPTH_ZERO_ONE | HW_CAP_SHOWN | HW_CAP_LIGHT4,
    dx9_init,
    dx9_deinit,
    dx9_tex_create,

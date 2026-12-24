@@ -97,6 +97,7 @@ typedef void         *GLsync;
 #define GL_FRAGMENT_PROGRAM_ARB 0x8804
 #define GL_PROGRAM_FORMAT_ASCII_ARB 0x8875
 #define GL_PROGRAM_ERROR_POSITION_ARB 0x864B
+#define GL_MAX_PROGRAM_NATIVE_ALU_INSTRUCTIONS_ARB 0x880E
 #define GL_ARRAY_BUFFER 0x8892
 #define GL_ELEMENT_ARRAY_BUFFER 0x8893
 #define GL_STREAM_DRAW 0x88E0
@@ -124,7 +125,7 @@ typedef void         *GLsync;
 
 #define GL_SLOTS 4
 
-enum { U_MVP = 0, U_PARAMS, U_LIGHTPLANE, U_TEX, U_MAP, U_GLOW, U_AT, U_HUE, U_COUNT };
+enum { U_MVP = 0, U_PARAMS, U_LIGHTPLANE, U_TEX, U_MAP, U_GLOW, U_SOURCES, U_SRC, U_COUNT };
 
 typedef struct gl_tex
 {
@@ -141,6 +142,7 @@ static struct
    GLuint program[2], vs[2], fs[2];
    GLint uniform[2][U_COUNT];
    GLuint arb_vp[2], arb_fp[2];
+   unsigned arb_sources;
    GLuint vao;
    GLuint vbo[GL_SLOTS], ibo[GL_SLOTS];
    void *vmap[GL_SLOTS], *imap[GL_SLOTS];
@@ -185,13 +187,12 @@ static const char *const glsl_vs[] =
    "VARY vec4 v_color;\n",
    "VARY vec4 v_light;\n",
    "#ifdef LIGHT\n",
-   "uniform vec4 u_at;\n",
-   "VARY vec3 v_from;\n",
+   "VARY vec3 v_pos;\n",
    "#endif\n",
    "void main()\n",
    "{\n",
    "#ifdef LIGHT\n",
-   "   v_from = a_pos - u_at.xyz;\n",
+   "   v_pos = a_pos;\n",
    "#endif\n",
    "   vec4 p = vec4(a_pos, 1.0);\n",
    "   gl_Position = u_mvp * p;\n",
@@ -244,26 +245,40 @@ static const char *const glsl_light_fs[] =
    "uniform sampler2D u_tex;\n",
    "uniform sampler2D u_map;\n",
    "uniform vec4 u_params;\n",
-   "uniform vec4 u_at;\n",
-   "uniform vec4 u_hue;\n",
+   "uniform float u_count;\n",
+   "uniform vec4 u_src[SOURCES * 3];\n",
    "VARY vec2 v_uv;\n",
    "VARY vec4 v_color;\n",
    "VARY vec4 v_light;\n",
-   "VARY vec3 v_from;\n",
+   "VARY vec3 v_pos;\n",
+   "vec4 source(vec4 at, vec4 hue, vec4 axis)\n",
+   "{\n",
+   "   vec3 d = v_pos - at.xyz;\n",
+   "   d.xy -= axis.xy * clamp(dot(d.xy, axis.xy), 0.0, axis.z);\n",
+   "   d.xy *= clamp(2.0 - axis.w, 0.0, 1.0);\n",
+   "   float q = dot(d, d);\n",
+   "   return hue * max(1.0 - mix(q, sqrt(q), min(axis.w, 1.0)) * at.w, 0.0);\n",
+   "}\n",
    "void main()\n",
    "{\n",
    "   vec4 t = TEX(u_tex, v_uv);\n",
-   "   float f = 1.0 - dot(v_from, v_from) * u_at.w;\n",
-   "   if (min(t.a - 0.5, f) < 0.0)\n",
+   "   vec4 sum = vec4(0.0);\n",
+   "   for (int i = 0; i < SOURCES; i++)\n",
+   "   {\n",
+   "      if (float(i) >= u_count)\n",
+   "         break;\n",
+   "      sum += source(u_src[i * 3], u_src[i * 3 + 1], u_src[i * 3 + 2]);\n",
+   "   }\n",
+   "   if (min(t.a - 0.5, sum.w - 0.001) < 0.0)\n",
    "      discard;\n",
    "   float light = v_light.x + u_params.w;\n",
    "   float dark = 60.5 - 1280.0 / max(v_light.z, 1.0);\n",
-   "   vec2 level = clamp(vec2(dark) - min(vec2(light, light + f * u_hue.w), vec2(255.0)) * 0.25, vec2(0.0), vec2(31.0));\n",
+   "   vec2 level = clamp(vec2(dark) - min(vec2(light, light + sum.w), vec2(255.0)) * 0.25, vec2(0.0), vec2(31.0));\n",
    "   float x = t.r * 0.99609375 + 0.001953125;\n",
    "   vec3 m = TEX(u_map, vec2(x, u_params.y + level.y * u_params.z)).rgb\n",
    "          - TEX(u_map, vec2(x, u_params.y + level.x * u_params.z)).rgb;\n",
    "   vec3 c = mix(t.rgb * (level.x - level.y) * 0.03125, max(m, vec3(0.0)), v_light.w);\n",
-   "   FRAG = vec4(c * v_color.rgb + u_hue.rgb * f, 1.0);\n",
+   "   FRAG = vec4(c * v_color.rgb + sum.rgb, 1.0);\n",
    "}\n",
    NULL
 };
@@ -362,7 +377,6 @@ static const char *const arb_light_vs[] =
    "PARAM m2 = program.local[2];\n",
    "PARAM m3 = program.local[3];\n",
    "PARAM lp = program.local[4];\n",
-   "PARAM at = program.local[5];\n",
    "TEMP l, q;\n",
    "DP4 result.position.x, m0, vertex.position;\n",
    "DP4 result.position.y, m1, vertex.position;\n",
@@ -375,26 +389,51 @@ static const char *const arb_light_vs[] =
    "DP4 q.x, lp, vertex.position;\n",
    "ADD l.z, l.z, q.x;\n",
    "MOV result.texcoord[1], l;\n",
-   "SUB result.texcoord[2], vertex.position, at;\n",
+   "MOV result.texcoord[2], vertex.position;\n",
    "END\n",
    NULL
 };
 
+/* the sources are three parameters each, from the second on, and what is
+ * between these two is there once for each (gl_arb_light) */
 static const char *const arb_light_fs[] =
 {
    "!!ARBfp1.0\n",
    "PARAM p = program.local[0];\n",
-   "PARAM at = program.local[1];\n",
-   "PARAM hue = program.local[2];\n",
-   "TEMP t, l, m, n, f;\n",
+   "TEMP t, l, m, n, s;\n",
    "TEX t, fragment.texcoord[0], texture[0], 2D;\n",
-   "DP3 f.x, fragment.texcoord[2], fragment.texcoord[2];\n",
-   "MAD f.x, -f.x, at.w, 1.0;\n",
+   "MOV s, 0.0;\n",
+   NULL
+};
+
+static const char arb_light_src[] =
+   "SUB m, fragment.texcoord[2], program.local[%u];\n"
+   "MOV n, program.local[%u];\n"
+   "MUL l.x, m.x, n.x;\n"
+   "MAD l.x, m.y, n.y, l.x;\n"
+   "MAX l.x, l.x, 0.0;\n"
+   "MIN l.x, l.x, n.z;\n"
+   "MAD m.xy, -n, l.x, m;\n"
+   "SUB_SAT l.y, 2.0, n.w;\n"
+   "MUL m.xy, m, l.y;\n"
+   "DP3 l.x, m, m;\n"
+   "ADD l.y, l.x, 0.000001;\n"
+   "RSQ l.y, l.y;\n"
+   "RCP l.y, l.y;\n"
+   "MIN n.w, n.w, 1.0;\n"
+   "LRP l.x, n.w, l.y, l.x;\n"
+   "MOV n, program.local[%u];\n"
+   "MAD_SAT l.x, -l.x, n.w, 1.0;\n"
+   "MAD s, program.local[%u], l.x, s;\n";
+
+static const char *const arb_light_fs_end[] =
+{
    "SUB l.x, t.a, 0.5;\n",
-   "MIN l.x, l.x, f.x;\n",
+   "SUB l.y, s.w, 0.001;\n",
+   "MIN l.x, l.x, l.y;\n",
    "KIL l.x;\n",
    "ADD l.x, fragment.texcoord[1].x, p.w;\n",
-   "MAD l.y, f.x, hue.w, l.x;\n",
+   "ADD l.y, l.x, s.w;\n",
    "MIN l, l, 255.0;\n",
    "MAX n.x, fragment.texcoord[1].z, 1.0;\n",
    "RCP n.x, n.x;\n",
@@ -402,7 +441,7 @@ static const char *const arb_light_fs[] =
    "MAD l, l, -0.25, n.x;\n",
    "MAX l, l, 0.0;\n",
    "MIN l, l, 31.0;\n",
-   "SUB f.y, l.x, l.y;\n",
+   "SUB s.w, l.x, l.y;\n",
    "MAD l, l, p.z, p.y;\n",
    "MAD n.x, t.x, 0.99609375, 0.001953125;\n",
    "MOV n.y, l.y;\n",
@@ -411,11 +450,11 @@ static const char *const arb_light_fs[] =
    "TEX n, n, texture[1], 2D;\n",
    "SUB m, m, n;\n",
    "MAX m, m, 0.0;\n",
-   "MUL t.rgb, t, f.y;\n",
+   "MUL t.rgb, t, s.w;\n",
    "MUL t.rgb, t, 0.03125;\n",
    "LRP t.rgb, fragment.texcoord[1].w, m, t;\n",
    "MUL t.rgb, t, fragment.color;\n",
-   "MAD result.color.rgb, hue, f.x, t;\n",
+   "ADD result.color.rgb, t, s;\n",
    "MOV result.color.a, 1.0;\n",
    "END\n",
    NULL
@@ -534,11 +573,12 @@ static GLuint gl_shader(GLenum type, const char *prelude, const char *define, co
 static int gl_link(int n, const char *pv, const char *pf)
 {
    static const char *names[U_COUNT] = { "u_mvp", "u_params", "u_lightplane", "u_tex", "u_map", "u_glow",
-      "u_at", "u_hue" };
+      "u_count", "u_src" };
    GLint ok = 0;
    int i;
    gl.vs[n] = gl_shader(GL_VERTEX_SHADER, pv, n ? "#define LIGHT\n" : "", glsl_vs);
-   gl.fs[n] = gl_shader(GL_FRAGMENT_SHADER, pf, "", n ? glsl_light_fs : glsl_fs);
+   gl.fs[n] = gl_shader(GL_FRAGMENT_SHADER, pf,
+         gl.mode == HW_R_ES2 ? "#define SOURCES 4\n" : "#define SOURCES 8\n", n ? glsl_light_fs : glsl_fs);
    if (!gl.vs[n] || !gl.fs[n])
       return 0;
    gl.program[n] = qglCreateProgram();
@@ -632,16 +672,44 @@ static int gl_arb(GLuint program, GLenum type, const char *const *lines)
    return 0;
 }
 
+/* the lights' program, for as many sources as the GPU runs itself: one
+ * past its limits would be run by the driver */
+static int gl_arb_light(GLuint program)
+{
+   char src[4096], *at;
+   GLint pos = -1, alu = 0;
+   unsigned i;
+   qglBindProgramARB(GL_FRAGMENT_PROGRAM_ARB, program);
+   qglGetProgramivARB(GL_FRAGMENT_PROGRAM_ARB, GL_MAX_PROGRAM_NATIVE_ALU_INSTRUCTIONS_ARB, &alu);
+   gl.arb_sources = alu >= 128 ? 4 : 2;
+   gl_join(arb_light_fs, src, sizeof(src));
+   for (i = 0; i < gl.arb_sources; i++)
+   {
+      unsigned l = 1 + i * 3;
+      at = src + strlen(src);
+      sprintf(at, arb_light_src, l, l + 2, l, l + 1);
+   }
+   at = src + strlen(src);
+   gl_join(arb_light_fs_end, at, sizeof(src) - (size_t)(at - src));
+   qglProgramStringARB(GL_FRAGMENT_PROGRAM_ARB, GL_PROGRAM_FORMAT_ASCII_ARB,
+         (GLsizei)strlen(src), src);
+   qglGetIntegerv(GL_PROGRAM_ERROR_POSITION_ARB, &pos);
+   if (pos == -1)
+      return 1;
+   hw_log("prboom: ARB light program error at %d\n", pos);
+   return 0;
+}
+
 static int gl_build_arb(void)
 {
-   if (!qglGenProgramsARB || !qglProgramStringARB)
+   if (!qglGenProgramsARB || !qglProgramStringARB || !qglGetProgramivARB)
       return 0;
    qglGenProgramsARB(2, gl.arb_vp);
    qglGenProgramsARB(2, gl.arb_fp);
    return gl_arb(gl.arb_vp[0], GL_VERTEX_PROGRAM_ARB, arb_vs)
       && gl_arb(gl.arb_fp[0], GL_FRAGMENT_PROGRAM_ARB, arb_fs)
       && gl_arb(gl.arb_vp[1], GL_VERTEX_PROGRAM_ARB, arb_light_vs)
-      && gl_arb(gl.arb_fp[1], GL_FRAGMENT_PROGRAM_ARB, arb_light_fs);
+      && gl_arb_light(gl.arb_fp[1]);
 }
 
 static void gl_free_streams(void)
@@ -1232,9 +1300,9 @@ static void gl_frame_end(const hw_frame_t *f)
             }
             if (lit)
             {
-               qglProgramLocalParameter4fvARB(GL_VERTEX_PROGRAM_ARB, 5, l->at);
-               qglProgramLocalParameter4fvARB(GL_FRAGMENT_PROGRAM_ARB, 1, l->at);
-               qglProgramLocalParameter4fvARB(GL_FRAGMENT_PROGRAM_ARB, 2, l->hue);
+               for (r = 0; r < (int)gl.arb_sources * 3; r++)
+                  qglProgramLocalParameter4fvARB(GL_FRAGMENT_PROGRAM_ARB, (GLuint)r + 1,
+                        l->src[0].at + r * 4);
             }
             for (r = 0; r < 4; r++)
             {
@@ -1253,8 +1321,8 @@ static void gl_frame_end(const hw_frame_t *f)
                qglUseProgram(gl.program[lit]);
             if (lit)
             {
-               qglUniform4f(u[U_AT], l->at[0], l->at[1], l->at[2], l->at[3]);
-               qglUniform4f(u[U_HUE], l->hue[0], l->hue[1], l->hue[2], l->hue[3]);
+               qglUniform1f(u[U_SOURCES], l->count[0]);
+               qglUniform4fv(u[U_SRC], (GLsizei)l->count[0] * 3, l->src[0].at);
             }
             qglUniformMatrix4fv(u[U_MVP], 1, 0, m);
             HW_FRAME_LIGHT(f, b->state, b->view, p);
@@ -1356,6 +1424,10 @@ static unsigned gl_caps(void)
       caps |= HW_CAP_NPOT_REPEAT;
    if (gl.mode != HW_R_GL1 && (!gl.core || qglCopyBufferSubData))
       caps |= HW_CAP_STORE;
+   if (gl.mode == HW_R_ARB2)
+      caps |= gl.arb_sources == 2 ? HW_CAP_LIGHT2 : HW_CAP_LIGHT4;
+   else if (gl.mode == HW_R_ES2)
+      caps |= HW_CAP_LIGHT4;
    return caps;
 }
 

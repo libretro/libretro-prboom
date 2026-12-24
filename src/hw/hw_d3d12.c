@@ -59,7 +59,8 @@ static const GUID dx12_IID_ID3D12Resource =
 #define DX12_SLOTS       8
 #define DX12_CB_STRIDE   256
 #define DX12_CB_LIGHTS   (HW_ST_COUNT * HW_VIEW_COUNT + 2)
-#define DX12_CB_BLOCKS   (DX12_CB_LIGHTS + HW_LIGHTS)
+#define DX12_CB_LIGHT    512    /* what a light's block takes */
+#define DX12_CB_SIZE     (DX12_CB_LIGHTS * DX12_CB_STRIDE + HW_LIGHTS * DX12_CB_LIGHT)
 #define DX12_PSO_MV      HW_ST_COUNT
 #define DX12_PSO_ENC     (HW_ST_COUNT + 1)
 /* what is drawn into, and with HDR what is handed over */
@@ -540,7 +541,7 @@ static int dx12_slot_make(dx12_slot_t *s)
                &dx12_IID_ID3D12GraphicsCommandList, (void **)&s->list)))
       return 0;
    ID3D12GraphicsCommandList_Close(s->list);
-   if (!dx12_buf_make(&s->cb, DX12_CB_STRIDE * DX12_CB_BLOCKS))
+   if (!dx12_buf_make(&s->cb, DX12_CB_SIZE))
       return 0;
    if (dx.cap_v && !dx12_slot_streams(s))
       return 0;
@@ -1043,7 +1044,7 @@ static void dx12_frame_end(const hw_frame_t *f)
       if (b->state != HW_ST_LIGHT || (int)b->light == done)
          continue;
       done = b->light;
-      blk = (float *)((char *)s->cb.map + (DX12_CB_LIGHTS + b->light) * DX12_CB_STRIDE);
+      blk = (float *)((char *)s->cb.map + DX12_CB_LIGHTS * DX12_CB_STRIDE + b->light * DX12_CB_LIGHT);
       memcpy(blk, f->mvp[b->view], sizeof(float) * 16);
       memcpy(blk + 16, f->lightplane[b->view], sizeof(float) * 4);
       blk[20] = 0.0f;
@@ -1111,8 +1112,9 @@ static void dx12_frame_end(const hw_frame_t *f)
          if (b->state != last_state)
             ID3D12GraphicsCommandList_SetPipelineState(list, dx.pso[b->state]);
          ID3D12GraphicsCommandList_SetGraphicsRootConstantBufferView(list, 0,
-               cb + (UINT64)((b->state == HW_ST_LIGHT ? DX12_CB_LIGHTS + b->light
-                     : b->state * HW_VIEW_COUNT + b->view) * DX12_CB_STRIDE));
+               cb + (UINT64)(b->state == HW_ST_LIGHT
+                     ? DX12_CB_LIGHTS * DX12_CB_STRIDE + b->light * DX12_CB_LIGHT
+                     : (b->state * HW_VIEW_COUNT + b->view) * DX12_CB_STRIDE));
          last_state = b->state;
          last_light = b->light;
          last_view  = b->view;

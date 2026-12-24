@@ -38,7 +38,8 @@ typedef struct hw_prim
    unsigned short count;    /* a fan of count vertices */
    unsigned char state;
    unsigned char view;
-   float order;             /* translucent: distance; 2D: sequence; HW_ST_LIGHT: the light */
+   float order;             /* translucent: distance; 2D: sequence; HW_ST_LIGHT:
+                             * which of its slice's sets */
    unsigned key_hi, key_lo; /* where it sorts, made when the frame is gathered */
    struct hw_prim *next;    /* the next with the same key, or NULL */
 } hw_prim_t;
@@ -65,7 +66,8 @@ typedef struct hw_kprim
    unsigned short count;
    unsigned char state;
    unsigned char lit;       /* dynamic lights add to it */
-   float px, py, pz, nx, ny, nz;
+   float px, py, pz, nx, ny, nz;  /* a wall's pz is its foot */
+   float zhi;               /* and this its head */
    float ox, oy;            /* where its distance is taken, when it blends */
 } hw_kprim_t;
 
@@ -77,6 +79,19 @@ typedef struct hw_built
    unsigned v0, nv;         /* its vertices in the stream */
    unsigned k0, nk;         /* its prims in the slice's kp */
 } hw_built_t;
+
+/* What adds light to a surface, together: dynamic lights, glowing lines
+ * (R_GlowLineGet), or a glowing flat and the height it is at. */
+#define HW_SRC_LIGHT 0u
+#define HW_SRC_LINE  (1u << 28)
+#define HW_SRC_FLAT  (2u << 28)
+typedef struct hw_srcset
+{
+   struct { unsigned what; float at; } src[HW_SOURCES];
+   unsigned char n, view;
+   short slot;              /* the frame's hw_light_t, + 1, once it has one */
+} hw_srcset_t;
+#define HW_SETS 512
 
 /* one per thread that builds: its slice of the frame's vertex stream */
 typedef struct hw_ctx
@@ -96,10 +111,10 @@ typedef struct hw_ctx
    hw_built_t *built;
    unsigned nbuilt, builtcap;
    unsigned kept_drawn;     /* subsectors, from the store */
-   int only_glow;           /* the walls and planes themselves are drawn: only
-                             * what glows beside them is wanted */
    int num_lit;             /* the lights that may reach what is drawn, -1: any */
    unsigned char lit[DL_MAX_ACTIVE];
+   hw_srcset_t sets[HW_SETS];
+   unsigned nsets;
 } hw_ctx_t;
 
 typedef struct hw_view
@@ -118,6 +133,7 @@ typedef struct hw_view
 
 extern hw_view_t hw_view;
 extern const hw_backend_t *hw_be;
+extern unsigned hw_sources;    /* how many it takes in one hw_light_t */
 extern unsigned hw_caps;       /* hw_be's, once its context is up */
 
 /* hw_main.c */

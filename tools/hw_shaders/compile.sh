@@ -9,6 +9,7 @@
 #   DXIL    src/hw/dxil/*.h    Direct3D 12  dxc
 #   D3DBC   src/hw/d3dbc/*.h   Direct3D 9   vkd3d-compiler, or fxc (shader model 3)
 #   DKSH    src/hw/dksh/*.h    deko3d       uam (https://github.com/devkitPro/uam)
+#           src/hw/dksh2/*.h   the Switch 2's, uam2 (ouncebrew's)
 #
 # fxc, dxc and vkd3d-compiler are handed HLSL, which spirv-cross writes
 # from the SPIR-V into a temporary directory that is deleted on exit: no
@@ -18,7 +19,7 @@
 # sources.
 #
 #   ./compile.sh         from tools/hw_shaders
-#   VKD3D=<path> DXC=<path> UAM=<path> ./compile.sh
+#   VKD3D=<path> DXC=<path> UAM=<path> UAM2=<path> ./compile.sh
 set -e
 here=$(cd "$(dirname "$0")" && pwd)
 src="$here/../../src/hw/shaders"
@@ -26,6 +27,7 @@ out="$here/../../src/hw"
 VKD3D=${VKD3D:-vkd3d-compiler}
 DXC=${DXC:-dxc}
 UAM=${UAM:-uam}
+UAM2=${UAM2:-uam2}
 
 have() { command -v "$1" > /dev/null 2>&1; }
 have glslangValidator || { echo "glslangValidator not found (glslang-tools)" >&2; exit 1; }
@@ -34,6 +36,7 @@ have "$VKD3D" && "$VKD3D" --print-source-types 2>/dev/null | grep -q '^ *hlsl ' 
 	|| { echo "an HLSL-capable vkd3d-compiler not found (set VKD3D=)" >&2; exit 1; }
 have "$DXC" || { echo "dxc not found (set DXC=)" >&2; exit 1; }
 have "$UAM" || { echo "uam not found (set UAM=)" >&2; exit 1; }
+have "$UAM2" || { echo "uam2 not found (set UAM2=)" >&2; exit 1; }
 
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
@@ -64,11 +67,12 @@ emit() {
 	} > "$3"
 }
 
-mkdir -p "$out/spirv" "$out/dxbc" "$out/dxil" "$out/d3dbc" "$out/dksh"
+mkdir -p "$out/spirv" "$out/dxbc" "$out/dxil" "$out/d3dbc" "$out/dksh" "$out/dksh2"
 glslang_by=$(glslangValidator --version | head -n 1)
 vkd3d_by=$("$VKD3D" --version | head -n 1)
 dxc_by=$("$DXC" --version 2>/dev/null | head -n 1)
 uam_by=$("$UAM" --version | head -n 1 | sed "s| - Built on.*||")
+uam2_by=$("$UAM2" --version | head -n 1 | sed "s| Built on.*||")
 
 echo "$variants" | while read -r name file stage profile define; do
 	[ -z "$name" ] && continue
@@ -118,9 +122,12 @@ echo "$variants" | while read -r name file stage profile define; do
 	case $name in
 		world_vert|world_frag|light_vert|light_frag)
 			sed -e '1a #define MAP_BINDING 1' -e 's/layout(set = [0-9]*, /layout(/' "$src/$file" > "$tmp/$name.glsl"
-			"$UAM" -s "$stage" -o "$tmp/$name.dksh" "$tmp/$name.glsl" > "$tmp/log" 2>&1 \
-				|| { echo "$name: GLSL to DKSH failed"; cat "$tmp/log"; exit 1; }
-			emit "$tmp/$name.dksh" "dksh_$name" "$out/dksh/$name.h" "$file" "$uam_by"
+			for sw in 1 2; do
+				if [ $sw = 1 ]; then cc=$UAM; by=$uam_by; dir=dksh; else cc=$UAM2; by=$uam2_by; dir=dksh2; fi
+				"$cc" -s "$stage" -o "$tmp/$name.dksh" "$tmp/$name.glsl" > "$tmp/log" 2>&1 \
+					|| { echo "$name: GLSL to DKSH failed"; cat "$tmp/log"; exit 1; }
+				emit "$tmp/$name.dksh" "dksh_$name" "$out/$dir/$name.h" "$file" "$by"
+			done
 			;;
 	esac
 	[ -n "$KEEP" ] && cp "$tmp/$name.sm50.hlsl" "$KEEP/" 2>/dev/null || true

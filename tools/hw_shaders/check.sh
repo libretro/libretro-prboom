@@ -8,7 +8,7 @@ src="$here/../../src/hw/shaders"
 out="$here/../../src/hw"
 fail=0
 n=0
-for h in "$out"/spirv/*.h "$out"/dxbc/*.h "$out"/dxil/*.h "$out"/d3dbc/*.h "$out"/dksh/*.h; do
+for h in "$out"/spirv/*.h "$out"/dxbc/*.h "$out"/dxil/*.h "$out"/d3dbc/*.h "$out"/dksh/*.h "$out"/dksh2/*.h; do
 	[ -f "$h" ] || continue
 	file=$(sed -n '1s|^/\* \([^ ]*\) - made by.*|\1|p' "$h")
 	want=$(sed -n 's|^ \* source-sha256: ||p' "$h")
@@ -28,7 +28,8 @@ for need in spirv/world_vert.h spirv/world_frag.h spirv/screen_vert.h spirv/mv_f
             d3dbc/world_vert.h d3dbc/world_frag.h \
             spirv/light_vert.h spirv/light_frag.h dxbc/light_vert.h dxbc/light_frag.h \
             dxil/light_vert.h dxil/light_frag.h d3dbc/light_vert.h d3dbc/light4_frag.h \
-            dksh/world_vert.h dksh/world_frag.h dksh/light_vert.h dksh/light_frag.h; do
+            dksh/world_vert.h dksh/world_frag.h dksh/light_vert.h dksh/light_frag.h \
+            dksh2/world_vert.h dksh2/world_frag.h dksh2/light_vert.h dksh2/light_frag.h; do
 	[ -f "$out/$need" ] || { echo "MISSING  $need"; fail=1; }
 done
 # and nothing of the toolchain's intermediate language is in the tree

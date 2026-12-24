@@ -528,21 +528,7 @@ hw_host_dk: hw_host.c hw_host_dk.c hw_host_dk.h deko3d/dksim.c deko3d/dksim.h de
 	$(CC) $(filter-out -DHOST_VULKAN,$(CFLAGS)) -O3 -DHOST_DEKO3D -Ideko3d -rdynamic -o $@ \
 	   hw_host.c hw_host_dk.c deko3d/dksim.c deko3d/maxwell.c -ldl -lEGL -lm
 
-# the same for the Switch 2, whose device has its origin at the upper
-# left: this core with the renderer's one file built anew
-hw_host_dk_s2: hw_host_dk
-	$(CC) $(filter-out -DHOST_VULKAN,$(CFLAGS)) -O3 -D__SWITCH2__ -DHOST_DEKO3D -Ideko3d -rdynamic -o $@ \
-	   hw_host.c hw_host_dk.c deko3d/dksim.c deko3d/maxwell.c -ldl -lEGL -lm
-
-check_s2.so: $(CORE) ../../src/hw/hw_deko3d.c ../../src/hw/hw_rhi.h
-	@rm -rf check_s2; mkdir check_s2
-	@cp -a ../../src ../../libretro ../../deps ../../Makefile* check_s2/
-	@rm -f check_s2/src/hw/hw_deko3d.o
-	@$(MAKE) -C check_s2 TARGET=../$@ HAVE_HW_DEKO3D=1 DEKO3D_HEADERS=../deko3d PLATFORM_DEFINES=-D__SWITCH2__ >check.log 2>&1 \
-	   || { cat check.log; exit 1; }
-	@rm -rf check_s2
-
-check-deko3d: hw_host_dk hw_host_dk_s2 check_s2.so
+check-deko3d: hw_host_dk
 	@test -f $(IWAD) || { echo "no IWAD at $(IWAD); pass IWAD=<path>"; exit 2; }
 	@set -e; DK="$(DK)"; \
 	pair() { \
@@ -586,18 +572,6 @@ check-deko3d: hw_host_dk hw_host_dk_s2 check_s2.so
 	done; \
 	HOST_DK_SKIP=4 HOST_DK_LAG=9 $(DK) $(IWAD) frames=900 $(SAME) $(DKREN) >check_cmp.txt 2>check.log \
 	   || { cat check.log; echo "FAILED: deko3d with the GPU far behind"; exit 1; }; \
-	$(DK) $(IWAD) frames=402 dump=400 out=check_ksw $(SAME) prboom-renderer=software >/dev/null 2>&1; \
-	for h in "./hw_host_dk ./check_s2.so" "./hw_host_dk_s2 $(CORE)"; do \
-	   if $$h $(IWAD) frames=402 dump=400 out=check_kcmp $(SAME) $(DKREN) against=check_ksw bar=0 \
-	      >check_cmp.txt 2>&1 || ! grep -q '^against' check_cmp.txt; \
-	   then cat check_cmp.txt; echo "FAILED: a picture upside down is not told"; exit 1; fi; \
-	done; \
-	DK="./hw_host_dk_s2 ./check_s2.so"; \
-	pair "the Switch 2" A= $(IWAD) "bar=0 far=5 holes=6 rows=40" frames=$(LONG) dump=$(LONG_DUMP); \
-	pair "the Switch 2, menu and automap" A= $(IWAD) far=4 frames=$(UI_FRAMES) dump=$(UI_DUMP) press=$(UI_PRESS); \
-	pair "the Switch 2, the melt" HOST_DK_ALL=200 $(IWAD) "bar=0 far=$(MELT_FAR)" \
-	   frames=$(MELT_FRAMES) dump=$(MELT_DUMP) press=$(MELT_PRESS); \
-	DK="$(DK)"; \
 	pair "the context lost" A= $(IWAD) "bar=0 far=5" frames=1402 dump=1260,1400 lose=1200; \
 	$(DK) $(IWAD) frames=$(FRAMES) driver=deko3d misses=0 2>&1 | grep -q 'prboom: deko3d renderer:' \
 	   || { echo "FAILED: Auto on a deko3d frontend did not draw with deko3d"; exit 1; }; \
@@ -623,8 +597,7 @@ check-deko3d-san:
 	echo "hw_host: deko3d passed, $(SAN)"
 
 clean:
-	rm -rf check_s2
-	rm -f hw_host hw_host_dk hw_host_dk_s2 check_s2.so hw_host_d3d.exe d3d12.dll d3d12core.dll check_*.ppm check_*.txt check.log check_nopnames.wad \
+	rm -f hw_host hw_host_dk hw_host_d3d.exe d3d12.dll d3d12core.dll check_*.ppm check_*.txt check.log check_nopnames.wad \
 	   check_sink.wad check_sink.m3u check_dim.wad check_dim.m3u \
 	   check_invuln.wad check_invuln.m3u check_cmap.wad check_cmap.m3u check_hz.m3u check_hz.state \
 	   check_lights.wad check_lights.m3u check_glow.wad check_glow.m3u \

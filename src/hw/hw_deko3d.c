@@ -9,7 +9,7 @@
  * image is free is a matter of the frontend's sync index and not of our
  * fence (dk_target_pick).  The streams are mapped memory the builder
  * writes in place, never read back: the CPU does not cache it.  Shaders
- * are bytecode the tree carries (src/hw/dksh).  Nothing waits on the GPU
+ * are bytecode the tree carries (src/hw/dksh, dksh2).  Nothing waits on the GPU
  * outside teardown: what is retired goes to a grave list.
  *
  * deko3d ends the process where another library returns an error, memory
@@ -29,10 +29,18 @@
 #include "libretro_deko3d.h"
 #include "hw_rhi.h"
 
+/* the same for either console's GPU */
+#ifdef __SWITCH2__
+#include "dksh2/world_vert.h"
+#include "dksh2/world_frag.h"
+#include "dksh2/light_vert.h"
+#include "dksh2/light_frag.h"
+#else
 #include "dksh/world_vert.h"
 #include "dksh/world_frag.h"
 #include "dksh/light_vert.h"
 #include "dksh/light_frag.h"
+#endif
 
 #pragma weak dkMemBlockCreate
 #pragma weak dkMemBlockDestroy
@@ -1176,19 +1184,12 @@ static void dk_frame_end(const hw_frame_t *f)
       dk_hand_over(s);
 }
 
-/* The picture's first row is its top one.  Clip space's up is towards the
- * last row on the Switch's device, whose origin is the lower left, and
- * towards the first on the Switch 2's (libretro_deko3d.h). */
-#ifdef __SWITCH2__
-#define DK_CLIP_CAPS 0
-#else
-#define DK_CLIP_CAPS HW_CAP_CLIP_Y_DOWN
-#endif
-
+/* The picture's first row is its top one, which clip space's up is towards:
+ * the device's origin is the upper left (libretro_deko3d.h). */
 const hw_backend_t hw_backend_deko3d =
 {
    "deko3d",
-   DK_CLIP_CAPS | HW_CAP_DEPTH_ZERO_ONE | HW_CAP_NPOT_REPEAT | HW_CAP_STORE | HW_CAP_SHOWN,
+   HW_CAP_DEPTH_ZERO_ONE | HW_CAP_NPOT_REPEAT | HW_CAP_STORE | HW_CAP_SHOWN,
    dk_init,
    dk_deinit,
    dk_tex_create,

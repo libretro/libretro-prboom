@@ -1815,8 +1815,9 @@ void HW_SceneLevel(void)
  * On the frame the sum changes the subsector is drawn as ever, and made
  * to be kept on the next one that finds it still: a door on the move or
  * a flickering light costs what it did, and the store is not written
- * for it.  3D floors, deep water, portals and polyobjects are
- * not kept, nor is anything on a frame whose vertices carry more than
+ * for it.  A 3D floor's shape and look are those of its control sector
+ * and count for the sectors it is in.  Deep water, portals and
+ * polyobjects are not kept, nor is anything on a frame whose vertices carry more than
  * the level: a gun's flash, a colormap.  Dynamic lights and what
  * glows draw the kept vertices again. */
 typedef struct
@@ -1827,8 +1828,17 @@ typedef struct
    int light, flight, clight;
    int odd;                 /* 1: not kept, nor what is around it; 2: not kept */
    unsigned shape, look;    /* counts */
+   unsigned slabs;          /* what its 3D floors add up to */
+   unsigned slab_sides;     /* a count */
+   int slab_first;          /* its run of keep_slab */
    unsigned stamp;
 } keep_sec_t;
+
+typedef struct
+{
+   int tex;                 /* of its sides, translated */
+   fixed_t yo;
+} keep_slab_t;
 
 typedef struct
 {
@@ -1856,6 +1866,7 @@ typedef struct
 unsigned hw_keep_drawn, hw_keep_made;
 static keep_sec_t *keep_sec;
 static keep_seg_t *keep_seg;
+static keep_slab_t *keep_slab;
 static keep_sub_t *keep_sub;
 static int        *dep_first, *dep_sec;
 static hw_kprim_t *keep_prims, *keep_kp;
@@ -1869,6 +1880,7 @@ static void keep_free(void)
 {
    free(keep_sec);   keep_sec = NULL;
    free(keep_seg);   keep_seg = NULL;
+   free(keep_slab);  keep_slab = NULL;
    free(keep_sub);   keep_sub = NULL;
    free(dep_first);  dep_first = NULL;
    free(dep_sec);    dep_sec = NULL;
@@ -1896,16 +1908,28 @@ static void dep_add(int first, int *n, const sector_t *sec)
  * segs, and those that meet at their ends (hw_heights) */
 static void keep_level(int nctx)
 {
-   int i, k, e, q, n = 0;
+   int i, k, e, q, n = 0, slabs = 0;
+   unsigned slab_v = 0, slab_p = 0;
    size_t room = 1;
+   const ffloor_t *ff;
 
    for (i = 0; i < numsubsectors; i++)
    {
       room++;
+      for (ff = subsectors[i].sector->ffloors; ff; ff = ff->next)
+      {
+         slab_v += (unsigned)subsectors[i].numlines * 2u + 4u;
+         slab_p += 2u;
+      }
       for (k = 0; k < subsectors[i].numlines; k++)
       {
          const seg_t *seg = &segs[subsectors[i].firstline + k];
          room++;
+         for (ff = seg->backsector ? seg->backsector->ffloors : NULL; ff; ff = ff->next)
+         {
+            slab_v += 4u;
+            slab_p++;
+         }
          for (e = 0; e < 2; e++)
          {
             int v = (int)((e ? seg->v2 : seg->v1) - vertexes);
@@ -1914,10 +1938,14 @@ static void keep_level(int nctx)
          }
       }
    }
-   keep_size  = (unsigned)numsegs * 24u + (unsigned)numsubsectors * 16u + 16384u;
-   keep_pcap  = (unsigned)numsegs * 4u + (unsigned)numsubsectors * 6u + 4096u;
+   keep_size  = (unsigned)numsegs * 24u + (unsigned)numsubsectors * 16u + slab_v * 2u + 16384u;
+   keep_pcap  = (unsigned)numsegs * 4u + (unsigned)numsubsectors * 6u + slab_p * 2u + 4096u;
+   for (i = 0; i < numsectors; i++)
+      for (ff = sectors[i].ffloors; ff; ff = ff->next)
+         slabs++;
    keep_sec   = (keep_sec_t *)calloc((size_t)numsectors + 1, sizeof(*keep_sec));
    keep_seg   = (keep_seg_t *)calloc((size_t)numsegs + 1, sizeof(*keep_seg));
+   keep_slab  = (keep_slab_t *)calloc((size_t)slabs + 1, sizeof(*keep_slab));
    keep_sub   = (keep_sub_t *)calloc((size_t)numsubsectors + 1, sizeof(*keep_sub));
    dep_first  = (int *)calloc((size_t)numsubsectors + 1, sizeof(int));
    dep_sec    = (int *)malloc(room * sizeof(int));
@@ -1925,11 +1953,17 @@ static void keep_level(int nctx)
    keep_kp    = (hw_kprim_t *)malloc(sizeof(hw_kprim_t) * KEEP_CTX_PRIMS * (size_t)nctx);
    keep_built = (hw_built_t *)malloc(sizeof(hw_built_t) * KEEP_CTX_BUILT * (size_t)nctx);
    keep_list  = (hw_keep_t *)malloc(sizeof(hw_keep_t) * KEEP_COPIES);
-   if (!keep_sec || !keep_seg || !keep_sub || !dep_first || !dep_sec || !keep_prims
+   if (!keep_sec || !keep_seg || !keep_slab || !keep_sub || !dep_first || !dep_sec || !keep_prims
          || !keep_kp || !keep_built || !keep_list)
    {
       keep_free();
       return;
+   }
+   for (i = 0, k = 0; i < numsectors; i++)
+   {
+      keep_sec[i].slab_first = k;
+      for (ff = sectors[i].ffloors; ff; ff = ff->next)
+         k++;
    }
    for (i = 0; i < numsubsectors; i++)
    {
@@ -2001,6 +2035,76 @@ void HW_KeepBegin(hw_ctx_t *c, int nctx, int on)
 static const secportal_t *hw_portal(int secnum, int ceiling);
 static const lineportal_t *hw_line_portal(const seg_t *seg);
 
+/* a sector as it is now, against what it was */
+static keep_sec_t *keep_count(int id)
+{
+   keep_sec_t *k = &keep_sec[id];
+   const sector_t *s = &sectors[id];
+   sector_t tempsec;
+   int fl, cl, ft = s->floorpic, ct = s->ceilingpic;
+   if (k->stamp == stamp)
+      return k;
+   k->stamp = stamp;
+   k->slabs = 0;
+   k->odd   = s->heightsec != -1 ? 1 : hw_portal(id, 0) || hw_portal(id, 1) ? 2 : 0;
+   if (k->odd == 1)
+      return k;
+   R_FakeFlat((sector_t *)s, &tempsec, &fl, &cl, FALSE);
+   if (ft != skyflatnum && !(ft & PL_SKYFLAT)) ft = flattranslation[ft];
+   if (ct != skyflatnum && !(ct & PL_SKYFLAT)) ct = flattranslation[ct];
+   if (k->fh != s->floorheight || k->ch != s->ceilingheight
+         || k->fslope != s->floor_slope || k->cslope != s->ceiling_slope
+         || k->fpic != s->floorpic || k->cpic != s->ceilingpic)
+   {
+      k->fslope = s->floor_slope; k->cslope = s->ceiling_slope;
+      k->fh   = s->floorheight; k->ch   = s->ceilingheight;
+      k->fpic = s->floorpic;    k->cpic = s->ceilingpic;
+      k->shape++;
+   }
+   if (k->ftrans != ft || k->ctrans != ct
+         || k->light != s->lightlevel || k->flight != fl || k->clight != cl
+         || k->fx != s->floor_xoffs   || k->fy != s->floor_yoffs
+         || k->cx != s->ceiling_xoffs || k->cy != s->ceiling_yoffs)
+   {
+      k->ftrans = ft; k->ctrans = ct;
+      k->light  = s->lightlevel; k->flight = fl; k->clight = cl;
+      k->fx = s->floor_xoffs;    k->fy = s->floor_yoffs;
+      k->cx = s->ceiling_xoffs;  k->cy = s->ceiling_yoffs;
+      k->look++;
+   }
+   return k;
+}
+
+/* and its 3D floors */
+static void keep_slabs(keep_sec_t *k, const sector_t *s)
+{
+   const ffloor_t *ff;
+   keep_slab_t *f = &keep_slab[k->slab_first];
+   unsigned sum = 0;
+   for (ff = s->ffloors; ff; ff = ff->next, f++)
+   {
+      const keep_sec_t *m = keep_count((int)(ff->model - sectors));
+      if (m->odd & 1)
+      {
+         k->odd = 1;
+         return;
+      }
+      sum += m->shape + m->look;
+      if (ff->controlline && ff->controlline->sidenum[0] >= 0)
+      {
+         const side_t *cs = &sides[ff->controlline->sidenum[0]];
+         int tex = texturetranslation[cs->midtexture];
+         if (f->tex != tex || f->yo != cs->rowoffset)
+         {
+            f->tex = tex;
+            f->yo  = cs->rowoffset;
+            k->slab_sides++;
+         }
+      }
+   }
+   k->slabs = sum + k->slab_sides;
+}
+
 /* main thread, as a subsector is collected: what its sectors add up to */
 static void keep_visit(int num)
 {
@@ -2010,45 +2114,10 @@ static void keep_visit(int num)
    ks->odd = 0;
    for (i = dep_first[num]; i < dep_first[num + 1]; i++)
    {
-      int id = dep_sec[i];
-      keep_sec_t *k = &keep_sec[id];
-      if (k->stamp != stamp)
-      {
-         const sector_t *s = &sectors[id];
-         sector_t tempsec;
-         int fl, cl, odd = 0, ft = s->floorpic, ct = s->ceilingpic;
-         k->stamp = stamp;
-         if (s->heightsec != -1 || s->ffloors)
-            odd = 1;
-         else if (hw_portal(id, 0) || hw_portal(id, 1))
-            odd = 2;
-         k->odd = odd;
-         if (odd == 1)
-            continue;
-         R_FakeFlat((sector_t *)s, &tempsec, &fl, &cl, FALSE);
-         if (ft != skyflatnum && !(ft & PL_SKYFLAT)) ft = flattranslation[ft];
-         if (ct != skyflatnum && !(ct & PL_SKYFLAT)) ct = flattranslation[ct];
-         if (k->fh != s->floorheight || k->ch != s->ceilingheight
-               || k->fslope != s->floor_slope || k->cslope != s->ceiling_slope
-               || k->fpic != s->floorpic || k->cpic != s->ceilingpic)
-         {
-            k->fslope = s->floor_slope; k->cslope = s->ceiling_slope;
-            k->fh   = s->floorheight; k->ch   = s->ceilingheight;
-            k->fpic = s->floorpic;    k->cpic = s->ceilingpic;
-            k->shape++;
-         }
-         if (k->ftrans != ft || k->ctrans != ct
-               || k->light != s->lightlevel || k->flight != fl || k->clight != cl
-               || k->fx != s->floor_xoffs   || k->fy != s->floor_yoffs
-               || k->cx != s->ceiling_xoffs || k->cy != s->ceiling_yoffs)
-         {
-            k->ftrans = ft; k->ctrans = ct;
-            k->light  = s->lightlevel; k->flight = fl; k->clight = cl;
-            k->fx = s->floor_xoffs;    k->fy = s->floor_yoffs;
-            k->cx = s->ceiling_xoffs;  k->cy = s->ceiling_yoffs;
-            k->look++;
-         }
-      }
+      const sector_t *s = &sectors[dep_sec[i]];
+      keep_sec_t *k = keep_count(dep_sec[i]);
+      if (s->ffloors && !k->slabs && k->odd != 1)
+         keep_slabs(k, s);
       if (i == dep_first[num])
       {
          /* its own sector is the first */
@@ -2056,7 +2125,7 @@ static void keep_visit(int num)
          ks->odd |= k->odd;
       }
       ks->odd |= k->odd & 1;
-      ks->sum += k->shape;
+      ks->sum += k->shape + k->slabs;
    }
 }
 
@@ -2274,8 +2343,8 @@ static void keep_emit(hw_ctx_t *c, int num, const hw_kprim_t *k, unsigned n)
             hw_src_lights(c, &l, &k->px, &k->nx);
          if (k->nz == 0.0f && flats)
             hw_src_flats(&l, sec, k->pz, k->zhi);
-         if (k->nz != 0.0f && pools && !(k->nz > 0.0f ? sec->floor_slope : sec->ceiling_slope))
-            hw_src_lines(&l, num, k->nz > 0.0f ? sec->floorheight : sec->ceilingheight);
+         if (k->nz != 0.0f && pools && k->nx == 0.0f && k->ny == 0.0f)
+            hw_src_lines(&l, num, (fixed_t)(k->pz * 65536.0f));
          hw_light_prims(c, c->nprims - 1, c->nprims, &l);
       }
    }
@@ -3746,6 +3815,27 @@ static void hw_plane(hw_ctx_t *c, int num, const sector_t *sec, int ceiling,
             pic, light, xoffs, yoffs, state, alpha, pooled);
 }
 
+/* the tops and bottoms of the 3D floors in a subsector: a top is a floor
+ * seen from above, a bottom a ceiling seen from below */
+static void hw_slabs(hw_ctx_t *c, int num, const sector_t *sec, int ex)
+{
+   const ffloor_t *ff;
+   for (ff = sec->ffloors; ff; ff = ff->next)
+   {
+      sector_t slab = *ff->model;
+      int st = (ff->alpha < 255 || ff->type == FFLOOR_SWIMMABLE) ? HW_ST_TRANS : HW_ST_OPAQUE;
+      int al = st == HW_ST_TRANS ? (ff->alpha < 255 ? ff->alpha : 128) : 255;
+      slab.floorheight = ff->model->ceilingheight;
+      slab.floor_slope = ff->model->ceiling_slope;
+      hw_plane(c, num, &slab, 0, ff->model->ceilingpic, sec->lightlevel + ex,
+            ff->model->ceiling_xoffs, ff->model->ceiling_yoffs, st, al);
+      slab.ceilingheight = ff->model->floorheight;
+      slab.ceiling_slope = ff->model->floor_slope;
+      hw_plane(c, num, &slab, 1, ff->model->floorpic, ff->model->lightlevel + ex,
+            ff->model->floor_xoffs, ff->model->floor_yoffs, st, al);
+   }
+}
+
 /* a subsector's own planes and segs, all as plain as a kept one's are */
 static void keep_shapes(hw_ctx_t *c, int num, const subsector_t *sub)
 {
@@ -3756,6 +3846,7 @@ static void keep_shapes(hw_ctx_t *c, int num, const subsector_t *sub)
          HW_ST_OPAQUE, 255);
    hw_plane(c, num, front, 1, front->ceilingpic, cl, front->ceiling_xoffs, front->ceiling_yoffs,
          HW_ST_OPAQUE, 255);
+   hw_slabs(c, num, sub->sector, 0);
    for (i = 0; i < sub->numlines; i++)
       hw_seg(c, &segs[sub->firstline + i], front);
 }
@@ -3829,7 +3920,6 @@ void HW_SceneSubsectors(hw_ctx_t *c, int first, int last, int step)
       int floorlight, ceilinglight;
       const sector_t *front = R_FakeFlat(sub->sector, &tempsec, &floorlight, &ceilinglight, FALSE);
       const polyobj_t *po;
-      const ffloor_t *ff;
       int ex = hw_view.extralight << 4;
 
       if (hw_lights_on())
@@ -3883,23 +3973,7 @@ void HW_SceneSubsectors(hw_ctx_t *c, int first, int last, int step)
          }
       }
 
-      for (ff = sub->sector->ffloors; ff; ff = ff->next)
-      {
-         sector_t slab;
-         int st = (ff->alpha < 255 || ff->type == FFLOOR_SWIMMABLE) ? HW_ST_TRANS : HW_ST_OPAQUE;
-         int al = st == HW_ST_TRANS ? (ff->alpha < 255 ? ff->alpha : 128) : 255;
-         /* the slab's top is a floor seen from above, its bottom a
-          * ceiling seen from below */
-         slab = *ff->model;
-         slab.floorheight = ff->model->ceilingheight;
-         slab.floor_slope = ff->model->ceiling_slope;
-         hw_plane(c, num, &slab, 0, ff->model->ceilingpic, sub->sector->lightlevel + ex,
-               ff->model->ceiling_xoffs, ff->model->ceiling_yoffs, st, al);
-         slab.ceilingheight = ff->model->floorheight;
-         slab.ceiling_slope = ff->model->floor_slope;
-         hw_plane(c, num, &slab, 1, ff->model->floorpic, ff->model->lightlevel + ex,
-               ff->model->floor_xoffs, ff->model->floor_yoffs, st, al);
-      }
+      hw_slabs(c, num, sub->sector, ex);
 
       {
          /* polyobjects move, and are not in the subsector's box */

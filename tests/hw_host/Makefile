@@ -340,6 +340,8 @@ check: all
 	      bar=0 far=1 holes=3 solid=2 2>check.log >check_cmp.txt \
 	      || { grep '^against' check_cmp.txt; cat check.log; echo "FAILED: $$r, 3D floors"; exit 1; }; \
 	   grep -c '^against' check_cmp.txt | grep -q '^4$$' || { echo "FAILED: $$r compared too few frames"; exit 1; }; \
+	   [ $$r = gl1 ] || awk '/store: /{ n = $$3 } END { exit n < 250 }' check.log \
+	      || { cat check.log; echo "FAILED: $$r does not keep 3D floors in the store"; exit 1; }; \
 	done; \
 	./hw_host mkportal=check_portal.wad; \
 	printf '%s\n%s\n' "$(abspath $(IWAD))" check_portal.wad > check_portal.m3u; \

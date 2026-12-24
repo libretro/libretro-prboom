@@ -1211,9 +1211,19 @@ static void R_CompositeScratchSpans(const void *scratch,
            * let the scene show through at (255 - alpha), per channel */
           uint32_t dv = *d;
           int a = sb_flat_alpha, w = 255 - a;
-          uint32_t r = (((dv >> 16) & 0xff) * a + ((sc >> 16) & 0xff) * w) / 255;
-          uint32_t g = (((dv >>  8) & 0xff) * a + ((sc >>  8) & 0xff) * w) / 255;
-          uint32_t b = ((dv & 0xff) * a + (sc & 0xff) * w) / 255;
+          uint32_t r, g, b;
+          if (VID_HDR)
+          {
+            /* PQ code values: blended as what they are at paper white */
+            r = (vid_pq_to_sdr[(dv >> 20) & 1023] * a + vid_pq_to_sdr[(sc >> 20) & 1023] * w) / 255;
+            g = (vid_pq_to_sdr[(dv >> 10) & 1023] * a + vid_pq_to_sdr[(sc >> 10) & 1023] * w) / 255;
+            b = (vid_pq_to_sdr[dv & 1023] * a + vid_pq_to_sdr[sc & 1023] * w) / 255;
+            *d = ((uint32_t)vid_sdr_to_pq[r] << 20) | ((uint32_t)vid_sdr_to_pq[g] << 10) | vid_sdr_to_pq[b];
+            continue;
+          }
+          r = (((dv >> 16) & 0xff) * a + ((sc >> 16) & 0xff) * w) / 255;
+          g = (((dv >>  8) & 0xff) * a + ((sc >>  8) & 0xff) * w) / 255;
+          b = ((dv & 0xff) * a + (sc & 0xff) * w) / 255;
           *d = (dv & 0xff000000u) | (r << 16) | (g << 8) | b;
         }
       }

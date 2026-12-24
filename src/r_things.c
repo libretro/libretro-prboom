@@ -1232,7 +1232,9 @@ static void R_DrawVisSprite(vissprite_t *vis, int x1, int x2)
                             : R_ComposedColormapTC(dcvars.colormap));
       uint16_t tinted_lut[256];
       uint32_t tinted_lutTC[256];
-      const int spr_tint = (vis->tint_r | vis->tint_g | vis->tint_b);
+      /* the table below is not the colormap's own: no column may go through
+       * the batcher, which draws with that */
+      int own_lut = (vis->tint_r | vis->tint_g | vis->tint_b) != 0;
 
       /* Coloured light: tint the composed LUT once for the whole sprite, then
        * route every column through the direct writer so only opaque texels
@@ -1253,8 +1255,9 @@ static void R_DrawVisSprite(vissprite_t *vis, int x1, int x2)
              |  (uint32_t)vid_pq_boost[ px        & 1023];
          }
          lutTC = tinted_lutTC;
+         own_lut = 1;
       }
-      else if (spr_tint)
+      else if (own_lut)
       {
          if (tc)
          {
@@ -1302,7 +1305,7 @@ static void R_DrawVisSprite(vissprite_t *vis, int x1, int x2)
            * post for them).  Output is bit-identical either way.  The height
            * test is overflow-safe: spryscale>>8 keeps the product well within
            * 32 bits for any realistic scale/post length. */
-          if (spr_tint || column->numPosts > 1 ||
+          if (own_lut || column->numPosts > 1 ||
               (column->numPosts == 1 &&
                (((spryscale >> 8) * column->posts[0].length) >> (FRACBITS - 8))
                  >= DIRECT_COLUMN_MINPX))

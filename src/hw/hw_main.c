@@ -65,6 +65,7 @@ static enum hw_renderer renderer = HW_R_SOFTWARE;
 static int context_up, level_pending, scene_ready;
 static int hw_scale = 1;
 static unsigned cap_v, cap_i, cap_store;
+static unsigned cap_things;     /* of cap_v, what is there for the things alone */
 static hw_ctx_t ctx[HW_KEEP_CTX];     /* 0: things, sky, 2D */
 static hw_prim_t *prim_store;
 static const hw_prim_t **prim_sorted, **prim_merge;
@@ -183,7 +184,7 @@ hw_vertex_t *HW_Alloc(hw_ctx_t *c, unsigned texref, int state, int view,
    if (c->keeping)
    {
       hw_kprim_t *k;
-      if (c->vcount + nverts > c->vcap || c->nkp == c->kpcap || nverts > 65535u)
+      if (c->vcount + nverts > c->vcap || c->nkp == c->kpcap || nverts >= HW_QUADS)
       {
          c->keep_failed = 1;
          return NULL;
@@ -198,7 +199,7 @@ hw_vertex_t *HW_Alloc(hw_ctx_t *c, unsigned texref, int state, int view,
       c->vcount += nverts;
       return v;
    }
-   if (c->vcount + nverts > c->vcap || c->nprims == c->pcap || nverts > 65535u)
+   if (c->vcount + nverts > c->vcap || c->nprims == c->pcap || nverts >= HW_QUADS)
    {
       c->spills++;
       return NULL;
@@ -270,6 +271,11 @@ void HW_LevelLoaded(void)
    nv = (unsigned)numsegs * 16u + (unsigned)numsubsectors * 12u + 131072u;
    if (nv > 4u * 1024u * 1024u)
       nv = 4u * 1024u * 1024u;
+   /* a sprite is six quads or so where it reaches into the floor */
+   cap_things = HW_LevelThings() * 24u;
+   if (cap_things > 2u * 1024u * 1024u)
+      cap_things = 2u * 1024u * 1024u;
+   nv += cap_things;
    hw_set_capacity(nv, (hw_caps & HW_CAP_STORE) ? HW_KeepSize() : 0);
    reset_pending = 1;
 }
@@ -335,6 +341,7 @@ void HW_ContextReset(void)
    cap_v = 0;
    hw_overlay_free();
    HW_TexInit();
+   cap_things = 0;
    hw_set_capacity(131072u, 0);
    hw_sources = (hw_caps & HW_CAP_LIGHT2) ? 2 : (hw_caps & HW_CAP_LIGHT4) ? 4 : HW_SOURCES;
    if ((hw_caps & HW_CAP_UPSCALER) && hw_environ)
@@ -600,9 +607,9 @@ static void hw_frame_start(void)
    if (slices > HW_MAX_SLICES) slices = HW_MAX_SLICES;
    ctx[0].v = frame_v;
    ctx[0].vbase = 0;
-   ctx[0].vcap  = cap_v / 4;
+   ctx[0].vcap  = (cap_v - cap_things) / 4 + cap_things;
    ctx[0].prims = prim_store;
-   ctx[0].pcap  = prim_cap / 4;
+   ctx[0].pcap  = ctx[0].vcap / 3;
    per = (cap_v - ctx[0].vcap) / slices;
    for (i = 1; i <= slices; i++)
    {
@@ -1681,7 +1688,7 @@ int HW_FinishFrame(const void *screen, unsigned width, unsigned height,
       unsigned t, cnt, first, store;
       int light = 0;
 
-      cnt   = ((unsigned)p->count - 2u) * 3u;
+      cnt   = p->count & HW_QUADS ? (p->count & ~HW_QUADS) / 4u * 6u : ((unsigned)p->count - 2u) * 3u;
       first = p->first & ~HW_IN_STORE;
       store = p->first >> 31;
       if (p->state == HW_ST_LIGHT)
@@ -1720,6 +1727,17 @@ int HW_FinishFrame(const void *screen, unsigned width, unsigned height,
          b->first_index = ni;
          b->num_indices = 0;
       }
+      if (p->count & HW_QUADS)
+      {
+         unsigned *to = frame_i + ni, *end = to + cnt;
+         for (; to != end; to += 6, first += 4)
+         {
+            to[0] = first; to[1] = first + 1; to[2] = first + 2;
+            to[3] = first; to[4] = first + 2; to[5] = first + 3;
+         }
+         ni += cnt;
+      }
+      else
       for (t = 1; t + 1 < p->count; t++)
       {
          frame_i[ni++] = first;

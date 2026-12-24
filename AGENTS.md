@@ -93,6 +93,11 @@ Doom.
   software renderer's setup does; `R_HWFinishFrame` gives the game its
   own back on every way out of `HW_RenderPlayerView`. A frame that keeps
   them slows every door and lift and sends demos another way.
+- **What is drawn last always has room.** The streams are sized at a
+  level's load, for its walls and for its things (`HW_LevelThings`), and
+  the things leave `HW_LAST_VERTS` of their slice for the weapon, the 2D
+  layer and a tint. Work on sprites grows with how many there are and not
+  with how many pairs: they are compared by distance (`by_dist`).
 - **The 2D layer costs what changed.** The software screen is the 2D
   layer's texture; only rows written since the last frame are converted,
   and only those whose pixels differ are uploaded. The `V_` functions mark

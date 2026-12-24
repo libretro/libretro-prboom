@@ -35,7 +35,7 @@ typedef struct hw_prim
 {
    unsigned texref;
    unsigned first;          /* absolute vertex index */
-   unsigned short count;    /* a fan of count vertices */
+   unsigned short count;    /* a fan of count vertices, or HW_QUADS and as many in quads */
    unsigned char state;
    unsigned char view;
    float order;             /* translucent: distance; 2D: sequence; HW_ST_LIGHT:
@@ -44,6 +44,10 @@ typedef struct hw_prim
    struct hw_prim *next;    /* the next with the same key, or NULL */
 } hw_prim_t;
 
+#define HW_QUADS 0x8000u
+/* what the things leave of the slice they are in, for the weapon, the 2D
+ * layer and a tint, which come after them */
+#define HW_LAST_VERTS 8192u
 #define HW_KEEP_CTX 17         /* contexts that may build */
 #define HW_VIEW_NEAR 4.0f
 /* hw_put's `bright` for what gives off light of its own: drawn as 255 is,
@@ -175,6 +179,7 @@ void HW_TintForPalette(int pal, float rgba[4]);
  * collect), and what the frame made for it, gathered once the scenes are
  * built. */
 unsigned HW_KeepSize(void);
+unsigned HW_LevelThings(void);
 void HW_KeepBegin(hw_ctx_t *c, int nctx, int on);
 unsigned HW_KeepGather(hw_ctx_t *c, int nctx, const hw_keep_t **list);
 /* subsectors drawn from the store and made anew, for the test hosts */

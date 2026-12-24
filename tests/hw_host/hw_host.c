@@ -1135,13 +1135,15 @@ int main(int argc, char **argv)
     * seen through and over it a solid one, which the line between the
     * rooms lowers when used.
     * mkwater=<path>: those two under deep water, which the line between
-    * them raises over the view when used */
+    * them raises over the view when used.
+    * mkcrowd=<path>: those two, the second full of bodies, which lie into
+    * the floor and into each other */
    if (argc == 2 && (!strncmp(argv[1], "mkportal=", 9) || !strncmp(argv[1], "mkhorizon=", 10)
             || !strncmp(argv[1], "mkslope=", 8) || !strncmp(argv[1], "mkslab=", 7)
-            || !strncmp(argv[1], "mkwater=", 8)))
+            || !strncmp(argv[1], "mkwater=", 8) || !strncmp(argv[1], "mkcrowd=", 8)))
    {
       int hor = argv[1][2] == 'h', slo = !strncmp(argv[1], "mkslope", 7), slab = !strncmp(argv[1], "mkslab", 6);
-      int wet = !strncmp(argv[1], "mkwater", 7);
+      int wet = !strncmp(argv[1], "mkwater", 7), crowd = !strncmp(argv[1], "mkcrowd", 7);
       static const short vert[14][2] = {
          {0, 0}, {0, 256}, {128, 256}, {128, 0}, {256, 256}, {256, 0},
          {1024, 0}, {1024, 256}, {1280, 256}, {1280, 0},
@@ -1171,14 +1173,14 @@ int main(int argc, char **argv)
          {32, 32, 1, 0}, {64, 128, 9077, 1}, {1088, 128, 9078, 1},
          {192, 128, 9077, 2}, {2240, 128, 9078, 2}, {1100, 200, 2035, 0},
          {1060, 40, 9083, 0} };
-      static char map[8192];
+      static char map[524288];
       unsigned char nodes[512], dir[16];
       uint32_t len[4], pos = 12, v;
       int n = 0, k, m = 0;
       FILE *f = fopen(strchr(argv[1], '=') + 1, "wb");
       if (!f)
          return 2;
-      m += sprintf(map + m, "namespace = \"%s\";\n", wet ? "doom" : "zdoom");
+      m += sprintf(map + m, "namespace = \"%s\";\n", wet || crowd ? "doom" : "zdoom");
       for (k = 0; k < 14; k++)
          m += sprintf(map + m, "vertex { x = %d.0; y = %d.0; }\n", vert[k][0], vert[k][1]);
       for (k = 0; k < 4 && slab; k++)
@@ -1206,7 +1208,7 @@ int main(int argc, char **argv)
          m += sprintf(map + m, "linedef { v1 = %d; v2 = %d; sidefront = %d; %s%s }\n",
                line[k][0], line[k][1], k,
                k == 2 ? "sideback = 15; twosided = true;" : "blocking = true;",
-               wet ? k == 2 ? " special = 161; id = 8;" : k == 7 ? " special = 242; id = 7;" : ""
+               crowd ? "" : wet ? k == 2 ? " special = 161; id = 8;" : k == 7 ? " special = 242; id = 7;" : ""
                : slab ? k == 2 ? " special = 20; arg0 = 8; arg1 = 8; arg2 = 24; playeruse = true; repeatspecial = true;"
                   : k == 7 ? " special = 160; arg0 = 7; arg1 = 1; arg3 = 255;"
                   : k == 11 ? " special = 160; arg0 = 7; arg1 = 3; arg3 = 128;" : ""
@@ -1221,11 +1223,21 @@ int main(int argc, char **argv)
                /* and its ceiling a skybox portal: the camera stands in
                 * the second room */
                : k == 7 ? " special = 57; arg0 = 5; arg1 = 2; arg2 = 1;" : "");
-      for (k = 0; k < (hor || slo || slab || wet ? 1 : 7); k++)
+      for (k = 0; k < (hor || slo || slab || wet || crowd ? 1 : 7); k++)
          m += sprintf(map + m, "thing { x = %d.0; y = %d.0; angle = %d; type = %d; id = %d; "
                "skill1 = true; skill2 = true; skill3 = true; skill4 = true; "
                "skill5 = true; single = true; }\n",
-               slab || wet ? 80 : thing[k][0], slab || wet ? 128 : thing[k][1], slab || wet ? 0 : 45, thing[k][2], thing[k][3]);
+               slab || wet || crowd ? 80 : thing[k][0], slab || wet || crowd ? 128 : thing[k][1], slab || wet || crowd ? 0 : 45, thing[k][2], thing[k][3]);
+      /* rows of them, none quite behind the last */
+      for (k = 0; k < 2500 && crowd; k++)
+      {
+         static const int body[6] = { 20, 18, 21, 15, 10, 2035 };
+         int at = k / 50 * 2400;
+         m += sprintf(map + m, "thing { x = %d.%03d; y = %d.0; angle = %d; type = %d; "
+               "skill1 = true; skill2 = true; skill3 = true; skill4 = true; "
+               "skill5 = true; single = true; }\n",
+               132 + at / 1000, at % 1000, 4 + k % 50 * 5, k * 45 % 360, body[k % 6]);
+      }
 #define P32(x) do { v = (uint32_t)(x); memcpy(nodes + n, &v, 4); n += 4; } while (0)
 #define P16(x) do { uint16_t w16 = (uint16_t)(x); memcpy(nodes + n, &w16, 2); n += 2; } while (0)
       memcpy(nodes, "XGLN", 4); n = 4;

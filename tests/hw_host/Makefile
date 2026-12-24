@@ -73,6 +73,10 @@ PORTAL_FAR   ?= 2
 # to end one half's window where the other's begins.
 HORIZON_ARGS ?= bar=0 far=2 holes=40 solid=5
 PORTAL_PRESS ?= 3@100,8@140,8@180,8@220
+# more bodies than there used to be room for: what comes after them, the
+# weapon and the status bar, is there all the same.  Bodies as near to each
+# other as these differ from software's in which is in front, here and there
+CROWD_FAR  ?= 20
 # still, then on the way and arrived: a 3D floor down, deep water up over
 # the view
 SLAB_PRESS ?= $(PORTAL_PRESS),8@400
@@ -346,6 +350,17 @@ check: all
 	         || { cat check.log; echo "FAILED: $$r does not keep $$m in the store"; exit 1; }; \
 	   done; \
 	done; \
+	./hw_host mkcrowd=check_crowd.wad; \
+	printf '%s\n%s\n' "$(abspath $(IWAD))" check_crowd.wad > check_crowd.m3u; \
+	./hw_host $(CORE) check_crowd.m3u frames=402 dump=400 out=check_bsw $(SAME) press=$(PORTAL_PRESS) \
+	   prboom-renderer=software >/dev/null 2>check.log \
+	   || { cat check.log; echo "FAILED: software reference, a crowd"; exit 1; }; \
+	for r in gl1 arb2 es2 es3 es31 vulkan; do \
+	   VK_ICD_FILENAMES=$(LVP) ./hw_host $(CORE) check_crowd.m3u frames=402 dump=400 out=check_bcmp \
+	      $(SAME) press=$(PORTAL_PRESS) prboom-renderer=$$r misses=0 against=check_bsw \
+	      bar=0 far=$(CROWD_FAR) holes=6 solid=400 2>check.log >check_cmp.txt \
+	      || { grep '^against' check_cmp.txt; cat check.log; echo "FAILED: $$r, a crowd"; exit 1; }; \
+	done; \
 	./hw_host mkportal=check_portal.wad; \
 	printf '%s\n%s\n' "$(abspath $(IWAD))" check_portal.wad > check_portal.m3u; \
 	./hw_host $(CORE) check_portal.m3u frames=402 dump=400 out=check_psw $(SAME) press=$(PORTAL_PRESS) \
@@ -603,7 +618,8 @@ clean:
 	   check_lights.wad check_lights.m3u check_glow.wad check_glow.m3u \
 	   check_vox.wad check_vox.m3u check_portal.wad check_portal.m3u check_slope.wad check_slope.m3u \
 	   check_slab.wad check_slab.m3u check_water.wad check_water.m3u \
+	   check_crowd.wad check_crowd.m3u \
 	   check_horizon.wad check_horizon.m3u
-	rm -rf check_wine check_sink check_dim check_invuln check_cmap check_hz check_nopnames check_lights check_glow check_vox check_portal check_horizon check_slope check_slab check_water
+	rm -rf check_wine check_sink check_dim check_invuln check_cmap check_hz check_nopnames check_lights check_glow check_vox check_portal check_horizon check_slope check_slab check_water check_crowd
 
 .PHONY: all check check-d3d check-deko3d check-deko3d-san clean

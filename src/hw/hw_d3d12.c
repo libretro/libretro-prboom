@@ -122,7 +122,8 @@ static struct
    UINT64 fence_next;
    dx12_slot_t slot[DX12_SLOTS];
    unsigned cur, nslots, frame;
-   unsigned cap_v, cap_i;
+   unsigned cap_v, cap_i, cap_s;
+   ID3D12Resource *store;     /* vertices kept from frame to frame */
    dx12_tex_t *tex;
    unsigned ntex, tex_cap;
    ID3D12Heap **heaps;
@@ -612,6 +613,7 @@ static void dx12_deinit(void)
          ID3D12Fence_SetEventOnCompletion(dx.fence, v, NULL);
    }
    dx12_tex_reset();
+   dx12_bury(dx.store);
    for (i = 0; i < DX12_SLOTS; i++)
    {
       dx12_slot_t *s = &dx.slot[i];
@@ -769,11 +771,25 @@ static void dx12_tex_update(unsigned tex, const unsigned char *rgba,
       dx12_queue_copy(tex, rgba, y0, rows);
 }
 
-static int dx12_set_capacity(unsigned nv, unsigned ni)
+static int dx12_set_capacity(unsigned nv, unsigned ni, unsigned ns)
 {
    unsigned i;
    dx.cap_v = nv;
    dx.cap_i = ni;
+   dx.cap_s = ns;
+   dx12_bury(dx.store);
+   dx.store = NULL;
+   if (ns)
+   {
+      D3D12_HEAP_PROPERTIES hp;
+      D3D12_RESOURCE_DESC rd;
+      memset(&hp, 0, sizeof(hp));
+      hp.Type = D3D12_HEAP_TYPE_DEFAULT;
+      dx12_buffer_desc(&rd, (UINT64)ns * sizeof(hw_vertex_t));
+      if (FAILED(ID3D12Device_CreateCommittedResource(dx.dev, &hp, D3D12_HEAP_FLAG_NONE, &rd,
+                  D3D12_RESOURCE_STATE_COMMON, NULL, &dx12_IID_ID3D12Resource, (void **)&dx.store)))
+         return 0;
+   }
    for (i = 0; i < DX12_SLOTS; i++)
       if (dx.slot[i].made && !dx12_slot_streams(&dx.slot[i]))
          return 0;
@@ -842,7 +858,7 @@ static void dx12_frame_end(const hw_frame_t *f)
    D3D12_CPU_DESCRIPTOR_HANDLE rtv = dx12_cpu(dx.rtv_heap, dx.rtv_size, dx.cur * 2);
    D3D12_CPU_DESCRIPTOR_HANDLE mvv = dx12_cpu(dx.rtv_heap, dx.rtv_size, dx.cur * 2 + 1);
    D3D12_CPU_DESCRIPTOR_HANDLE dsv = dx12_cpu(dx.dsv_heap, dx.dsv_size, dx.cur);
-   D3D12_VERTEX_BUFFER_VIEW vbv;
+   D3D12_VERTEX_BUFFER_VIEW vbv, sbv;
    D3D12_INDEX_BUFFER_VIEW ibv;
    D3D12_VIEWPORT vp;
    D3D12_RECT sc;
@@ -851,7 +867,7 @@ static void dx12_frame_end(const hw_frame_t *f)
    D3D12_GPU_VIRTUAL_ADDRESS cb = ID3D12Resource_GetGPUVirtualAddress(s->cb.res);
    ID3D12CommandList *lists[1];
    unsigned i;
-   int last_state = -1, last_view = -1, st, view;
+   int last_state = -1, last_view = -1, last_store = 0, st, view;
    unsigned last_tex = 0;
    int upscale = f->upscale && hw_upscaler;
 
@@ -918,6 +934,16 @@ static void dx12_frame_end(const hw_frame_t *f)
    ibv.SizeInBytes = dx.cap_i * 4;
    ibv.Format = DXGI_FORMAT_R32_UINT;
    ID3D12GraphicsCommandList_IASetVertexBuffers(list, 0, 1, &vbv);
+   memset(&sbv, 0, sizeof(sbv));
+   if (dx.store)
+   {
+      /* a buffer is back in the common state at the start of a list */
+      dx12_transition(list, dx.store, D3D12_RESOURCE_STATE_COMMON,
+            D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER);
+      sbv.BufferLocation = ID3D12Resource_GetGPUVirtualAddress(dx.store);
+      sbv.SizeInBytes    = dx.cap_s * (UINT)sizeof(hw_vertex_t);
+      sbv.StrideInBytes  = sizeof(hw_vertex_t);
+   }
    ID3D12GraphicsCommandList_IASetIndexBuffer(list, &ibv);
    sc.left = sc.top = 0;
    sc.right = (LONG)f->width;
@@ -961,8 +987,25 @@ static void dx12_frame_end(const hw_frame_t *f)
                   (unsigned)(((t->flags & HW_TEX_LINEAR) ? 2 : 0) + ((t->flags & HW_TEX_REPEAT) ? 1 : 0))));
          last_tex = b->tex;
       }
+      if (b->store != last_store)
+      {
+         ID3D12GraphicsCommandList_IASetVertexBuffers(list, 0, 1, b->store ? &sbv : &vbv);
+         last_store = b->store;
+      }
       if (last_tex)
          ID3D12GraphicsCommandList_DrawIndexedInstanced(list, b->num_indices, 1, b->first_index, 0, 0);
+   }
+
+   if (f->num_keeps && dx.store)
+   {
+      /* what the frame leaves in the store, from its stream */
+      dx12_transition(list, dx.store, D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER,
+            D3D12_RESOURCE_STATE_COPY_DEST);
+      for (i = 0; i < f->num_keeps; i++)
+         ID3D12GraphicsCommandList_CopyBufferRegion(list, dx.store,
+               (UINT64)f->keeps[i].to * sizeof(hw_vertex_t), s->vb.res,
+               (UINT64)f->keeps[i].from * sizeof(hw_vertex_t),
+               (UINT64)f->keeps[i].count * sizeof(hw_vertex_t));
    }
 
    dx12_transition(list, s->color, D3D12_RESOURCE_STATE_RENDER_TARGET, dx.iface->required_state);
@@ -1031,7 +1074,7 @@ static void dx12_frame_end(const hw_frame_t *f)
 const hw_backend_t hw_backend_d3d12 =
 {
    "Direct3D 12",
-   HW_CAP_DEPTH_ZERO_ONE | HW_CAP_NPOT_REPEAT | HW_CAP_UPSCALER,
+   HW_CAP_DEPTH_ZERO_ONE | HW_CAP_NPOT_REPEAT | HW_CAP_UPSCALER | HW_CAP_STORE,
    dx12_init,
    dx12_deinit,
    dx12_tex_create,

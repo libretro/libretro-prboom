@@ -102,7 +102,22 @@ list of batches; a renderer (`hw_gl.c`, `hw_vk.c`, `hw_d3d9.c`,
   hands the palette over when the renderer changes. The lane holds the
   rows sent through a stretch with flashes to 1 a frame.
 - **A frame's list is put in order in storage sized with the streams**
-  (`hw_prim_sort`). The C library's `qsort` may allocate.
+  (`hw_prim_sort`). The C library's `qsort` may allocate. Prims that do
+  not blend are strung together by key first (`hw_prim_string`), and a
+  string sorts as one.
+- **Walls and planes that hold still are drawn from the store**, vertices
+  the renderer keeps from frame to frame (`HW_CAP_STORE`). A subsector is
+  made once, both sides of each surface, on the second frame it is found
+  unchanged, and drawn from there until a count of what it was made from
+  moves on (`keep_visit`: its sectors' shape and look; `keep_sides`: its
+  segs). **Anything new that `hw_seg`, `hw_wall` or `hw_plane` reads must
+  be in those counts**, or turn the store off (`HW_KeepBegin`) or the
+  subsector away (`odd`), as slopes, 3D floors, deep water, portals,
+  polyobjects, dynamic lights, glow, a gun's flash and colormaps do. A
+  frame writes the store only by copies from its own stream, made on the
+  GPU after its draws, so no frame in flight sees it change and nothing
+  waits. The lane draws the demos with and without it and the frames must
+  be the same.
 - **What the view sees goes on the automap.** `hw_seg_clip` sets
   `ML_MAPPED` as the software renderer's wall drawing does.
 - **The floor is one mesh, and the walls stand on it.** A subsector's

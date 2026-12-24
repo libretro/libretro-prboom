@@ -211,7 +211,8 @@ static void dx9_tex_update(unsigned tex, const unsigned char *rgba,
    DX9_UNLOCK();
 }
 
-static int dx9_set_capacity(unsigned nv, unsigned ni)
+/* no store: Direct3D 9 has no copy from one vertex buffer to another */
+static int dx9_set_capacity(unsigned nv, unsigned ni, unsigned ns)
 {
    int ok;
    DX9_LOCK();

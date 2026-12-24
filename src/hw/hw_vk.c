@@ -47,7 +47,7 @@
    VKF(vkAllocateDescriptorSets) VKF(vkUpdateDescriptorSets) \
    VKF(vkCreateCommandPool) VKF(vkDestroyCommandPool) VKF(vkResetCommandPool) \
    VKF(vkAllocateCommandBuffers) VKF(vkBeginCommandBuffer) VKF(vkEndCommandBuffer) \
-   VKF(vkCmdPipelineBarrier) VKF(vkCmdCopyBufferToImage) VKF(vkCmdBeginRenderPass) \
+   VKF(vkCmdPipelineBarrier) VKF(vkCmdCopyBufferToImage) VKF(vkCmdCopyBuffer) VKF(vkCmdBeginRenderPass) \
    VKF(vkCmdEndRenderPass) VKF(vkCmdBindPipeline) VKF(vkCmdBindVertexBuffers) \
    VKF(vkCmdBindIndexBuffer) VKF(vkCmdBindDescriptorSets) VKF(vkCmdSetViewport) \
    VKF(vkCmdSetScissor) VKF(vkCmdDrawIndexed) VKF(vkCmdDraw) VKF(vkQueueSubmit) \
@@ -149,6 +149,7 @@ static struct
    vk_slot_t slot[VK_SLOTS];
    unsigned cur, nslots;
    unsigned cap_v, cap_i;
+   vk_buf_t store;            /* vertices kept from frame to frame */
    vk_tex_t *tex;
    unsigned ntex, tex_cap;
    VkDeviceMemory *blocks;
@@ -251,7 +252,8 @@ static int vk_mem_type(uint32_t bits, VkMemoryPropertyFlags want, uint32_t *out)
    return 0;
 }
 
-static int vk_buf_make(vk_buf_t *b, VkDeviceSize size, VkBufferUsageFlags usage)
+/* mapped for the CPU to write, or, with `gpu`, the GPU's own */
+static int vk_buf_make(vk_buf_t *b, VkDeviceSize size, VkBufferUsageFlags usage, int gpu)
 {
    VkBufferCreateInfo bi;
    VkMemoryRequirements req;
@@ -268,15 +270,17 @@ static int vk_buf_make(vk_buf_t *b, VkDeviceSize size, VkBufferUsageFlags usage)
    memset(&ai, 0, sizeof(ai));
    ai.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
    ai.allocationSize = req.size;
-   if (!vk_mem_type(req.memoryTypeBits,
-            VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
+   if (!vk_mem_type(req.memoryTypeBits, gpu ? VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT
+            : VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
             &ai.memoryTypeIndex)
          || qvkAllocateMemory(vk.dev, &ai, NULL, &b->mem) != VK_SUCCESS)
       return 0;
    qvkBindBufferMemory(vk.dev, b->buf, b->mem, 0);
+   b->size = size;
+   if (gpu)
+      return 1;
    if (qvkMapMemory(vk.dev, b->mem, 0, VK_WHOLE_SIZE, 0, &b->map) != VK_SUCCESS)
       return 0;
-   b->size = size;
    return 1;
 }
 
@@ -602,8 +606,9 @@ static int vk_slot_streams(vk_slot_t *s)
 {
    if (s->vb.buf) vk_buf_bury(&s->vb);
    if (s->ib.buf) vk_buf_bury(&s->ib);
-   return vk_buf_make(&s->vb, (VkDeviceSize)vk.cap_v * sizeof(hw_vertex_t), VK_BUFFER_USAGE_VERTEX_BUFFER_BIT)
-       && vk_buf_make(&s->ib, (VkDeviceSize)vk.cap_i * 4, VK_BUFFER_USAGE_INDEX_BUFFER_BIT);
+   return vk_buf_make(&s->vb, (VkDeviceSize)vk.cap_v * sizeof(hw_vertex_t),
+            VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT, 0)
+       && vk_buf_make(&s->ib, (VkDeviceSize)vk.cap_i * 4, VK_BUFFER_USAGE_INDEX_BUFFER_BIT, 0);
 }
 
 static int vk_slot_make(vk_slot_t *s)
@@ -630,7 +635,7 @@ static int vk_slot_make(vk_slot_t *s)
    ai.commandBufferCount = 1;
    if (qvkAllocateCommandBuffers(vk.dev, &ai, &s->cmd) != VK_SUCCESS)
       return 0;
-   if (!vk_buf_make(&s->ubo, VK_UBO_STRIDE * VK_UBO_BLOCKS, VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT))
+   if (!vk_buf_make(&s->ubo, VK_UBO_STRIDE * VK_UBO_BLOCKS, VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT, 0))
       return 0;
    s->ubo_set = vk_set_alloc(vk.fixed_pool, vk.set_ubo);
    bi.buffer = s->ubo.buf;
@@ -818,6 +823,7 @@ static void vk_deinit(void)
    if (vk.iface)
       vk.iface->unlock_queue(vk.iface->handle);
    vk_tex_reset();
+   vk_buf_bury(&vk.store);
    for (i = 0; i < VK_SLOTS; i++)
    {
       vk_slot_t *s = &vk.slot[i];
@@ -873,7 +879,7 @@ static void *vk_stage_alloc(VkDeviceSize size, VkBuffer *buf, VkDeviceSize *offs
       {
          vk.stages = (vk_stage_t *)vk_grow(vk.stages, &vk.stage_cap, vk.num_stages + 1, sizeof(vk_stage_t));
          st = &vk.stages[vk.num_stages];
-         if (!vk_buf_make(&st->b, size > VK_STAGE_SIZE ? size : VK_STAGE_SIZE, VK_BUFFER_USAGE_TRANSFER_SRC_BIT))
+         if (!vk_buf_make(&st->b, size > VK_STAGE_SIZE ? size : VK_STAGE_SIZE, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, 0))
             return NULL;
          vk.num_stages++;
       }
@@ -1004,9 +1010,14 @@ static void vk_tex_update(unsigned tex, const unsigned char *rgba,
       vk_queue_copy(tex, rgba, y0, rows);
 }
 
-static int vk_set_capacity(unsigned nv, unsigned ni)
+static int vk_set_capacity(unsigned nv, unsigned ni, unsigned ns)
 {
    unsigned i;
+   if (vk.store.buf)
+      vk_buf_bury(&vk.store);
+   if (ns && !vk_buf_make(&vk.store, (VkDeviceSize)ns * sizeof(hw_vertex_t),
+            VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT, 1))
+      return 0;
    vk.cap_v = nv;
    vk.cap_i = ni;
    for (i = 0; i < VK_SLOTS; i++)
@@ -1088,6 +1099,41 @@ static float vk_alpha_ref(int state)
    return 0.0f;
 }
 
+/* What the frame leaves in the store.  The frames before it on the
+ * queue have read the store once the first barrier is past, and those
+ * after it read what is written here. */
+static void vk_store_copies(VkCommandBuffer cmd, VkBuffer from, const hw_keep_t *k, unsigned n)
+{
+   VkBufferMemoryBarrier b;
+   VkBufferCopy r[64];
+   memset(&b, 0, sizeof(b));
+   b.sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER;
+   b.srcAccessMask = 0;
+   b.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+   b.srcQueueFamilyIndex = b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+   b.buffer = vk.store.buf;
+   b.size   = VK_WHOLE_SIZE;
+   qvkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_VERTEX_INPUT_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
+         0, 0, NULL, 1, &b, 0, NULL);
+   while (n)
+   {
+      unsigned i, m = n < 64 ? n : 64;
+      for (i = 0; i < m; i++)
+      {
+         r[i].srcOffset = (VkDeviceSize)k[i].from  * sizeof(hw_vertex_t);
+         r[i].dstOffset = (VkDeviceSize)k[i].to    * sizeof(hw_vertex_t);
+         r[i].size      = (VkDeviceSize)k[i].count * sizeof(hw_vertex_t);
+      }
+      qvkCmdCopyBuffer(cmd, from, vk.store.buf, m, r);
+      k += m;
+      n -= m;
+   }
+   b.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+   b.dstAccessMask = VK_ACCESS_VERTEX_ATTRIBUTE_READ_BIT;
+   qvkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_VERTEX_INPUT_BIT,
+         0, 0, NULL, 1, &b, 0, NULL);
+}
+
 static void vk_frame_end(const hw_frame_t *f)
 {
    vk_slot_t *s = &vk.slot[vk.cur];
@@ -1100,7 +1146,7 @@ static void vk_frame_end(const hw_frame_t *f)
    VkDeviceSize zero = 0;
    VkSubmitInfo si;
    unsigned i;
-   int last_state = -1, last_view = -1;
+   int last_state = -1, last_view = -1, last_store = 0;
    unsigned last_tex = 0;
    int st, view;
 
@@ -1209,10 +1255,17 @@ static void vk_frame_end(const hw_frame_t *f)
                &vk.tex[b->tex - 1].set, 0, NULL);
          last_tex = b->tex;
       }
+      if (b->store != last_store)
+      {
+         qvkCmdBindVertexBuffers(cmd, 0, 1, b->store ? &vk.store.buf : &s->vb.buf, &zero);
+         last_store = b->store;
+      }
       if (last_tex)
          qvkCmdDrawIndexed(cmd, b->num_indices, 1, b->first_index, 0, 0);
    }
    qvkCmdEndRenderPass(cmd);
+   if (f->num_keeps)
+      vk_store_copies(cmd, s->vb.buf, f->keeps, f->num_keeps);
 
    if (f->upscale && hw_upscaler)
    {
@@ -1295,7 +1348,8 @@ static void vk_frame_end(const hw_frame_t *f)
 const hw_backend_t hw_backend_vk =
 {
    "Vulkan",
-   HW_CAP_CLIP_Y_DOWN | HW_CAP_DEPTH_ZERO_ONE | HW_CAP_NPOT_REPEAT | HW_CAP_UPSCALER,
+   HW_CAP_CLIP_Y_DOWN | HW_CAP_DEPTH_ZERO_ONE | HW_CAP_NPOT_REPEAT | HW_CAP_UPSCALER
+      | HW_CAP_STORE,
    vk_init,
    vk_deinit,
    vk_tex_create,

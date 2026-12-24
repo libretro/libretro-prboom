@@ -73,6 +73,13 @@ UI_FRAMES ?= 610
 FLASH_FRAMES ?= 1100
 FLASH_DUMP   ?= 1018,1022
 FLASH_FAR    ?= 14
+# walls and planes come from vertices the renderer keeps while nothing
+# about them changes: the same frames, to the pixel, as from a context
+# with no way to keep them, through doors, lifts, switches and lights.  A
+# frame of the demos has some 60 subsectors in view that hold still.
+STORE_FRAMES ?= 1700
+STORE_DUMP   ?= $(shell seq -s, 260 50 1690)
+STORE_KEPT   ?= 40
 UI_DUMP   ?= 430,470,530,600
 UI_PRESS  ?= 3@100,8@140,8@180,8@220,8@260,3@400,3@440,2@500,2@560
 SAME      := "prboom-color_format=24bits (truecolor)" prboom-resolution=640x400
@@ -132,6 +139,19 @@ check: all
 	      against=check_sw bar=0 far=5 holes=6 rows=40 drawn=160 2>check.log >check_cmp.txt \
 	      || { grep '^against' check_cmp.txt; cat check.log; echo "FAILED: $$r against the software renderer"; exit 1; }; \
 	   grep -c '^against' check_cmp.txt | grep -q '^5$$' || { echo "FAILED: $$r compared too few frames"; exit 1; }; \
+	done; \
+	for w in store nostore; do \
+	   x="kept=$(STORE_KEPT)"; [ $$w = store ] || x="without=glCopyBufferSubData"; \
+	   ./hw_host $(CORE) $(IWAD) frames=$(STORE_FRAMES) dump=$(STORE_DUMP) out=check_$$w $(SAME) \
+	      prboom-renderer=es3 prboom-render_threads=4 misses=0 $$x 2>check.log >check_$$w.txt \
+	      || { cat check.log; echo "FAILED: ES3, $$w"; exit 1; }; \
+	done; \
+	grep -q '^prboom: store:' check.log && { echo "FAILED: the run without a store had one"; exit 1; }; \
+	cmp check_store.txt check_nostore.txt || { echo "FAILED: frames drawn from the store are not those drawn without it"; exit 1; }; \
+	for r in arb2 es2 es31 vulkan; do \
+	   VK_ICD_FILENAMES=$(LVP) ./hw_host $(CORE) $(IWAD) frames=900 $(SAME) prboom-renderer=$$r \
+	      misses=0 kept=$(STORE_KEPT) 2>check.log >/dev/null \
+	      || { cat check.log; echo "FAILED: $$r drew too little from the store"; exit 1; }; \
 	done; \
 	./hw_host mklights=check_lights.wad; \
 	printf '%s\n%s\n' "$(abspath $(IWAD))" check_lights.wad > check_lights.m3u; \
@@ -229,8 +249,9 @@ check-d3d: hw_host_d3d.exe
 	$(D3DHOST) out=check_dsw prboom-renderer=software >check_cmp.txt 2>check.log \
 	   || { cat check.log; echo "FAILED: software reference under Wine"; exit 1; }; \
 	for r in $(D3DS); do \
+	   k="kept=$(STORE_KEPT)"; [ $$r = d3d9 ] && k=; \
 	   $(D3DHOST) out=check_dcmp prboom-renderer=$$r prboom-render_threads=4 \
-	      misses=0 against=check_dsw bar=0 far=5 holes=6 rows=40 drawn=160 >check_cmp.txt 2>check.log \
+	      misses=0 against=check_dsw bar=0 far=5 holes=6 rows=40 drawn=160 $$k >check_cmp.txt 2>check.log \
 	      || { grep '^against' check_cmp.txt; cat check.log; echo "FAILED: $$r"; exit 1; }; \
 	   grep -c '^against' check_cmp.txt | grep -q '^3$$' || { cat check.log; echo "FAILED: $$r compared too few frames"; exit 1; }; \
 	   grep 'renderer, ' check.log || true; grep '^against' check_cmp.txt; \

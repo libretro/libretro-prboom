@@ -37,7 +37,32 @@ typedef struct hw_prim
    unsigned char view;
    float order;             /* translucent: distance; 2D: sequence */
    unsigned key_hi, key_lo; /* where it sorts, made when the frame is gathered */
+   struct hw_prim *next;    /* the next with the same key, or NULL */
 } hw_prim_t;
+
+#define HW_KEEP_CTX 17         /* contexts that may build */
+#define HW_IN_STORE 0x80000000u  /* in hw_prim_t.first: of the store */
+
+/* A prim kept from frame to frame: seen from the side of the point p
+ * that n points to. */
+typedef struct hw_kprim
+{
+   unsigned texref;
+   unsigned first;
+   unsigned short count;
+   unsigned short state;
+   float px, py, pz, nx, ny, nz;
+   float ox, oy;            /* where its distance is taken, when it blends */
+} hw_kprim_t;
+
+/* a subsector whose prims were made to be kept, this frame */
+typedef struct hw_built
+{
+   int sub;
+   unsigned serial;
+   unsigned v0, nv;         /* its vertices in the stream */
+   unsigned k0, nk;         /* its prims in the slice's kp */
+} hw_built_t;
 
 /* one per thread that builds: its slice of the frame's vertex stream */
 typedef struct hw_ctx
@@ -49,6 +74,14 @@ typedef struct hw_ctx
    unsigned spills;
    float seq;
    int view;                /* the view its scene prims draw in */
+   /* prims being made to keep go here and not to prims */
+   int keeping, keep_failed;
+   hw_kprim_t face;         /* what the next of them is seen from */
+   hw_kprim_t *kp;
+   unsigned nkp, kpcap;
+   hw_built_t *built;
+   unsigned nbuilt, builtcap;
+   unsigned kept_drawn;     /* subsectors, from the store */
 } hw_ctx_t;
 
 typedef struct hw_view
@@ -97,6 +130,15 @@ void HW_TexSize(unsigned texref, float *w, float *h); /* any thread */
 void HW_TintForPalette(int pal, float rgba[4]);
 
 /* hw_scene.c */
+/* The level's walls and planes in the renderer's store: how many
+ * vertices it wants, whether this frame may use it (set before the first
+ * collect), and what the frame made for it, gathered once the scenes are
+ * built. */
+unsigned HW_KeepSize(void);
+void HW_KeepBegin(hw_ctx_t *c, int nctx, int on);
+unsigned HW_KeepGather(hw_ctx_t *c, int nctx, const hw_keep_t **list);
+/* subsectors drawn from the store and made anew, for the test hosts */
+extern unsigned hw_keep_drawn, hw_keep_made;
 void HW_SceneLevel(void);
 void HW_SceneFree(void);
 /* main thread: what is in view */

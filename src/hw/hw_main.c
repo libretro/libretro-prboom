@@ -35,7 +35,7 @@
 #define M_PI 3.14159265358979323846
 #endif
 
-#define HW_MAX_SLICES 16
+#define HW_MAX_SLICES (HW_KEEP_CTX - 1)
 #define HW_NEAR 4.0f
 #define HW_FAR  65536.0f
 /* the software screen's "nothing drawn here" */
@@ -60,8 +60,8 @@ static int hw_upscaling;   /* the last frame's size was the upscaler's */
 static enum hw_renderer renderer = HW_R_SOFTWARE;
 static int context_up, level_pending, scene_ready;
 static int hw_scale = 1;
-static unsigned cap_v, cap_i;
-static hw_ctx_t ctx[HW_MAX_SLICES + 1];     /* 0: things, sky, 2D */
+static unsigned cap_v, cap_i, cap_store;
+static hw_ctx_t ctx[HW_KEEP_CTX];     /* 0: things, sky, 2D */
 static hw_prim_t *prim_store;
 static const hw_prim_t **prim_sorted, **prim_merge;
 static unsigned prim_cap;
@@ -156,6 +156,24 @@ hw_vertex_t *HW_Alloc(hw_ctx_t *c, unsigned texref, int state, int view,
 {
    hw_prim_t *p;
    hw_vertex_t *v;
+   if (c->keeping)
+   {
+      hw_kprim_t *k;
+      if (c->vcount + nverts > c->vcap || c->nkp == c->kpcap || nverts > 65535u)
+      {
+         c->keep_failed = 1;
+         return NULL;
+      }
+      k = &c->kp[c->nkp++];
+      *k = c->face;
+      k->texref = texref;
+      k->first  = c->vbase + c->vcount;
+      k->count  = (unsigned short)nverts;
+      k->state  = (unsigned short)state;
+      v = c->v + c->vcount;
+      c->vcount += nverts;
+      return v;
+   }
    if (c->vcount + nverts > c->vcap || c->nprims == c->pcap || nverts > 65535u)
    {
       c->spills++;
@@ -175,14 +193,15 @@ hw_vertex_t *HW_Alloc(hw_ctx_t *c, unsigned texref, int state, int view,
 
 /* --- capacity: an event ------------------------------------------------ */
 
-static int hw_set_capacity(unsigned nv)
+static int hw_set_capacity(unsigned nv, unsigned nstore)
 {
    unsigned ni = nv * 3u;
-   if (nv == cap_v && prim_store)
+   if (nv == cap_v && nstore == cap_store && prim_store)
       return 1;
-   if (!hw_be->set_capacity(nv, ni))
+   if (!hw_be->set_capacity(nv, ni, nstore))
       return 0;
    cap_v = nv;
+   cap_store = nstore;
    cap_i = ni;
    free(prim_store);
    free((void *)prim_sorted);
@@ -225,7 +244,7 @@ void HW_LevelLoaded(void)
    nv = (unsigned)numsegs * 16u + (unsigned)numsubsectors * 12u + 131072u;
    if (nv > 4u * 1024u * 1024u)
       nv = 4u * 1024u * 1024u;
-   hw_set_capacity(nv);
+   hw_set_capacity(nv, (hw_caps & HW_CAP_STORE) ? HW_KeepSize() : 0);
    reset_pending = 1;
 }
 
@@ -253,7 +272,7 @@ void HW_ContextReset(void)
    cap_v = 0;
    hw_overlay_free();
    HW_TexInit();
-   hw_set_capacity(131072u);
+   hw_set_capacity(131072u, 0);
    if ((hw_caps & HW_CAP_UPSCALER) && hw_environ)
    {
       const struct retro_hw_render_upscaler_interface *up = NULL;
@@ -287,6 +306,9 @@ void HW_Shutdown(void)
    else if (hw_be)
       hw_log("prboom: %s renderer: textures made on the draw path 0, stream spills 0\n",
             hw_be->name);
+   if (hw_be && (hw_caps & HW_CAP_STORE))
+      hw_log("prboom: store: %u subsectors drawn from it, %u made for it\n",
+            hw_keep_drawn, hw_keep_made);
    if (hw_be)
       hw_log("prboom: 2D layer: %u rows sent in %u frames, %u rows drawn\n",
             overlay_rows_sent, overlay_frames, overlay_rows_drawn);
@@ -636,6 +658,11 @@ void HW_RenderPlayerView(player_t *player)
          reset_pending = 1;
       px = hw_view.x; py = hw_view.y; pz = hw_view.z;
    }
+   /* Walls and planes come from the renderer's store while nothing about
+    * the view itself is in their vertices. */
+   HW_KeepBegin(ctx, HW_KEEP_CTX, cap_store && !hw_view.bake && !hw_view.fullbright
+         && !hw_view.extralight && hw_view.cm[0] == 255 && hw_view.cm[1] == 255
+         && hw_view.cm[2] == 255);
    HW_SceneCollect();
 
    /* A 3D skybox in view: the view keeps to the near part of the depth
@@ -782,6 +809,7 @@ void HW_RenderPlayerView(player_t *player)
       viewx = kx; viewy = ky; viewz = kz; viewangle = ka;
       hw_view = keep;
    }
+   frame.num_keeps = HW_KeepGather(ctx, HW_KEEP_CTX, &frame.keeps);
    ctx[0].seq = 1000.0f;
    HW_ScenePSprites(&ctx[0], 0.0f, 0.0f, (float)frame.vp_w, (float)frame.vp_h);
    scene_ready = 1;
@@ -1059,9 +1087,10 @@ static unsigned hw_order_bits(float order)
  * scene whole, then the view's opaque part, each portal's scene and its
  * window's seal, what the view blends over them all, and the 2D layer;
  * in each of those by state, and then what is blended from the back,
- * the 2D layer and the sky as they were drawn, and the rest by view and
- * texture. */
-static void hw_prim_key(hw_prim_t *p)
+ * the 2D layer and the sky as they were drawn, and the rest by view,
+ * where its vertices are, and texture.  1 when the key is one that many
+ * prims share. */
+static int hw_prim_key(hw_prim_t *p)
 {
    unsigned hi = ((unsigned)hw_prim_rank(p) << 16) | ((unsigned)p->state << 8);
    switch (p->state)
@@ -1075,11 +1104,50 @@ static void hw_prim_key(hw_prim_t *p)
          p->key_lo = hw_order_bits(p->order);
          break;
       default:
-         hi |= p->view;
+         p->key_hi = hi | p->view | ((p->first & HW_IN_STORE) ? 0x80u : 0u);
          p->key_lo = p->texref;
-         break;
+         return 1;
    }
    p->key_hi = hi;
+   return 0;
+}
+
+/* What is not blended draws in any order within its key, so prims of one
+ * key are strung together as they come and sorted as one.  The table
+ * finds the string a key has; with no place in it for a new one a prim
+ * is sorted by itself. */
+#define HW_STRINGS 4096u          /* a power of two */
+static struct
+{
+   unsigned frame;
+   hw_prim_t *first, *last;
+} prim_string[HW_STRINGS];
+static unsigned string_frame, string_count;
+
+/* 1 when the prim starts a string, or is one */
+static int hw_prim_string(hw_prim_t *p)
+{
+   unsigned h = (p->key_lo * 2654435761u) ^ (p->key_hi * 40503u);
+   h ^= h >> 15;
+   for (;; h++)
+   {
+      h &= HW_STRINGS - 1u;
+      if (prim_string[h].frame != string_frame)
+      {
+         if (string_count == HW_STRINGS / 2u)
+            return 1;
+         string_count++;
+         prim_string[h].frame = string_frame;
+         prim_string[h].first = prim_string[h].last = p;
+         return 1;
+      }
+      if (prim_string[h].first->key_lo == p->key_lo && prim_string[h].first->key_hi == p->key_hi)
+      {
+         prim_string[h].last->next = p;
+         prim_string[h].last       = p;
+         return 0;
+      }
+   }
 }
 
 static int hw_prim_cmp(const void *pa, const void *pb)
@@ -1122,7 +1190,8 @@ int HW_FinishFrame(const void *screen, unsigned width, unsigned height,
       unsigned pitch, unsigned *out_w, unsigned *out_h)
 {
    unsigned i, n = 0, ni = 0, nb = 0, nv = 0, slices;
-   static unsigned last_tex;
+   unsigned last_tex, last_ref;
+   const hw_prim_t *p;
 
    hw_frame_start();
    frame_started = 0;
@@ -1154,13 +1223,17 @@ int HW_FinishFrame(const void *screen, unsigned width, unsigned height,
 
    /* one list, in the order it draws */
    slices = HW_MAX_SLICES;
+   string_frame++;
+   string_count = 0;
    for (i = 0; i <= slices; i++)
    {
       unsigned k;
       for (k = 0; k < ctx[i].nprims; k++)
       {
-         hw_prim_key(&ctx[i].prims[k]);
-         prim_sorted[n++] = &ctx[i].prims[k];
+         hw_prim_t *p = &ctx[i].prims[k];
+         p->next = NULL;
+         if (!hw_prim_key(p) || hw_prim_string(p))
+            prim_sorted[n++] = p;
       }
       hw_stream_spills += ctx[i].spills;
       if (ctx[i].vcount)
@@ -1175,22 +1248,27 @@ int HW_FinishFrame(const void *screen, unsigned width, unsigned height,
    hw_prim_sort(prim_sorted, prim_merge, n);
 
    last_tex = 0;
-   for (i = 0; i < n; i++)
+   last_ref = ~0u;
+   for (i = 0, p = n ? prim_sorted[i++] : NULL; p;
+         p = p->next ? p->next : i < n ? prim_sorted[i++] : NULL)
    {
-      const hw_prim_t *p = prim_sorted[i];
       hw_batch_t *b = nb ? &batches[nb - 1] : NULL;
-      unsigned t, cnt = ((unsigned)p->count - 2u) * 3u;
+      unsigned t, cnt, first, store;
 
+      cnt   = ((unsigned)p->count - 2u) * 3u;
+      first = p->first & ~HW_IN_STORE;
+      store = p->first >> 31;
       if (ni + cnt > cap_i)
       {
          hw_stream_spills++;
          break;
       }
-      if (!b || b->state != p->state || b->view != p->view
-            || prim_sorted[i - 1]->texref != p->texref)
+      if (!b || b->state != p->state || b->view != p->view || b->store != store
+            || last_ref != p->texref)
       {
          if (nb == batch_cap)
             break;
+         last_ref = p->texref;
          if (p->texref == HW_TEX_OVERLAY)
             last_tex = overlay_tex;
          else if (p->texref == HW_TEX_WHITE)
@@ -1201,14 +1279,15 @@ int HW_FinishFrame(const void *screen, unsigned width, unsigned height,
          b->tex   = last_tex;
          b->state = p->state;
          b->view  = p->view;
+         b->store = (unsigned char)store;
          b->first_index = ni;
          b->num_indices = 0;
       }
       for (t = 1; t + 1 < p->count; t++)
       {
-         frame_i[ni++] = p->first;
-         frame_i[ni++] = p->first + t;
-         frame_i[ni++] = p->first + t + 1;
+         frame_i[ni++] = first;
+         frame_i[ni++] = first + t;
+         frame_i[ni++] = first + t + 1;
       }
       b->num_indices += cnt;
    }

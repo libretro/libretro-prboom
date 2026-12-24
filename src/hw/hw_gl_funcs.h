@@ -74,6 +74,8 @@ GLF(void, glDeleteVertexArrays, (GLsizei, const GLuint *))
 GLF(void *, glMapBufferRange, (GLenum, GLintptr, GLsizeiptr, GLbitfield))
 GLF(GLboolean, glUnmapBuffer, (GLenum))
 GLF(const GLubyte *, glGetStringi, (GLenum, GLuint))
+/* 3.1 */
+GLF(void, glCopyBufferSubData, (GLenum, GLenum, GLintptr, GLintptr, GLsizeiptr))
 /* buffer storage, sync */
 GLF(void, glBufferStorage, (GLenum, GLsizeiptr, const void *, GLbitfield))
 GLF(GLsync, glFenceSync, (GLenum, GLbitfield))

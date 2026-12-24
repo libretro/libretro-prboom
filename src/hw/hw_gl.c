@@ -98,6 +98,7 @@ typedef void         *GLsync;
 #define GL_ARRAY_BUFFER 0x8892
 #define GL_ELEMENT_ARRAY_BUFFER 0x8893
 #define GL_STREAM_DRAW 0x88E0
+#define GL_DYNAMIC_DRAW 0x88E8
 #define GL_FRAGMENT_SHADER 0x8B30
 #define GL_VERTEX_SHADER 0x8B31
 #define GL_COMPILE_STATUS 0x8B81
@@ -139,6 +140,7 @@ static struct
    hw_vertex_t *cpu_v;
    unsigned *cpu_i;
    unsigned cap_v, cap_i;
+   GLuint store;              /* vertices kept from frame to frame */
    gl_tex_t *tex;
    unsigned ntex, tex_cap;
    unsigned width, height;
@@ -474,16 +476,26 @@ static void gl_free_streams(void)
    }
    if (gl.core && gl.vao)
       qglBindVertexArray(0);
+   if (gl.store) qglDeleteBuffers(1, &gl.store);
+   gl.store = 0;
    free(gl.cpu_v); gl.cpu_v = NULL;
    free(gl.cpu_i); gl.cpu_i = NULL;
 }
 
-static int gl_set_capacity(unsigned nv, unsigned ni)
+static int gl_set_capacity(unsigned nv, unsigned ni, unsigned ns)
 {
    unsigned i;
    gl_free_streams();
    gl.cap_v = nv;
    gl.cap_i = ni;
+   if (ns)
+   {
+      qglGenBuffers(1, &gl.store);
+      qglBindBuffer(GL_ARRAY_BUFFER, gl.store);
+      qglBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)ns * (GLsizeiptr)sizeof(hw_vertex_t),
+            NULL, GL_DYNAMIC_DRAW);
+      qglBindBuffer(GL_ARRAY_BUFFER, 0);
+   }
    /* a core context has no element binding outside a vertex array object */
    if (gl.core)
       qglBindVertexArray(gl.vao);
@@ -746,12 +758,54 @@ static float gl_alpha_ref(int state)
    return 0.0f;
 }
 
+/* the vertices, from the array buffer bound, or from memory */
+static void gl_pointers(const hw_vertex_t *base)
+{
+   GLsizei stride = (GLsizei)sizeof(hw_vertex_t);
+   if (gl.mode == HW_R_GL1 || gl.mode == HW_R_ARB2)
+   {
+      qglVertexPointer(3, GL_FLOAT, stride, (const char *)base + offsetof(hw_vertex_t, x));
+      qglTexCoordPointer(2, GL_FLOAT, stride, (const char *)base + offsetof(hw_vertex_t, u));
+      qglColorPointer(4, GL_UNSIGNED_BYTE, stride, (const char *)base + offsetof(hw_vertex_t, r));
+      if (gl.mode == HW_R_ARB2)
+         qglVertexAttribPointer(6, 4, GL_UNSIGNED_BYTE, 0, stride, (const char *)base + offsetof(hw_vertex_t, light));
+      return;
+   }
+   qglVertexAttribPointer(0, 3, GL_FLOAT, 0, stride, (const char *)0 + offsetof(hw_vertex_t, x));
+   qglVertexAttribPointer(1, 2, GL_FLOAT, 0, stride, (const char *)0 + offsetof(hw_vertex_t, u));
+   qglVertexAttribPointer(2, 4, GL_UNSIGNED_BYTE, 1, stride, (const char *)0 + offsetof(hw_vertex_t, r));
+   qglVertexAttribPointer(3, 4, GL_UNSIGNED_BYTE, 1, stride, (const char *)0 + offsetof(hw_vertex_t, light));
+}
+
+/* what the frame leaves in the store, from its stream: on the GPU where
+ * the stream is there alone */
+static void gl_store_copies(const hw_keep_t *k, unsigned n)
+{
+   GLsizeiptr size = (GLsizeiptr)sizeof(hw_vertex_t);
+   unsigned i;
+   if (gl.cpu_v)
+   {
+      qglBindBuffer(GL_ARRAY_BUFFER, gl.store);
+      for (i = 0; i < n; i++)
+         qglBufferSubData(GL_ARRAY_BUFFER, (GLintptr)k[i].to * size, (GLsizeiptr)k[i].count * size,
+               gl.cpu_v + k[i].from);
+      return;
+   }
+   qglBindBuffer(0x8F36 /* GL_COPY_READ_BUFFER */, gl.vbo[gl.slot]);
+   qglBindBuffer(0x8F37 /* GL_COPY_WRITE_BUFFER */, gl.store);
+   for (i = 0; i < n; i++)
+      qglCopyBufferSubData(0x8F36, 0x8F37, (GLintptr)k[i].from * size, (GLintptr)k[i].to * size,
+            (GLsizeiptr)k[i].count * size);
+   qglBindBuffer(0x8F36, 0);
+   qglBindBuffer(0x8F37, 0);
+}
+
 static void gl_frame_end(const hw_frame_t *f)
 {
    const hw_vertex_t *base = NULL;
    const unsigned *ibase = NULL;
    unsigned i;
-   int last_state = -1, last_view = -1;
+   int last_state = -1, last_view = -1, last_store = 0;
    unsigned last_tex = 0;
    GLsizei stride = (GLsizei)sizeof(hw_vertex_t);
 
@@ -806,14 +860,11 @@ static void gl_frame_end(const hw_frame_t *f)
       qglEnableClientState(GL_VERTEX_ARRAY);
       qglEnableClientState(GL_TEXTURE_COORD_ARRAY);
       qglEnableClientState(GL_COLOR_ARRAY);
-      qglVertexPointer(3, GL_FLOAT, stride, (const char *)base + offsetof(hw_vertex_t, x));
-      qglTexCoordPointer(2, GL_FLOAT, stride, (const char *)base + offsetof(hw_vertex_t, u));
-      qglColorPointer(4, GL_UNSIGNED_BYTE, stride, (const char *)base + offsetof(hw_vertex_t, r));
+      gl_pointers(base);
       if (gl.mode == HW_R_ARB2)
       {
          /* a generic attribute no conventional array aliases */
          qglEnableVertexAttribArray(6);
-         qglVertexAttribPointer(6, 4, GL_UNSIGNED_BYTE, 0, stride, (const char *)base + offsetof(hw_vertex_t, light));
          qglEnable(GL_VERTEX_PROGRAM_ARB);
          qglEnable(GL_FRAGMENT_PROGRAM_ARB);
          qglBindProgramARB(GL_VERTEX_PROGRAM_ARB, gl.arb_vp);
@@ -841,10 +892,7 @@ static void gl_frame_end(const hw_frame_t *f)
       qglEnableVertexAttribArray(1);
       qglEnableVertexAttribArray(2);
       qglEnableVertexAttribArray(3);
-      qglVertexAttribPointer(0, 3, GL_FLOAT, 0, stride, (const char *)0 + offsetof(hw_vertex_t, x));
-      qglVertexAttribPointer(1, 2, GL_FLOAT, 0, stride, (const char *)0 + offsetof(hw_vertex_t, u));
-      qglVertexAttribPointer(2, 4, GL_UNSIGNED_BYTE, 1, stride, (const char *)0 + offsetof(hw_vertex_t, r));
-      qglVertexAttribPointer(3, 4, GL_UNSIGNED_BYTE, 1, stride, (const char *)0 + offsetof(hw_vertex_t, light));
+      gl_pointers(NULL);
    }
 
    for (i = 0; i < f->num_batches; i++)
@@ -895,9 +943,18 @@ static void gl_frame_end(const hw_frame_t *f)
          qglBindTexture(GL_TEXTURE_2D, gl.tex[b->tex - 1].name);
          last_tex = b->tex;
       }
+      if (b->store != last_store)
+      {
+         qglBindBuffer(GL_ARRAY_BUFFER, b->store ? gl.store : gl.vbo[gl.slot]);
+         gl_pointers(NULL);
+         last_store = b->store;
+      }
       qglDrawElements(GL_TRIANGLES, (GLsizei)b->num_indices, GL_UNSIGNED_INT,
             (const char *)ibase + (size_t)b->first_index * 4);
    }
+
+   if (f->num_keeps)
+      gl_store_copies(f->keeps, f->num_keeps);
 
    /* leave the context as a frontend expects to find it */
    qglDepthMask(1);
@@ -951,6 +1008,8 @@ static unsigned gl_caps(void)
       caps |= HW_CAP_VERTEX_LIGHT;
    if (gl.major >= (gl.es ? 3 : 2))
       caps |= HW_CAP_NPOT_REPEAT;
+   if (gl.mode != HW_R_GL1 && (!gl.core || qglCopyBufferSubData))
+      caps |= HW_CAP_STORE;
    return caps;
 }
 

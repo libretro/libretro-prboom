@@ -59,10 +59,21 @@ typedef struct hw_batch
 {
    unsigned tex;            /* renderer's handle, 0 is the white texture */
    unsigned short state;
-   unsigned short view;
+   unsigned char view;
+   unsigned char store;     /* 1: its indices are into the store */
    unsigned first_index;
    unsigned num_indices;
 } hw_batch_t;
+
+/* The store: vertices that stay with the renderer from frame to frame.
+ * Nothing writes it but the copies a frame ends with, each a run of the
+ * frame's own vertex stream.  They are made after the frame's draws and
+ * in line with them, so a frame draws from the store as the frame before
+ * it left it, and none that is still on the GPU sees it change. */
+typedef struct hw_keep
+{
+   unsigned from, to, count;      /* vertices: of the stream, of the store */
+} hw_keep_t;
 
 /* renderer capabilities the builder shapes its output to */
 #define HW_CAP_VERTEX_LIGHT   (1 << 0) /* no per-pixel light: bake it into the colour */
@@ -70,6 +81,7 @@ typedef struct hw_batch
 #define HW_CAP_DEPTH_ZERO_ONE (1 << 2) /* clip space z runs 0..1 */
 #define HW_CAP_NPOT_REPEAT    (1 << 3) /* a repeating texture may be any size */
 #define HW_CAP_UPSCALER       (1 << 4) /* depth and motion vectors can be handed over */
+#define HW_CAP_STORE          (1 << 5) /* has a store (hw_keep_t) */
 
 #define HW_TEX_REPEAT 1
 #define HW_TEX_LINEAR 2   /* the 2D layer when it is scaled by a fraction */
@@ -90,6 +102,8 @@ typedef struct hw_frame
     * that has to copy it */
    unsigned num_ranges;
    unsigned range_first[17], range_count[17];
+   const hw_keep_t *keeps;        /* into the store, after the draws */
+   unsigned num_keeps;
    /* temporal upscaler, when upscale is set: the previous frame's clip
     * position of a point is reproj * (this frame's clip position) */
    int upscale;
@@ -115,8 +129,9 @@ typedef struct hw_backend
          unsigned y0, unsigned rows);
    /* drop every texture: a new level */
    void (*tex_reset)(void);
-   /* size the streams; an event, never a frame */
-   int  (*set_capacity)(unsigned max_vertices, unsigned max_indices);
+   /* size the streams and the store; an event, never a frame */
+   int  (*set_capacity)(unsigned max_vertices, unsigned max_indices,
+         unsigned max_store);
    /* lend the frame's streams.  0: skip the frame. */
    int  (*frame_begin)(unsigned width, unsigned height,
          hw_vertex_t **vertices, unsigned **indices);

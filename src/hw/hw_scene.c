@@ -1601,6 +1601,9 @@ static void sub_split(unsigned child, const double *poly, int n, int depth)
    sub_split(node->children[1], back, nb, depth + 1);
 }
 
+static void keep_free(void);
+static void keep_level(int nctx);
+
 void HW_SceneFree(void)
 {
    free(sub_xy);       sub_xy = NULL; sub_xy_n = sub_xy_cap = 0;
@@ -1619,6 +1622,7 @@ void HW_SceneFree(void)
    free(split_xy);     split_xy = NULL; split_n = split_cap = 0;
    free(sub_count);    sub_count = NULL;
    free(sec_stamp);    sec_stamp = NULL;
+   keep_free();
    free(hw_vis_subs);  hw_vis_subs = NULL;
    free(hw_vis_things); hw_vis_things = NULL;
    vis_things_cap = 0;
@@ -1716,6 +1720,8 @@ void HW_SceneLevel(void)
             vs_sec[i] = -1;
       free(fill);
    }
+   if ((hw_caps & HW_CAP_STORE) && !(hw_caps & HW_CAP_VERTEX_LIGHT))
+      keep_level(HW_KEEP_CTX);
    if (numnodes > 0)
    {
       fixed_t all[4];
@@ -1729,6 +1735,379 @@ void HW_SceneLevel(void)
       nthings++;
    vis_things_cap = nthings * 2 + 4096;
    hw_vis_things  = (struct mobj_s **)malloc(sizeof(*hw_vis_things) * (size_t)vis_things_cap);
+}
+
+/* --- what is kept in the renderer's store ------------------------------ */
+
+/* A subsector's own walls and planes are made once, both sides of each,
+ * and drawn from the renderer's store until something they were made
+ * from changes.  What that is has a count that goes up with it: a
+ * sector's shape, for every sector around the subsector, its own
+ * sector's look, and its segs' sides.  The counts only rise, so their
+ * sum is the same only when nothing did.
+ *
+ * On the frame the sum changes the subsector is drawn as ever, and made
+ * to be kept on the next one that finds it still: a door on the move or
+ * a flickering light costs what it did, and the store is not written
+ * for it.  Slopes, 3D floors, deep water, portals and polyobjects are
+ * not kept, nor is anything on a frame whose vertices carry more than
+ * the level: dynamic lights and glow, a gun's flash, a colormap. */
+typedef struct
+{
+   fixed_t fh, ch, fx, fy, cx, cy;
+   int fpic, cpic, ftrans, ctrans;
+   int light, flight, clight;
+   int odd;                 /* 1: not kept, nor what is around it; 2: not kept */
+   unsigned shape, look;    /* counts */
+   unsigned stamp;
+} keep_sec_t;
+
+typedef struct
+{
+   fixed_t xo, yo;
+   int tt, bt, mt;          /* translated */
+   int flags;
+} keep_seg_t;
+
+typedef struct
+{
+   unsigned kept;           /* the sum its prims were made at, 0: none */
+   unsigned seen;           /* the sum it was last drawn at */
+   unsigned made;           /* the frame it was last drawn unkept in */
+   unsigned sum;            /* of its sectors' counts, as last collected */
+   unsigned sides;          /* its segs' count */
+   int odd;
+   unsigned first, cap;     /* its run of the store */
+   unsigned kfirst, kcap, nk;
+} keep_sub_t;
+
+#define KEEP_CTX_PRIMS 4096
+#define KEEP_CTX_BUILT 1024
+#define KEEP_COPIES    4096
+
+unsigned hw_keep_drawn, hw_keep_made;
+static keep_sec_t *keep_sec;
+static keep_seg_t *keep_seg;
+static keep_sub_t *keep_sub;
+static int        *dep_first, *dep_sec;
+static hw_kprim_t *keep_prims, *keep_kp;
+static hw_built_t *keep_built;
+static hw_keep_t  *keep_list;
+static unsigned keep_size, keep_used, keep_pcap, keep_pused;
+static unsigned keep_frame, keep_flushed;
+static int keep_on, keep_full;
+
+static void keep_free(void)
+{
+   free(keep_sec);   keep_sec = NULL;
+   free(keep_seg);   keep_seg = NULL;
+   free(keep_sub);   keep_sub = NULL;
+   free(dep_first);  dep_first = NULL;
+   free(dep_sec);    dep_sec = NULL;
+   free(keep_prims); keep_prims = NULL;
+   free(keep_kp);    keep_kp = NULL;
+   free(keep_built); keep_built = NULL;
+   free(keep_list);  keep_list = NULL;
+   keep_size = keep_used = keep_pcap = keep_pused = 0;
+   keep_on = keep_full = 0;
+}
+
+static void dep_add(int first, int *n, const sector_t *sec)
+{
+   int k, id;
+   if (!sec)
+      return;
+   id = (int)(sec - sectors);
+   for (k = first; k < *n; k++)
+      if (dep_sec[k] == id)
+         return;
+   dep_sec[(*n)++] = id;
+}
+
+/* the sectors each subsector's shape hangs on: its own, those behind its
+ * segs, and those that meet at their ends (hw_heights) */
+static void keep_level(int nctx)
+{
+   int i, k, e, q, n = 0;
+   size_t room = 1;
+
+   for (i = 0; i < numsubsectors; i++)
+   {
+      room++;
+      for (k = 0; k < subsectors[i].numlines; k++)
+      {
+         const seg_t *seg = &segs[subsectors[i].firstline + k];
+         room++;
+         for (e = 0; e < 2; e++)
+         {
+            int v = (int)((e ? seg->v2 : seg->v1) - vertexes);
+            if (v >= 0 && v < numvertexes)
+               room += (size_t)(vs_first[v + 1] - vs_first[v]);
+         }
+      }
+   }
+   keep_size  = (unsigned)numsegs * 24u + (unsigned)numsubsectors * 16u + 16384u;
+   keep_pcap  = (unsigned)numsegs * 4u + (unsigned)numsubsectors * 6u + 4096u;
+   keep_sec   = (keep_sec_t *)calloc((size_t)numsectors + 1, sizeof(*keep_sec));
+   keep_seg   = (keep_seg_t *)calloc((size_t)numsegs + 1, sizeof(*keep_seg));
+   keep_sub   = (keep_sub_t *)calloc((size_t)numsubsectors + 1, sizeof(*keep_sub));
+   dep_first  = (int *)calloc((size_t)numsubsectors + 1, sizeof(int));
+   dep_sec    = (int *)malloc(room * sizeof(int));
+   keep_prims = (hw_kprim_t *)malloc(sizeof(hw_kprim_t) * keep_pcap);
+   keep_kp    = (hw_kprim_t *)malloc(sizeof(hw_kprim_t) * KEEP_CTX_PRIMS * (size_t)nctx);
+   keep_built = (hw_built_t *)malloc(sizeof(hw_built_t) * KEEP_CTX_BUILT * (size_t)nctx);
+   keep_list  = (hw_keep_t *)malloc(sizeof(hw_keep_t) * KEEP_COPIES);
+   if (!keep_sec || !keep_seg || !keep_sub || !dep_first || !dep_sec || !keep_prims
+         || !keep_kp || !keep_built || !keep_list)
+   {
+      keep_free();
+      return;
+   }
+   for (i = 0; i < numsubsectors; i++)
+   {
+      dep_first[i] = n;
+      dep_add(dep_first[i], &n, subsectors[i].sector);
+      for (k = 0; k < subsectors[i].numlines; k++)
+      {
+         const seg_t *seg = &segs[subsectors[i].firstline + k];
+         dep_add(dep_first[i], &n, seg->backsector);
+         for (e = 0; e < 2; e++)
+         {
+            int v = (int)((e ? seg->v2 : seg->v1) - vertexes);
+            if (v < 0 || v >= numvertexes)
+               continue;
+            for (q = vs_first[v]; q < vs_first[v + 1]; q++)
+               if (vs_sec[q] >= 0)
+                  dep_add(dep_first[i], &n, &sectors[vs_sec[q]]);
+         }
+      }
+   }
+   dep_first[numsubsectors] = n;
+}
+
+unsigned HW_KeepSize(void) { return keep_size; }
+
+/* main thread, before the frame's first collect */
+void HW_KeepBegin(hw_ctx_t *c, int nctx, int on)
+{
+   int i;
+   keep_on = on && keep_sub && !R_DynLightsActive() && !u_glow_present && !u_glow_walls_present;
+   keep_frame++;
+   for (i = 0; i < nctx; i++)
+   {
+      c[i].keeping  = 0;
+      c[i].nkp      = 0;
+      c[i].nbuilt   = 0;
+      c[i].kept_drawn = 0;
+      c[i].kp       = keep_kp ? keep_kp + (size_t)i * KEEP_CTX_PRIMS : NULL;
+      c[i].built    = keep_built ? keep_built + (size_t)i * KEEP_CTX_BUILT : NULL;
+      c[i].kpcap    = keep_kp ? KEEP_CTX_PRIMS : 0;
+      c[i].builtcap = keep_built ? KEEP_CTX_BUILT : 0;
+   }
+   /* Runs outgrown and left behind have used the store up: it is filled
+    * again from the start, though not over and over for a level it is
+    * too small for. */
+   if (keep_on && keep_full && keep_frame - keep_flushed > 1024u)
+   {
+      for (i = 0; i < numsubsectors; i++)
+      {
+         keep_sub[i].kept = 0;
+         keep_sub[i].cap  = keep_sub[i].kcap = 0;
+      }
+      keep_used = keep_pused = 0;
+      keep_full = 0;
+      keep_flushed = keep_frame;
+   }
+}
+
+static const secportal_t *hw_portal(int secnum, int ceiling);
+static const lineportal_t *hw_line_portal(const seg_t *seg);
+
+/* main thread, as a subsector is collected: what its sectors add up to */
+static void keep_visit(int num)
+{
+   keep_sub_t *ks = &keep_sub[num];
+   int i;
+   ks->sum = 1;
+   ks->odd = 0;
+   for (i = dep_first[num]; i < dep_first[num + 1]; i++)
+   {
+      int id = dep_sec[i];
+      keep_sec_t *k = &keep_sec[id];
+      if (k->stamp != stamp)
+      {
+         const sector_t *s = &sectors[id];
+         sector_t tempsec;
+         int fl, cl, odd = 0, ft = s->floorpic, ct = s->ceilingpic;
+         k->stamp = stamp;
+         if (s->heightsec != -1 || s->floor_slope || s->ceiling_slope || s->ffloors)
+            odd = 1;
+         else if (hw_portal(id, 0) || hw_portal(id, 1))
+            odd = 2;
+         k->odd = odd;
+         if (odd == 1)
+            continue;
+         R_FakeFlat((sector_t *)s, &tempsec, &fl, &cl, FALSE);
+         if (ft != skyflatnum && !(ft & PL_SKYFLAT)) ft = flattranslation[ft];
+         if (ct != skyflatnum && !(ct & PL_SKYFLAT)) ct = flattranslation[ct];
+         if (k->fh != s->floorheight || k->ch != s->ceilingheight
+               || k->fpic != s->floorpic || k->cpic != s->ceilingpic)
+         {
+            k->fh   = s->floorheight; k->ch   = s->ceilingheight;
+            k->fpic = s->floorpic;    k->cpic = s->ceilingpic;
+            k->shape++;
+         }
+         if (k->ftrans != ft || k->ctrans != ct
+               || k->light != s->lightlevel || k->flight != fl || k->clight != cl
+               || k->fx != s->floor_xoffs   || k->fy != s->floor_yoffs
+               || k->cx != s->ceiling_xoffs || k->cy != s->ceiling_yoffs)
+         {
+            k->ftrans = ft; k->ctrans = ct;
+            k->light  = s->lightlevel; k->flight = fl; k->clight = cl;
+            k->fx = s->floor_xoffs;    k->fy = s->floor_yoffs;
+            k->cx = s->ceiling_xoffs;  k->cy = s->ceiling_yoffs;
+            k->look++;
+         }
+      }
+      if (i == dep_first[num])
+      {
+         /* its own sector is the first */
+         ks->sum += k->look;
+         ks->odd |= k->odd;
+      }
+      ks->odd |= k->odd & 1;
+      ks->sum += k->shape;
+   }
+}
+
+/* any thread: the subsector's segs, against what they were */
+static void keep_sides(const subsector_t *sub, keep_sub_t *ks)
+{
+   int i;
+   for (i = 0; i < sub->numlines; i++)
+   {
+      const seg_t *seg = &segs[sub->firstline + i];
+      const side_t *side = seg->sidedef;
+      const line_t *line = seg->linedef;
+      keep_seg_t *k = &keep_seg[sub->firstline + i];
+      int tt, bt, mt, flags;
+      if (seg->miniseg || !line || !side)
+         continue;
+      if (seg_po[sub->firstline + i] || (line_portals_active && hw_line_portal(seg)))
+         ks->odd = 2;
+      tt = texturetranslation[side->toptexture];
+      bt = texturetranslation[side->bottomtexture];
+      mt = texturetranslation[side->midtexture];
+      flags = (line->flags & (ML_DONTPEGTOP | ML_DONTPEGBOTTOM))
+         | ((int)line->translucent << 16) | ((int)line->alpha << 20);
+      if (k->xo != side->textureoffset || k->yo != side->rowoffset
+            || k->tt != tt || k->bt != bt || k->mt != mt || k->flags != flags)
+      {
+         k->xo = side->textureoffset; k->yo = side->rowoffset;
+         k->tt = tt; k->bt = bt; k->mt = mt; k->flags = flags;
+         ks->sides++;
+      }
+   }
+}
+
+/* any thread: those of n kept prims the view is on the right side of */
+static void keep_emit(hw_ctx_t *c, const hw_kprim_t *k, unsigned n)
+{
+   unsigned i;
+   for (i = 0; i < n; i++, k++)
+   {
+      hw_prim_t *p;
+      if ((hw_view.x - k->px) * k->nx + (hw_view.y - k->py) * k->ny
+            + (hw_view.z - k->pz) * k->nz <= 0.0f)
+         continue;
+      if (c->nprims == c->pcap)
+      {
+         c->spills++;
+         return;
+      }
+      p = &c->prims[c->nprims++];
+      p->texref = k->texref;
+      p->first  = k->first;
+      p->count  = k->count;
+      p->state  = (unsigned char)k->state;
+      p->view   = (unsigned char)c->view;
+      p->order  = (k->ox - hw_view.x) * hw_view.fx + (k->oy - hw_view.y) * hw_view.fy;
+   }
+}
+
+/* main thread, the scenes built: room in the store for what was made to
+ * be kept, and the copies that put it there.  It was drawn from the
+ * stream; from the next frame it is drawn from the store. */
+unsigned HW_KeepGather(hw_ctx_t *c, int nctx, const hw_keep_t **list)
+{
+   unsigned n = 0, j;
+   int i;
+   *list = keep_list;
+   if (!keep_on)
+      return 0;
+   for (i = 0; i < nctx; i++)
+   {
+      hw_keep_drawn += c[i].kept_drawn;
+      hw_keep_made  += c[i].nbuilt;
+   }
+   for (i = 0; i < nctx; i++)
+      for (j = 0; j < c[i].nbuilt; j++)
+      {
+         const hw_built_t *b = &c[i].built[j];
+         keep_sub_t *ks = &keep_sub[b->sub];
+         unsigned q;
+         /* The new run may be the old one: this frame drew nothing from
+          * it, the subsector having changed. */
+         if (ks->cap < b->nv)
+         {
+            /* one that outgrew its run is given more than it asks for */
+            unsigned want = ks->cap ? b->nv + b->nv / 2u + 8u : b->nv;
+            if (want > keep_size - keep_used)
+            {
+               keep_full = 1;
+               continue;
+            }
+            ks->first = keep_used;
+            ks->cap   = want;
+            keep_used += want;
+         }
+         if (ks->kcap < b->nk)
+         {
+            unsigned want = ks->kcap ? b->nk + b->nk / 2u + 2u : b->nk;
+            if (want > keep_pcap - keep_pused)
+            {
+               keep_full = 1;
+               continue;
+            }
+            ks->kfirst = keep_pused;
+            ks->kcap   = want;
+            keep_pused += want;
+         }
+         if (b->nv)
+         {
+            hw_keep_t *t = n ? &keep_list[n - 1] : NULL;
+            if (t && t->from + t->count == b->v0 && t->to + t->count == ks->first)
+               t->count += b->nv;
+            else
+            {
+               if (n == KEEP_COPIES)
+                  return n;
+               t = &keep_list[n++];
+               t->from  = b->v0;
+               t->to    = ks->first;
+               t->count = b->nv;
+            }
+         }
+         for (q = 0; q < b->nk; q++)
+         {
+            hw_kprim_t *k = &keep_prims[ks->kfirst + q];
+            *k = c[i].kp[b->k0 + q];
+            k->first = (k->first - b->v0 + ks->first) | HW_IN_STORE;
+         }
+         ks->nk   = b->nk;
+         ks->kept = b->serial;
+      }
+   return n;
 }
 
 /* --- the angle clipper ------------------------------------------------- */
@@ -1888,6 +2267,8 @@ static void hw_visit(int num)
    const polyobj_t *po;
 
    hw_vis_subs[hw_num_vis_subs++] = num;
+   if (keep_on)
+      keep_visit(num);
    if (sec_stamp[secnum] != stamp)
    {
       mobj_t *mo;
@@ -2725,7 +3106,14 @@ static void hw_seg(hw_ctx_t *c, const seg_t *seg, const sector_t *front)
    w.x2 = HW_F(seg->v2->x); w.y2 = HW_F(seg->v2->y);
    dx = w.x2 - w.x1; dy = w.y2 - w.y1;
    /* seen from behind */
-   if ((hw_view.x - w.x1) * dy - (hw_view.y - w.y1) * dx <= 0.0f)
+   if (c->keeping)
+   {
+      c->face.px = w.x1; c->face.py = w.y1; c->face.pz = 0.0f;
+      c->face.nx = dy;   c->face.ny = -dx;  c->face.nz = 0.0f;
+      c->face.ox = (w.x1 + w.x2) * 0.5f;
+      c->face.oy = (w.y1 + w.y2) * 0.5f;
+   }
+   else if ((hw_view.x - w.x1) * dy - (hw_view.y - w.y1) * dx <= 0.0f)
       return;
    len = (float)sqrt(dx * dx + dy * dy);
    w.u1 = HW_F(seg->offset) + HW_F(side->textureoffset);
@@ -2920,7 +3308,14 @@ static void hw_plane_fan(hw_ctx_t *c, const float *xy, int n, const sector_t *se
 
    if (n < 3 || pic == skyflatnum || (pic & PL_SKYFLAT))
       return;
-   if (!slope)
+   if (c->keeping)
+   {
+      c->face.px = c->face.py = 0.0f; c->face.pz = h;
+      c->face.nx = c->face.ny = 0.0f; c->face.nz = ceiling ? -1.0f : 1.0f;
+      c->face.ox = xy[0];
+      c->face.oy = xy[1];
+   }
+   else if (!slope)
    {
       if (ceiling ? hw_view.z >= h : hw_view.z <= h)
          return;
@@ -3015,6 +3410,72 @@ static void hw_plane(hw_ctx_t *c, int num, const sector_t *sec, int ceiling,
             pic, light, xoffs, yoffs, state, alpha, pooled);
 }
 
+/* a subsector's own planes and segs, both sides of each, to be kept */
+static int keep_build(hw_ctx_t *c, int num, const subsector_t *sub, unsigned serial)
+{
+   hw_built_t *b;
+   sector_t tempsec;
+   int fl, cl, i;
+   const sector_t *front;
+   if (c->nbuilt == c->builtcap)
+      return 0;
+   b = &c->built[c->nbuilt];
+   b->sub    = num;
+   b->serial = serial;
+   b->v0     = c->vbase + c->vcount;
+   b->k0     = c->nkp;
+   c->keeping     = 1;
+   c->keep_failed = 0;
+   front = R_FakeFlat(sub->sector, &tempsec, &fl, &cl, FALSE);
+   hw_plane(c, num, front, 0, front->floorpic, fl, front->floor_xoffs, front->floor_yoffs,
+         HW_ST_OPAQUE, 255);
+   hw_plane(c, num, front, 1, front->ceilingpic, cl, front->ceiling_xoffs, front->ceiling_yoffs,
+         HW_ST_OPAQUE, 255);
+   for (i = 0; i < sub->numlines; i++)
+      hw_seg(c, &segs[sub->firstline + i], front);
+   c->keeping = 0;
+   if (c->keep_failed)
+   {
+      /* no room this frame: as if it had not been tried */
+      c->vcount = b->v0 - c->vbase;
+      c->nkp    = b->k0;
+      return 0;
+   }
+   b->nv = c->vbase + c->vcount - b->v0;
+   b->nk = c->nkp - b->k0;
+   c->nbuilt++;
+   return 1;
+}
+
+/* the subsector from the store, or made for it: 0 when it is neither */
+static int keep_draw(hw_ctx_t *c, int num, const subsector_t *sub)
+{
+   keep_sub_t *ks = &keep_sub[num];
+   unsigned serial;
+   if (ks->odd)
+      return 0;
+   keep_sides(sub, ks);
+   if (ks->odd)
+      return 0;
+   serial = ks->sum + ks->sides;
+   if (ks->kept == serial)
+   {
+      keep_emit(c, keep_prims + ks->kfirst, ks->nk);
+      c->kept_drawn++;
+      return 1;
+   }
+   if (ks->seen == serial && ks->made != keep_frame && !keep_full && keep_build(c, num, sub, serial))
+   {
+      const hw_built_t *b = &c->built[c->nbuilt - 1];
+      ks->made = keep_frame;
+      keep_emit(c, c->kp + b->k0, b->nk);
+      return 1;
+   }
+   ks->seen = serial;
+   ks->made = keep_frame;
+   return 0;
+}
+
 void HW_SceneSubsectors(hw_ctx_t *c, int first, int last, int step)
 {
    int k, i;
@@ -3029,6 +3490,14 @@ void HW_SceneSubsectors(hw_ctx_t *c, int first, int last, int step)
       const polyobj_t *po;
       const ffloor_t *ff;
       int ex = hw_view.extralight << 4;
+
+      if (keep_on && keep_draw(c, num, sub))
+      {
+         for (po = sub->poly; po; po = po->subnext)
+            for (i = 0; i < po->numsegs; i++)
+               hw_seg(c, po->segs[i], front);
+         continue;
+      }
 
       /* A portal's plane is a window in the view itself: left out, or
        * see-through as far as the portal says.  Inside a portal's or a

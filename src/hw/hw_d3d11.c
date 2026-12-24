@@ -53,6 +53,7 @@ static struct
    ID3D11PixelShader *ps;
    ID3D11InputLayout *layout;
    ID3D11Buffer *cbuf, *vb, *ib;
+   ID3D11Buffer *store;                 /* vertices kept from frame to frame */
    ID3D11BlendState *blend[4];          /* opaque, alpha, add, no colour */
    ID3D11DepthStencilState *depth[3];   /* none, test and write, test */
    ID3D11RasterizerState *raster;
@@ -142,16 +143,25 @@ static void dx11_streams_free(void)
 {
    if (dx.vb) ID3D11Buffer_Release(dx.vb);
    if (dx.ib) ID3D11Buffer_Release(dx.ib);
-   dx.vb = dx.ib = NULL;
+   if (dx.store) ID3D11Buffer_Release(dx.store);
+   dx.vb = dx.ib = dx.store = NULL;
 }
 
-static int dx11_set_capacity(unsigned nv, unsigned ni)
+static int dx11_set_capacity(unsigned nv, unsigned ni, unsigned ns)
 {
    D3D11_BUFFER_DESC bd;
    dx11_streams_free();
    dx.cap_v = nv;
    dx.cap_i = ni;
    memset(&bd, 0, sizeof(bd));
+   if (ns)
+   {
+      bd.Usage = D3D11_USAGE_DEFAULT;
+      bd.ByteWidth = ns * (UINT)sizeof(hw_vertex_t);
+      bd.BindFlags = D3D11_BIND_VERTEX_BUFFER;
+      if (FAILED(ID3D11Device_CreateBuffer(dx.dev, &bd, NULL, &dx.store)))
+         return 0;
+   }
    bd.Usage = D3D11_USAGE_DYNAMIC;
    bd.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
    bd.ByteWidth = nv * (UINT)sizeof(hw_vertex_t);
@@ -405,7 +415,7 @@ static void dx11_frame_end(const hw_frame_t *f)
    D3D11_VIEWPORT vp;
    UINT stride = sizeof(hw_vertex_t), offset = 0;
    unsigned i;
-   int last_state = -1, last_view = -1;
+   int last_state = -1, last_view = -1, last_store = 0;
    unsigned last_tex = 0;
 
    ID3D11DeviceContext_Unmap(dx.ctx, (ID3D11Resource *)dx.vb, 0);
@@ -469,8 +479,27 @@ static void dx11_frame_end(const hw_frame_t *f)
                &dx.sampler[(tx->flags & HW_TEX_LINEAR) ? 1 : 0][(tx->flags & HW_TEX_REPEAT) ? 1 : 0]);
          last_tex = b->tex;
       }
+      if (b->store != last_store)
+      {
+         ID3D11DeviceContext_IASetVertexBuffers(dx.ctx, 0, 1, b->store ? &dx.store : &dx.vb,
+               &stride, &offset);
+         last_store = b->store;
+      }
       if (last_tex)
          ID3D11DeviceContext_DrawIndexed(dx.ctx, b->num_indices, b->first_index, 0);
+   }
+
+   /* what the frame leaves in the store, from its stream */
+   for (i = 0; i < f->num_keeps; i++)
+   {
+      const hw_keep_t *k = &f->keeps[i];
+      D3D11_BOX box;
+      box.left   = k->from * stride;
+      box.right  = (k->from + k->count) * stride;
+      box.top    = box.front = 0;
+      box.bottom = box.back = 1;
+      ID3D11DeviceContext_CopySubresourceRegion(dx.ctx, (ID3D11Resource *)dx.store, 0,
+            k->to * stride, 0, 0, (ID3D11Resource *)dx.vb, 0, &box);
    }
 
    /* the target stops being one before it is read */
@@ -487,7 +516,7 @@ static void dx11_frame_end(const hw_frame_t *f)
 const hw_backend_t hw_backend_d3d11 =
 {
    "Direct3D 11",
-   HW_CAP_DEPTH_ZERO_ONE | HW_CAP_NPOT_REPEAT,
+   HW_CAP_DEPTH_ZERO_ONE | HW_CAP_NPOT_REPEAT | HW_CAP_STORE,
    dx11_init,
    dx11_deinit,
    dx11_tex_create,

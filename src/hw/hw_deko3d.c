@@ -438,7 +438,8 @@ static int dk_slot_make(dk_slot_t *s)
 
 /* How far the frontend's sync index has gone round since it was last
  * looked at: no less than this.  It stands still while the frontend
- * skips frames, and goes on without us while it shows one again. */
+ * skips frames; while it shows one again it does so too, or goes on
+ * without us, as in RetroArch before the index went by images. */
 static void dk_turn(void)
 {
    unsigned now = dk.iface->get_sync_index(dk.iface->handle);

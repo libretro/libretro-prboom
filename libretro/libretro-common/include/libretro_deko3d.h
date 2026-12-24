@@ -70,7 +70,9 @@ struct retro_deko3d_image
  * the frontend's queue before the image is read. It must already have
  * been signalled by a processed dkQueueSubmitCommands() or
  * dkQueueSignalFence() on the core's queue: a fence still only recorded
- * in an unsubmitted command list is empty, and is not waited. */
+ * in an unsubmitted command list is empty, and is not waited. The core
+ * has to dkQueueFlush() its queue as well before the call: until then
+ * the work the fence is for may not have been handed to the GPU. */
 typedef void (*retro_deko3d_set_image_t)(void *handle,
       const struct retro_deko3d_image *image,
       const DkFence *acquire_fence);
@@ -78,7 +80,8 @@ typedef void (*retro_deko3d_set_image_t)(void *handle,
 /* Bit N of get_sync_index_mask() set means N is a valid index. The
  * frontend has waited the current index before retro_run, so a core
  * keeping per-index resources may write that index's resources without
- * waiting. */
+ * waiting. It need not move on with a frame that repeats the last
+ * image. */
 typedef uint32_t (*retro_deko3d_get_sync_index_t)(void *handle);
 typedef uint32_t (*retro_deko3d_get_sync_index_mask_t)(void *handle);
 

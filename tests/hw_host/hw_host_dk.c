@@ -1,15 +1,17 @@
 /* hw_host_dk.c: see hw_host_dk.h.
  *
  * The frames the core hands over are blitted on a queue of the
- * frontend's own, behind the core's fence, and the slot the sync index
- * goes on to is waited for before the core runs again; nothing else holds
- * the core back.  Which index stands for what is dk3d_frame's and
- * dk3d_slot_recycle's.
+ * frontend's own, behind the core's fence.  The sync index goes on with
+ * the core's images, and the last frame that read the one it comes to is
+ * waited for before the core runs again; nothing else holds the core
+ * back.  That is dk3d_hw_advance's way.
  *
  *   HOST_DK_FRAMES=n  frames in flight, the number of sync indices (2)
  *   HOST_DK_SKIP=n    all but one frame in n are skipped, as in
  *                     fast-forward: not shown, the index held
  *   HOST_DK_DUPE=n    every frame is shown n times more
+ *   HOST_DK_TURN=1    the index goes on with every frame instead, as it did in
+ *                     RetroArch before it went by images
  *   HOST_DK_LAG=n     the GPU gets to a frame n later, or once it is
  *                     waited for (2)
  *   HOST_DK_ALL=n     every frame from n on is drawn, for those made from
@@ -39,6 +41,9 @@ static struct retro_hw_render_interface_deko3d iface;
 static DkImage image;
 static struct retro_deko3d_image desc;
 static DkFence acquire;
+static DkFence read_done[MAX_FRAMES];  /* with the last frame that read the image set under an index */
+static unsigned index_now, turns;
+static int image_slot, image_new;
 static int have_image, have_acquire, bottom_left;
 
 static unsigned from_env(const char *name, unsigned otherwise)
@@ -53,7 +58,7 @@ static void set_image(void *h, const struct retro_deko3d_image *img, const DkFen
    (void)h;
    if (!img || !img->image)
    {
-      have_image = have_acquire = 0;
+      have_image = have_acquire = image_new = 0;
       return;
    }
    if (!img->width || !img->height || img->x + img->width > img->image_width || img->y + img->height > img->image_height)
@@ -64,7 +69,8 @@ static void set_image(void *h, const struct retro_deko3d_image *img, const DkFen
    image      = *img->image;
    desc       = *img;
    desc.image = &image;
-   have_image = 1;
+   have_image = image_new = 1;
+   image_slot = (int)index_now;
    if (fence)
    {
       acquire      = *fence;
@@ -72,13 +78,18 @@ static void set_image(void *h, const struct retro_deko3d_image *img, const DkFen
    }
 }
 
-static uint32_t get_sync_index(void *h) { (void)h; return cur; }
+static uint32_t get_sync_index(void *h) { (void)h; return index_now; }
 static uint32_t get_sync_index_mask(void *h) { (void)h; return (1u << num_frames) - 1; }
 static void wait_sync_index(void *h)
 {
    (void)h;
-   if (frames[cur].flown)
-      dkFenceWait(&frames[cur].done, -1);
+   if (turns)
+   {
+      if (frames[cur].flown)
+         dkFenceWait(&frames[cur].done, -1);
+   }
+   else
+      dkFenceWait(&read_done[index_now], -1);
 }
 
 static DkMemBlock block(uint32_t size, uint32_t flags)
@@ -95,7 +106,8 @@ int host_dk_start(int bottom_left_origin)
    DkQueueMaker qm;
    unsigned i;
    bottom_left = bottom_left_origin;
-   cur = skipped = screen_w = screen_h = 0;
+   cur = index_now = skipped = screen_w = screen_h = 0;
+   memset(read_done, 0, sizeof(read_done));
    screen_mem = NULL;
    memset(frames, 0, sizeof(frames));
    num_frames  = from_env("HOST_DK_FRAMES", num_frames);
@@ -103,6 +115,7 @@ int host_dk_start(int bottom_left_origin)
       num_frames = 2;
    skip     = from_env("HOST_DK_SKIP", 1);
    dupes    = from_env("HOST_DK_DUPE", 0);
+   turns    = from_env("HOST_DK_TURN", 0);
    lag      = from_env("HOST_DK_LAG", lag);
    draw_from = from_env("HOST_DK_ALL", ~0u);
    dkDeviceMakerDefaults(&dm);
@@ -188,8 +201,22 @@ static void present(unsigned w, unsigned h)
 
 static void next(void)
 {
+   DkFence *done = &frames[cur].done;
+   if (!turns && have_image)
+   {
+      read_done[image_slot] = *done;
+      if (image_new)
+         index_now = (index_now + 1) % num_frames;
+      if (image_new || image_slot == (int)index_now)
+         wait_sync_index(NULL);
+      image_new = 0;
+   }
    cur = (cur + 1) % num_frames;
-   wait_sync_index(NULL);
+   /* and its own slot, whose commands it writes again */
+   if (frames[cur].flown)
+      dkFenceWait(&frames[cur].done, -1);
+   if (turns)
+      index_now = cur;
 }
 
 int host_dk_show(unsigned char *rgb, unsigned w, unsigned h)

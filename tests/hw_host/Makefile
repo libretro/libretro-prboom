@@ -500,7 +500,9 @@ DKREN     = prboom-renderer=deko3d misses=0
 # there are one to four of them in flight and the GPU is late, or later
 # than the renderer has slots for: nothing is written that is still read
 DK_PACES ?= FRAMES=1 FRAMES=3 FRAMES=4 SKIP=4 SKIP=50 DUPE=1 DUPE=2 LAG=0 LAG=9 \
-	"FRAMES=3 HOST_DK_SKIP=5 HOST_DK_LAG=3" "SKIP=3 HOST_DK_DUPE=1" "SKIP=50 HOST_DK_DUPE=1"
+	"FRAMES=3 HOST_DK_SKIP=5 HOST_DK_LAG=3" "SKIP=3 HOST_DK_DUPE=1" "SKIP=50 HOST_DK_DUPE=1" \
+	"DUPE=8 HOST_DK_FRAMES=3" TURN=1 "TURN=1 HOST_DK_DUPE=2" "TURN=1 HOST_DK_FRAMES=4 HOST_DK_LAG=9" \
+	"TURN=1 HOST_DK_SKIP=3 HOST_DK_DUPE=1"
 
 hw_host_dk: hw_host.c hw_host_dk.c hw_host_dk.h deko3d/dksim.c deko3d/dksim.h deko3d/maxwell.c deko3d/maxwell.h
 	$(CC) $(filter-out -DHOST_VULKAN,$(CFLAGS)) -O3 -DHOST_DEKO3D -Ideko3d -rdynamic -o $@ \

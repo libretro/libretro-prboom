@@ -39,7 +39,8 @@ software screen (status bar, HUD, menus, automap) is laid over it as one
 texture. `hw_rhi.h` is the line: the builder (`hw_main.c`, `hw_scene.c`,
 `hw_tex.c`) knows Doom and writes a vertex stream, an index stream and a
 list of batches; a renderer (`hw_gl.c`, `hw_vk.c`, `hw_d3d9.c`,
-`hw_d3d11.c`, `hw_d3d12.c`) knows its API and nothing of Doom.
+`hw_d3d11.c`, `hw_d3d12.c`, `hw_deko3d.c`) knows its API and nothing of
+Doom.
 
 - **Nothing is compiled or made on the draw path.** Every pipeline,
   program and state object is made when the context comes up. A level's
@@ -52,8 +53,8 @@ list of batches; a renderer (`hw_gl.c`, `hw_vk.c`, `hw_d3d9.c`,
 - **A new state, pass or shader is made in init, in every renderer, in
   the same change.** `enum hw_state` is the whole key.
 - **One shader source.** `src/hw/shaders` is Vulkan GLSL;
-  `tools/hw_shaders/compile.sh` makes the SPIR-V, DXBC, DXIL and Direct3D
-  9 bytecode the tree carries, and `tools/hw_shaders/check.sh` fails a
+  `tools/hw_shaders/compile.sh` makes the SPIR-V, DXBC, DXIL, Direct3D 9
+  and deko3d (DKSH) bytecode the tree carries, and `tools/hw_shaders/check.sh` fails a
   tree whose bytecode is older than its source. No HLSL is written into
   the tree, the core links no shader compiler, and `hw_gl.c`'s GLSL and
   ARB programs are kept equal to `world.vert`/`world.frag` by hand: a
@@ -61,7 +62,11 @@ list of batches; a renderer (`hw_gl.c`, `hw_vk.c`, `hw_d3d9.c`,
 - **No graphics library or header from the system.** OpenGL is declared
   in `hw_gl.c` and resolved through the frontend, Vulkan through the
   frontend's device with the headers in `src/hw/vulkan-headers`, and the
-  Direct3D renderers use the frontend's device and import nothing.
+  Direct3D renderers use the frontend's device and import nothing. deko3d
+  is the Switch SDK's header and the frontend's library: every call is
+  weak (`#pragma weak`, `dk_linked`), so the core links into a frontend
+  without it, and a call the frontend's own driver does not make may not
+  be there.
 - **A frame's resources are free when their fence says so.** On Vulkan
   everything a frame writes belongs to a slot with its own fence, and a
   slot is written again only once that fence has signalled. The sync
@@ -70,7 +75,12 @@ list of batches; a renderer (`hw_gl.c`, `hw_vk.c`, `hw_d3d9.c`,
   no slot free the frame is not drawn. The lane holds the index for 4
   and 50 frames under the validation layer. Direct3D 12 does the same
   with its fence's completed value. Direct3D 9 and 11 take the context
-  lock. Nothing waits on the GPU outside
+  lock. deko3d goes by its fences for what a frame writes, but its images
+  are read on the frontend's own queue: one is free when the sync index
+  has gone round since another took its place (`dk_target_pick`). deko3d
+  ends the process on an error, so nothing is asked of it that can fail:
+  memory is allocated here and command memory is counted
+  (`DK_WORDS_*`). Nothing waits on the GPU outside
   teardown; what is retired goes to a grave list.
 - **The scene is built by as many threads as Threaded Rendering asks
   for.** The BSP walk is the main thread's; a worker reads the map and
@@ -181,7 +191,13 @@ list of batches; a renderer (`hw_gl.c`, `hw_vk.c`, `hw_d3d9.c`,
   mingw-w64, and the Windows build. The Direct3D renderers run on Linux
   too: `make -C tests/hw_host check-d3d IWAD=... VKD3D=...` plays the
   demos with the Windows core under Wine, with vkd3d-proton for Direct3D
-  12, and holds each up against the software renderer.
+  12, and holds each up against the software renderer. deko3d has no
+  software driver: `make -C tests/hw_host check-deko3d IWAD=...`, with a
+  core built with `HAVE_HW_DEKO3D=1 DEKO3D_HEADERS=tests/hw_host/deko3d`,
+  runs the renderer on a stand-in for the library (`deko3d/dksim.h`) that
+  holds it to deko3d's rules and draws by running the shaders' Switch
+  machine code. What a call newly used there asks of its caller is taken
+  from deko3d's source and goes into the stand-in with it.
 
 Dynamic lights are the renderers' (`light.vert`, `light.frag`): the
 builder lists what adds light to a wall or a plane (`hw_src_lights`) and
@@ -245,7 +261,7 @@ handed that pass's 10-bit image. The 2D layer stays 24-bit, so
 turns it to HDR10 if software has to take over. The upscaler gets the
 encoded image and no `RETRO_HW_UPSCALER_HDR`, which means linear light.
 With HDR off the renderers use the shaders and formats they always did.
-Direct3D 9, OpenGL 1.x, ARB2 and ES2 have no HDR and draw 24-bit.
+Direct3D 9, OpenGL 1.x, ARB2, ES2 and deko3d have no HDR and draw 24-bit.
 
 The temporal upscaler's motion vectors are previous position minus
 current, in pixels, unjittered, and the jitter sequence is Halton (2,3)
@@ -375,7 +391,8 @@ load a game need an IWAD: `IWAD=<path to freedoom1.wad>`.
   its worker; a stand-in unit, so no ROMs.
 - `hw_host` - the hardware renderers, on Mesa's software OpenGL and
   Vulkan drivers: every OpenGL mode and Vulkan draw the demo, nothing is
-  made on the draw path, and the upscaler's inputs arrive.
+  made on the draw path, and the upscaler's inputs arrive; and deko3d on
+  a stand-in for it.
 - `link_play` - link play: two and three copies of the core on a link
   bus the host implements, and a fuzz pass of malformed packets.
 

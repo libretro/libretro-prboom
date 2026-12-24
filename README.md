@@ -376,7 +376,8 @@ look badly wrong, so the format is refused rather than silently narrowed and
 the core falls back to `24bits`.
 
 The Vulkan, Direct3D 11, Direct3D 12 and desktop OpenGL ES3/ES3.1 renderers
-draw HDR10 themselves. The others give way to `24bits`.
+draw HDR10 themselves. The others, the Nintendo Switch's deko3d renderer among
+them, give way to `24bits`.
 
 Changing the option requires a restart.
 

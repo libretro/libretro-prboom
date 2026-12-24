@@ -13,6 +13,8 @@
  *           [against=prefix] [bar=N] [far=N] [holes=N] [driver=vulkan]
  *           [rows=N] [drawn=N] [kept=N] [without=function]
  *           [again=1] [load=file@frame] [save=file@frame]
+ *           [driver=deko3d] [lose=frame]     hw_host_dk, deko3d alone:
+ *                               the context goes there and comes again
  *           [option=value ...]
  *
  * Exits 3 when the core reports more textures made on the draw path, or
@@ -41,6 +43,9 @@
 #include "libretro.h"
 #ifdef HOST_VULKAN
 #include "hw_host_vk.h"
+#endif
+#ifdef HOST_DEKO3D
+#include "hw_host_dk.h"
 #endif
 #ifdef HOST_D3D
 #include "hw_host_d3d.h"
@@ -74,6 +79,10 @@ static int have_hw;
 static enum retro_pixel_format pixfmt = RETRO_PIXEL_FORMAT_0RGB1555;
 static unsigned frame_no, frames = 600;
 static int driver_vulkan;
+#ifdef HOST_DEKO3D
+static int driver_deko3d;
+static unsigned lose_at = ~0u;
+#endif
 /* hdr=1: the frontend takes HDR10, paper white at 200 nits and the peak at
  * 1000 (hdr=<colour boost + 1>).  Frames come back as 8-bit pictures with
  * the peak at 255, near enough what the display shows, to be measured as
@@ -233,6 +242,16 @@ static bool environment(unsigned cmd, void *data)
       case RETRO_ENVIRONMENT_SET_HW_RENDER:
       {
          struct retro_hw_render_callback *cb = (struct retro_hw_render_callback *)data;
+#ifdef HOST_DEKO3D
+         if (cb->context_type == RETRO_HW_CONTEXT_DEKO3D)
+         {
+            hw = *cb;
+            have_hw = 1;
+            return true;
+         }
+         if (driver_deko3d)
+            return false;
+#endif
 #ifdef HOST_VULKAN
          if (cb->context_type == RETRO_HW_CONTEXT_VULKAN)
          {
@@ -281,7 +300,21 @@ static bool environment(unsigned cmd, void *data)
          /* driver=vulkan: RetroArch on its Vulkan driver with driver
           * switching off, which names the driver and returns false */
          *(unsigned *)data = driver_vulkan ? RETRO_HW_CONTEXT_VULKAN : RETRO_HW_CONTEXT_OPENGL_CORE;
+#ifdef HOST_DEKO3D
+         if (driver_deko3d)
+         {
+            *(unsigned *)data = RETRO_HW_CONTEXT_DEKO3D;
+            return false;
+         }
+#endif
          return !driver_vulkan;
+#ifdef HOST_DEKO3D
+      case RETRO_ENVIRONMENT_GET_HW_RENDER_INTERFACE:
+         if (!have_hw || hw.context_type != RETRO_HW_CONTEXT_DEKO3D)
+            return false;
+         *(const struct retro_hw_render_interface **)data = host_dk_interface();
+         return *(void **)data != NULL;
+#endif
 #ifdef HOST_VULKAN
       case RETRO_ENVIRONMENT_GET_HW_RENDER_INTERFACE:
          if (have_hw && hw.context_type == RETRO_HW_CONTEXT_VULKAN)
@@ -469,6 +502,13 @@ static void video_refresh(const void *data, unsigned w, unsigned h, size_t pitch
    unsigned x, y;
    uint32_t hash;
 
+#ifdef HOST_DEKO3D
+   if (have_hw && hw.context_type == RETRO_HW_CONTEXT_DEKO3D && (!data || !want_dump()))
+   {
+      host_dk_show(NULL, w, h);      /* no picture is the last one, shown again */
+      return;
+   }
+#endif
    if (!data || !w || !h)
       return;
    rgb = (unsigned char *)malloc((size_t)w * h * 3);
@@ -481,6 +521,17 @@ static void video_refresh(const void *data, unsigned w, unsigned h, size_t pitch
          return;
       }
 #else
+#ifdef HOST_DEKO3D
+      if (hw.context_type == RETRO_HW_CONTEXT_DEKO3D)
+      {
+         if (!host_dk_show(rgb, w, h))
+         {
+            free(rgb);
+            return;
+         }
+      }
+      else
+#endif
 #ifdef HOST_VULKAN
       if (hw.context_type == RETRO_HW_CONTEXT_VULKAN)
       {
@@ -1185,6 +1236,12 @@ int main(int argc, char **argv)
 #endif
       else if (!strcmp(argv[i], "driver=vulkan"))
          driver_vulkan = 1;
+#ifdef HOST_DEKO3D
+      else if (!strcmp(argv[i], "driver=deko3d"))
+         driver_deko3d = 1;
+      else if (!strncmp(argv[i], "lose=", 5))
+         lose_at = (unsigned)atoi(argv[i] + 5);
+#endif
       else if (!strncmp(argv[i], "against=", 8))
          against = argv[i] + 8;
       else if (!strncmp(argv[i], "bar=", 4))
@@ -1270,6 +1327,14 @@ int main(int argc, char **argv)
       if (!host_d3d_start(hw.context_type))
          return 2;
 #else
+#ifdef HOST_DEKO3D
+      if (hw.context_type == RETRO_HW_CONTEXT_DEKO3D)
+      {
+         if (!host_dk_start(hw.bottom_left_origin))
+            return 2;
+      }
+      else
+#endif
 #ifdef HOST_VULKAN
       if (hw.context_type == RETRO_HW_CONTEXT_VULKAN)
       {
@@ -1285,6 +1350,17 @@ int main(int argc, char **argv)
    }
    for (frame_no = 0; frame_no < frames; frame_no++)
    {
+#ifdef HOST_DEKO3D
+      if (have_hw && frame_no == lose_at)
+      {
+         host_dk_leave();
+         hw.context_destroy();
+         if (!host_dk_stop() || !host_dk_start(hw.bottom_left_origin))
+            rc = 3;
+         hw.context_reset();
+      }
+      host_dk_draw(want_dump());
+#endif
       /* before the first there is nothing to save */
       if (again && frame_no)
       {
@@ -1330,6 +1406,9 @@ int main(int argc, char **argv)
       }
       core.run();
    }
+#ifdef HOST_DEKO3D
+   host_dk_leave();
+#endif
    if (have_hw && hw.context_destroy)
       hw.context_destroy();
    core.unload_game();
@@ -1338,6 +1417,10 @@ int main(int argc, char **argv)
    if (have_hw && !host_d3d_stop())
       rc = 3;
 #else
+#ifdef HOST_DEKO3D
+   if (have_hw && hw.context_type == RETRO_HW_CONTEXT_DEKO3D && !host_dk_stop())
+      rc = 3;
+#endif
    if (have_hw && hw.context_type != RETRO_HW_CONTEXT_VULKAN && gl_errors)
    {
       fprintf(stderr, "hw_host: %u GL errors\n", gl_errors);

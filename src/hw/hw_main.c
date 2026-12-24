@@ -130,6 +130,11 @@ const hw_backend_t *HW_Select(enum hw_renderer r)
          hw_be = &hw_backend_d3d12;
 #endif
          break;
+      case HW_R_DEKO3D:
+#ifdef HAVE_HW_DEKO3D
+         hw_be = &hw_backend_deko3d;
+#endif
+         break;
       default:
          break;
    }

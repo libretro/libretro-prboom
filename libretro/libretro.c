@@ -1572,6 +1572,10 @@ static int hw_try(enum hw_renderer r)
          hw_render_cb.context_type  = RETRO_HW_CONTEXT_D3D12;
          hw_render_cb.version_major = 12;
          break;
+      case HW_R_DEKO3D:
+         hw_render_cb.context_type       = RETRO_HW_CONTEXT_DEKO3D;
+         hw_render_cb.bottom_left_origin = false;   /* the image's first row is the top */
+         break;
       default:
          goto fail;
    }
@@ -1641,6 +1645,7 @@ static void hw_negotiate(void)
    else if (!strcmp(name, "d3d9"))   want = HW_R_D3D9;
    else if (!strcmp(name, "d3d11"))  want = HW_R_D3D11;
    else if (!strcmp(name, "d3d12"))  want = HW_R_D3D12;
+   else if (!strcmp(name, "deko3d")) want = HW_R_DEKO3D;
    else if (is_auto)
    {
       /* the one that matches the frontend's video driver; asking for any
@@ -1658,6 +1663,7 @@ static void hw_negotiate(void)
          case RETRO_HW_CONTEXT_D3D9:        want = HW_R_D3D9;   break;
          case RETRO_HW_CONTEXT_D3D11:       want = HW_R_D3D11;  break;
          case RETRO_HW_CONTEXT_D3D12:       want = HW_R_D3D12;  break;
+         case RETRO_HW_CONTEXT_DEKO3D:      want = HW_R_DEKO3D; break;
          case RETRO_HW_CONTEXT_OPENGL_CORE: want = HW_R_ES31;   break;
          case RETRO_HW_CONTEXT_OPENGL:      want = HW_R_ES2;    break;
          case RETRO_HW_CONTEXT_OPENGLES2:   want = HW_R_ES2;    break;
@@ -1665,6 +1671,10 @@ static void hw_negotiate(void)
          case RETRO_HW_CONTEXT_OPENGLES_VERSION: want = HW_R_ES3; break;
          default: break;
       }
+#if defined(HAVE_HW_DEKO3D) && defined(__SWITCH__)
+      /* the one there is: a frontend that keeps another driver says no */
+      want = HW_R_DEKO3D;
+#endif
    }
    if (want != HW_R_SOFTWARE)
    {

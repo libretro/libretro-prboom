@@ -1,7 +1,7 @@
 /*
  * hw_rhi.h: the line between the hardware scene builder (hw_main.c) and
  * the renderers that draw what it builds (hw_gl.c, hw_vk.c, hw_d3d9.c,
- * hw_d3d11.c, hw_d3d12.c).
+ * hw_d3d11.c, hw_d3d12.c, hw_deko3d.c).
  *
  * The builder writes one vertex stream and one index stream per frame,
  * straight into memory the renderer lends it, and a list of batches over
@@ -216,7 +216,8 @@ enum hw_renderer
    HW_R_VULKAN,
    HW_R_D3D9,
    HW_R_D3D11,
-   HW_R_D3D12
+   HW_R_D3D12,
+   HW_R_DEKO3D     /* Nintendo Switch */
 };
 
 extern const hw_backend_t hw_backend_gl;
@@ -224,6 +225,7 @@ extern const hw_backend_t hw_backend_vk;
 extern const hw_backend_t hw_backend_d3d9;
 extern const hw_backend_t hw_backend_d3d11;
 extern const hw_backend_t hw_backend_d3d12;
+extern const hw_backend_t hw_backend_deko3d;
 
 /* --- what the libretro layer gives the renderers (libretro.c) ---------- */
 struct retro_hw_render_callback;

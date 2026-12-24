@@ -250,6 +250,11 @@ else ifeq ($(platform), libnx)
 	 CFLAGS += -DHAVE_STRLWR
     CFLAGS += -std=gnu11
     STATIC_LINKING = 1
+    # hardware renderer: deko3d, with the SDK's header; the frontend links it
+    ifneq ($(wildcard $(LIBNX)/include/deko3d.h),)
+    HAVE_HW_RENDER ?= 1
+    HAVE_HW_DEKO3D ?= 1
+    endif
 
 # Lightweight PS3 Homebrew SDK
 else ifneq (,$(filter $(platform), ps3 psl1ght))

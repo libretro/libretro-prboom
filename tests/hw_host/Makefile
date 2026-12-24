@@ -461,8 +461,96 @@ check-d3d: hw_host_d3d.exe
 	done; \
 	echo "hw_host: Direct3D passed"
 
+# deko3d: there is no Switch here, so the library is a stand-in
+# (deko3d/dksim.h) that holds the renderer to deko3d's rules, runs the
+# shaders' own Switch machine code and draws what comes of it, for a
+# frontend that goes about frames as RetroArch's deko3d driver does.  The
+# frames are held up against the software renderer as the others are.
+#
+#   make HAVE_HW_DEKO3D=1 DEKO3D_HEADERS=tests/hw_host/deko3d
+#   make -C tests/hw_host check-deko3d IWAD=freedoom1.wad
+DK        = ./hw_host_dk $(CORE)
+DKREN     = prboom-renderer=deko3d misses=0
+# where the index stands still for a fast-forward, frames are shown again,
+# there are one to four of them in flight and the GPU is late, or later
+# than the renderer has slots for: nothing is written that is still read
+DK_PACES ?= FRAMES=1 FRAMES=3 FRAMES=4 SKIP=4 SKIP=50 DUPE=1 DUPE=2 LAG=0 LAG=9 \
+	"FRAMES=3 HOST_DK_SKIP=5 HOST_DK_LAG=3" "SKIP=3 HOST_DK_DUPE=1" "SKIP=50 HOST_DK_DUPE=1"
+
+hw_host_dk: hw_host.c hw_host_dk.c hw_host_dk.h deko3d/dksim.c deko3d/dksim.h deko3d/maxwell.c deko3d/maxwell.h
+	$(CC) $(filter-out -DHOST_VULKAN,$(CFLAGS)) -O3 -DHOST_DEKO3D -Ideko3d -rdynamic -o $@ \
+	   hw_host.c hw_host_dk.c deko3d/dksim.c deko3d/maxwell.c -ldl -lEGL -lm
+
+check-deko3d: hw_host_dk
+	@test -f $(IWAD) || { echo "no IWAD at $(IWAD); pass IWAD=<path>"; exit 2; }
+	@set -e; \
+	pair() { \
+	   what=$$1; vars=$$2; content=$$3; limits=$$4; shift 4; \
+	   env $$vars $(DK) $$content "$$@" out=check_ksw $(SAME) prboom-renderer=software >check_a.txt 2>check.log \
+	      || { cat check.log; echo "FAILED: software reference, $$what"; exit 1; }; \
+	   env $$vars $(DK) $$content "$$@" out=check_kcmp $(SAME) $(DKREN) prboom-render_threads=4 \
+	      against=check_ksw $$limits >check_cmp.txt 2>check.log \
+	      || { grep '^against\|^deko3d' check_cmp.txt; cat check.log; echo "FAILED: deko3d, $$what"; exit 1; }; \
+	   [ $$(grep -c '^against' check_cmp.txt) = $$(grep -c '^frame' check_a.txt) ] \
+	      || { echo "FAILED: deko3d compared too few frames, $$what"; exit 1; }; \
+	   grep '^deko3d' check_cmp.txt | sed "s|^deko3d|deko3d, $$what|"; \
+	}; \
+	pair "the demos" A= $(IWAD) "bar=0 far=5 holes=6 rows=40 drawn=160 kept=$(STORE_KEPT)" frames=$(LONG) dump=$(LONG_DUMP); \
+	for a in 0 1; do \
+	   pair "the melt (run-ahead $$a)" HOST_DK_ALL=200 $(IWAD) "bar=0 far=$(MELT_FAR)" \
+	      frames=$(MELT_FRAMES) dump=$(MELT_DUMP) press=$(MELT_PRESS) again=$$a; \
+	done; \
+	pair "the menu and the automap" A= $(IWAD) far=4 frames=$(UI_FRAMES) dump=$(UI_DUMP) press=$(UI_PRESS); \
+	pair "palette flashes" A= $(IWAD) "bar=0 far=$(FLASH_FAR) rows=1" frames=$(FLASH_FRAMES) dump=$(FLASH_DUMP); \
+	$(DK) $(IWAD) frames=$(FRAMES) dump=$(DUMP) out=check_kscale $(DKREN) prboom-hw_scale=3 2>check.log \
+	   | grep -q '^frame' || { cat check.log; echo "FAILED: deko3d at 3x"; exit 1; }; \
+	./hw_host_dk mklights=check_lights.wad; ./hw_host_dk mkglow=check_glow.wad; \
+	./hw_host_dk mkvoxel=check_vox.wad; ./hw_host_dk mkportal=check_portal.wad; \
+	./hw_host_dk mkhorizon=check_horizon.wad; \
+	for m in dim invuln cmap; do ./hw_host_dk mk$$m=$(IWAD)=check_$$m.wad; done; \
+	for m in lights glow vox portal horizon dim invuln cmap; do \
+	   printf '%s\n%s\n' "$(abspath $(IWAD))" check_$$m.wad > check_$$m.m3u; \
+	done; \
+	pair "dynamic lights" A= check_lights.m3u "bar=0 far=$(LIGHT_FAR) holes=8 kept=$(LIT_KEPT)" frames=$(LONG) dump=$(LONG_DUMP); \
+	pair "glowing flats and walls" A= check_glow.m3u "bar=0 $(GLOW_ARGS) kept=$(LIT_KEPT)" \
+	   frames=$(LONG) dump=$(LONG_DUMP); \
+	pair "voxel models" A= check_vox.m3u "bar=0 far=$(VOX_FAR) holes=8" frames=$(LONG) dump=$(LONG_DUMP); \
+	pair "sector portals" A= check_portal.m3u "bar=0 far=$(PORTAL_FAR) holes=8 solid=5" frames=402 dump=400 press=$(PORTAL_PRESS); \
+	pair "horizons" A= check_horizon.m3u "bar=0 $(HORIZON_ARGS)" frames=402 dump=400 press=$(PORTAL_PRESS); \
+	pair "a dim room" A= check_dim.m3u bar=0 frames=1402 $(DIM_ARGS); \
+	pair "invulnerability" A= check_invuln.m3u "bar=0 kept=$(INVULN_KEPT)" frames=1402 $(INVULN_ARGS); \
+	pair "a colormap" A= check_cmap.m3u bar=0 frames=1402 $(CMAP_ARGS); \
+	for p in $(DK_PACES); do \
+	   pair "HOST_DK_$$p" "HOST_DK_$$p" $(IWAD) "bar=0 far=5" frames=1402 dump=1260,1400; \
+	done; \
+	HOST_DK_SKIP=4 HOST_DK_LAG=9 $(DK) $(IWAD) frames=900 $(SAME) $(DKREN) >check_cmp.txt 2>check.log \
+	   || { cat check.log; echo "FAILED: deko3d with the GPU far behind"; exit 1; }; \
+	pair "the context lost" A= $(IWAD) "bar=0 far=5" frames=1402 dump=1260,1400 lose=1200; \
+	$(DK) $(IWAD) frames=$(FRAMES) driver=deko3d misses=0 2>&1 | grep -q 'prboom: deko3d renderer:' \
+	   || { echo "FAILED: Auto on a deko3d frontend did not draw with deko3d"; exit 1; }; \
+	HOST_DK_NONE=1 $(DK) $(IWAD) frames=$(FRAMES) dump=$(DUMP) out=check_kno $(SAME) prboom-renderer=deko3d \
+	   2>check.log | grep '^frame' > check_a.txt; \
+	$(DK) $(IWAD) frames=$(FRAMES) dump=$(DUMP) out=check_kno $(SAME) prboom-renderer=software \
+	   2>check.log | grep '^frame' > check_b.txt; \
+	cmp check_a.txt check_b.txt || { echo "FAILED: deko3d that cannot start does not leave software to draw"; exit 1; }; \
+	echo "hw_host: deko3d passed"
+
+# the same under a sanitizer, with a core built the same way: the demos
+# with their lights, a melt, and a context that goes and comes back
+SAN_ENV ?= env ASAN_OPTIONS=detect_leaks=0 UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1
+check-deko3d-san:
+	@rm -f hw_host_dk; $(MAKE) hw_host_dk SAN=$(SAN) IWAD=$(IWAD)
+	@set -e; ./hw_host_dk mklights=check_lights.wad; \
+	printf '%s\n%s\n' "$(abspath $(IWAD))" check_lights.wad > check_lights.m3u; \
+	for x in "HOST_DK_LAG=2 $(DK) check_lights.m3u frames=1262 dump=1260 lose=700" \
+	   "HOST_DK_ALL=200 $(DK) $(IWAD) frames=242 dump=240 press=$(MELT_PRESS)"; do \
+	   $(SAN_ENV) $$x out=check_ksan $(SAME) $(DKREN) prboom-render_threads=4 \
+	      >check_cmp.txt 2>check.log || { tail -40 check.log; echo "FAILED: deko3d, $(SAN)"; exit 1; }; \
+	done; rm -f hw_host_dk; \
+	echo "hw_host: deko3d passed, $(SAN)"
+
 clean:
-	rm -f hw_host hw_host_d3d.exe d3d12.dll d3d12core.dll check_*.ppm check_*.txt check.log check_nopnames.wad \
+	rm -f hw_host hw_host_dk hw_host_d3d.exe d3d12.dll d3d12core.dll check_*.ppm check_*.txt check.log check_nopnames.wad \
 	   check_sink.wad check_sink.m3u check_dim.wad check_dim.m3u \
 	   check_invuln.wad check_invuln.m3u check_cmap.wad check_cmap.m3u check_hz.m3u check_hz.state \
 	   check_lights.wad check_lights.m3u check_glow.wad check_glow.m3u \
@@ -470,4 +558,4 @@ clean:
 	   check_horizon.wad check_horizon.m3u
 	rm -rf check_wine check_sink check_dim check_invuln check_cmap check_hz check_nopnames check_lights check_glow check_vox check_portal check_horizon check_slope
 
-.PHONY: all check check-d3d clean
+.PHONY: all check check-d3d check-deko3d check-deko3d-san clean

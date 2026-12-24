@@ -1331,5 +1331,11 @@ int main(int argc, char **argv)
          rc = 3;
       }
    }
+#ifdef HOST_D3D
+   /* Wine now and then kills a process it is taking Direct3D down in,
+    * and the exit code goes with it: this ends it without that */
+   fflush(NULL);
+   TerminateProcess(GetCurrentProcess(), (UINT)rc);
+#endif
    return rc;
 }

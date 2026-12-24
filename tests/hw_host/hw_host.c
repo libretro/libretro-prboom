@@ -967,9 +967,14 @@ int main(int argc, char **argv)
     * in two halves, each a window by a pair of stacked-sector things
     * onto a room of its own elsewhere, one of its walls a line portal
     * onto a wall of the second, and its ceiling a skybox portal with
-    * the camera in the first: four portals in view at once */
-   if (argc == 2 && !strncmp(argv[1], "mkportal=", 9))
+    * the camera in the first: four portals in view at once.
+    * mkhorizon=<path>: the same rooms with the planes of the two others
+    * run to the horizon in the halves of the floor, one at its own height
+    * (Sector_SetPortal 4) and one under the view (3) with the floor half
+    * showing, and a wall that is a Line_Horizon */
+   if (argc == 2 && (!strncmp(argv[1], "mkportal=", 9) || !strncmp(argv[1], "mkhorizon=", 10)))
    {
+      int hor = argv[1][2] == 'h';
       static const short vert[14][2] = {
          {0, 0}, {0, 256}, {128, 256}, {128, 0}, {256, 256}, {256, 0},
          {1024, 0}, {1024, 256}, {1280, 256}, {1280, 0},
@@ -1003,7 +1008,7 @@ int main(int argc, char **argv)
       unsigned char nodes[512], dir[16];
       uint32_t len[4], pos = 12, v;
       int n = 0, k, m = 0;
-      FILE *f = fopen(argv[1] + 9, "wb");
+      FILE *f = fopen(strchr(argv[1], '=') + 1, "wb");
       if (!f)
          return 2;
       m += sprintf(map + m, "namespace = \"zdoom\";\n");
@@ -1012,8 +1017,8 @@ int main(int argc, char **argv)
       for (k = 0; k < 4; k++)
          m += sprintf(map + m, "sector { heightfloor = %d; heightceiling = %d; "
                "texturefloor = \"%s\"; textureceiling = \"CEIL3_5\"; lightlevel = %d;%s }\n",
-               k < 2 ? 0 : -160, k < 2 ? 128 : 0, flat[k], k < 2 ? 160 : 255,
-               k < 2 ? " id = 5;" : "");
+               k < 2 ? 0 : -160, k < 2 ? 128 : 0, k == 2 && hor ? "NUKAGE1" : flat[k], k < 2 ? 160 : 255,
+               k == 1 && hor ? " id = 6;" : k < 2 ? " id = 5;" : "");
       for (k = 0; k < 15; k++)
          m += sprintf(map + m, "sidedef { sector = %d; texturemiddle = \"%s\"; }\n",
                line[k][2], k == 2 ? "-" : wall[line[k][2]]);
@@ -1022,14 +1027,17 @@ int main(int argc, char **argv)
          m += sprintf(map + m, "linedef { v1 = %d; v2 = %d; sidefront = %d; %s%s }\n",
                line[k][0], line[k][1], k,
                k == 2 ? "sideback = 15; twosided = true;" : "blocking = true;",
+               hor ? k == 5 ? " special = 9;"
+                  : k == 7 ? " special = 57; arg0 = 5; arg1 = 4; arg2 = 0;"
+                  : k == 11 ? " special = 57; arg0 = 6; arg1 = 3; arg2 = 0; arg4 = 96;" : ""
                /* a wall of the first room is a line portal onto a wall
                 * of the last */
-               k == 4 ? " id = 10; special = 156; arg0 = 11;"
-               : k == 12 ? " id = 11; special = 156; arg0 = 10;"
+               : k == 4 ? " id = 10; special = 156; arg0 = 11; arg3 = 1;"
+               : k == 12 ? " id = 11; special = 156; arg0 = 10; arg3 = 1;"
                /* and its ceiling a skybox portal: the camera stands in
                 * the second room */
                : k == 7 ? " special = 57; arg0 = 5; arg1 = 2; arg2 = 1;" : "");
-      for (k = 0; k < 7; k++)
+      for (k = 0; k < (hor ? 1 : 7); k++)
          m += sprintf(map + m, "thing { x = %d.0; y = %d.0; angle = 45; type = %d; id = %d; "
                "skill1 = true; skill2 = true; skill3 = true; skill4 = true; "
                "skill5 = true; single = true; }\n",

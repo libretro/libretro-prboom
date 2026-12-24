@@ -827,6 +827,15 @@ void HW_RenderPlayerView(player_t *player)
       hw_view.rx = (float)sin(hw_view.yaw);
       hw_view.ry = -(float)cos(hw_view.yaw);
       hw_view_matrix(frame.mvp[view], jx, jy, (float)frame.vp_w, (float)frame.vp_h);
+      if (portal_cam[i].horizon)
+      {
+         /* one depth for all of it: nothing there is in front of anything,
+          * and no far plane cuts it off */
+         float *m = frame.mvp[view];
+         int col;
+         for (col = 0; col < 4; col++)
+            m[col * 4 + 2] = m[col * 4 + 3] * 0.5f;
+      }
       {
          float lo = 1.0f - back_depth + back_slice * (float)(num_portals - 1 - i);
          hw_depth_slice(frame.mvp[view], lo, lo + back_slice);
@@ -839,12 +848,17 @@ void HW_RenderPlayerView(player_t *player)
       frame.lightplane[view][1] = hw_view.fy;
       frame.lightplane[view][2] = 0.0f;
       frame.lightplane[view][3] = -(hw_view.fx * hw_view.x + hw_view.fy * hw_view.y);
-      hw_scene_skybox = 1;
-      HW_SceneCollect();
-      hw_scene_skybox = 0;
       ctx[0].view = view;
-      HW_SceneSubsectors(&ctx[0], 0, hw_num_vis_subs, 1);
-      HW_SceneThings(&ctx[0]);
+      if (portal_cam[i].horizon)
+         HW_SceneHorizon(&ctx[0], &portal_cam[i]);
+      else
+      {
+         hw_scene_skybox = 1;
+         HW_SceneCollect();
+         hw_scene_skybox = 0;
+         HW_SceneSubsectors(&ctx[0], 0, hw_num_vis_subs, 1);
+         HW_SceneThings(&ctx[0]);
+      }
       ctx[0].view = HW_VIEW_3D;
       viewx = kx; viewy = ky; viewz = kz; viewangle = ka;
       hw_view = keep;

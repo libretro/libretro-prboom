@@ -2382,17 +2382,14 @@ void HW_SceneCollect(void)
       hw_visit(0);
 }
 
-/* the portal a sector's floor or ceiling is a window of, if it is one
- * this renderer draws: all but a horizon */
+/* the portal a sector's floor or ceiling is a window of, if it is one */
 static const secportal_t *hw_portal(int secnum, int ceiling)
 {
    const secportal_t *sp = ceiling ? ceilingportals : floorportals;
    if (!sector_portals_active || !sp || secnum < 0 || secnum >= numsectors)
       return NULL;
    sp += secnum;
-   if (!sp->active || sp->horizon)
-      return NULL;
-   return sp;
+   return sp->active ? sp : NULL;
 }
 
 /* and a line's, seen from its front */
@@ -2403,16 +2400,31 @@ static const lineportal_t *hw_line_portal(const seg_t *seg)
          || seg->sidedef != &sides[seg->linedef->sidenum[0]])
       return NULL;
    lp = &lineportals[seg->linedef - lines];
-   if (!lp->active || lp->horizon)
-      return NULL;
-   return lp;
+   return lp->active ? lp : NULL;
 }
 
 /* Where each is looked through from.  A displacement rides the view; a
  * skybox camera stands where it was put and turns with it; a line's is
- * the view carried from the line's frame into its partner's. */
+ * the view carried from the line's frame into its partner's.  A horizon
+ * has no camera of its own. */
+static void hw_horizon_cam(int sector, int pinned, hw_portal_cam_t *cam)
+{
+   cam->x       = viewx;
+   cam->y       = viewy;
+   cam->z       = viewz;
+   cam->turn    = 0;
+   cam->horizon = 1 + sector;
+   cam->pinned  = pinned;
+}
+
 static void hw_sector_cam(const secportal_t *sp, hw_portal_cam_t *cam)
 {
+   if (sp->horizon)
+   {
+      hw_horizon_cam(sp->hsec, sp->hfixed, cam);
+      return;
+   }
+   cam->horizon = cam->pinned = 0;
    cam->x    = sp->absolute ? sp->dx : viewx + sp->dx;
    cam->y    = sp->absolute ? sp->dy : viewy + sp->dy;
    cam->z    = sp->absolute ? sp->dz : viewz + sp->dz;
@@ -2424,6 +2436,12 @@ static void hw_line_cam(const lineportal_t *lp, hw_portal_cam_t *cam)
    fixed_t pc = finecosine[lp->angle >> ANGLETOFINESHIFT];
    fixed_t ps = finesine[lp->angle >> ANGLETOFINESHIFT];
    fixed_t rx = viewx - lp->ax, ry = viewy - lp->ay;
+   if (lp->horizon)
+   {
+      hw_horizon_cam(lp->hsec, 0, cam);
+      return;
+   }
+   cam->horizon = cam->pinned = 0;
    cam->x    = lp->bx + FixedMul(rx, pc) - FixedMul(ry, ps);
    cam->y    = lp->by + FixedMul(rx, ps) + FixedMul(ry, pc);
    cam->z    = viewz + lp->dz;
@@ -2440,7 +2458,8 @@ static int hw_portal_group(const hw_portal_cam_t *cam)
    int g;
    for (g = 0; g < portal_groups; g++)
       if (portal_group[g].x == cam->x && portal_group[g].y == cam->y
-            && portal_group[g].z == cam->z && portal_group[g].turn == cam->turn)
+            && portal_group[g].z == cam->z && portal_group[g].turn == cam->turn
+            && portal_group[g].horizon == cam->horizon && portal_group[g].pinned == cam->pinned)
          return g;
    return -1;
 }
@@ -3604,6 +3623,82 @@ void HW_SceneSubsectors(hw_ctx_t *c, int first, int last, int step)
       for (i = 0; i < sub->numlines; i++)
          hw_seg(c, &segs[sub->firstline + i], front);
    }
+}
+
+/* --- horizons ---------------------------------------------------------- */
+
+/* A sector's floor or ceiling without an edge: squares about the view,
+ * each a ring of four quads around the last, out to where a row of the
+ * screen is all there is left.  Each quad's texture is counted from near
+ * by it, so that the numbers stay small. */
+#define HORIZON_NEAR 64.0f
+#define HORIZON_FAR  4.0e6f
+
+static void hw_horizon_plane(hw_ctx_t *c, float h, int pic, int light, int pinned)
+{
+   static const float at[4][2] = { {1, 1}, {-1, 1}, {-1, -1}, {1, -1} };
+   float r0 = 0.0f, r1 = HORIZON_NEAR, tw, th;
+   float grow = hw_view.bake ? 1.5f : 4.0f;    /* light baked in the corners needs them close */
+   int bright;
+   unsigned ref;
+
+   if (pic == skyflatnum || (pic & PL_SKYFLAT))
+      return;                       /* the sky is behind it all */
+   bright = u_glow_present && U_GlowForFlat(pic) != NULL ? 255 : 0;
+   ref = HW_TEXREF(HW_TK_FLAT, flattranslation[pic]);
+   HW_TexSize(ref, &tw, &th);
+   light = (light + (hw_view.extralight << 4)) & ~15;
+   while (r0 < HORIZON_FAR)
+   {
+      int side, i;
+      for (side = 0; side < (r0 > 0.0f ? 4 : 1); side++)
+      {
+         float x[4], y[4], u0, v0, ahead = 0.0f;
+         hw_vertex_t *v;
+         for (i = 0; i < 4; i++)
+         {
+            /* the middle one is a square, the rest two corners of the
+             * last ring and two of this */
+            const float *a = r0 > 0.0f ? at[(side + (i == 1 || i == 2)) & 3] : at[i];
+            float r = r0 > 0.0f && i < 2 ? r0 : r1, d;
+            x[i] = a[0] * r;
+            y[i] = a[1] * r;
+            d = x[i] * hw_view.fx + y[i] * hw_view.fy;
+            if (d > ahead)
+               ahead = d;
+         }
+         if (ahead <= 0.0f)
+            continue;
+         v = HW_Alloc(c, ref, HW_ST_OPAQUE, c->view, 4, 0.0f);
+         if (!v)
+            return;
+         u0 = (float)floor(((pinned ? 0.0f : hw_view.x) + x[0]) / tw);
+         v0 = (float)floor(((pinned ? 0.0f : -hw_view.y) - y[0]) / th);
+         for (i = 0; i < 4; i++)
+            hw_put_further(v + i, hw_view.x + x[i], hw_view.y + y[i], h,
+                  ((pinned ? 0.0f : hw_view.x) + x[i]) / tw - u0,
+                  ((pinned ? 0.0f : -hw_view.y) - y[i]) / th - v0,
+                  light, bright, 255, PLANE_FURTHER);
+      }
+      r0  = r1;
+      r1 *= grow;
+   }
+}
+
+/* What a horizon portal shows (Sector_SetPortal 3 and 4, Line_Horizon). */
+void HW_SceneHorizon(hw_ctx_t *c, const hw_portal_cam_t *cam)
+{
+   const sector_t *sec;
+   float fh, ch;
+   if (cam->horizon < 1 || cam->horizon > numsectors)
+      return;
+   sec = &sectors[cam->horizon - 1];
+   fh  = HW_F(sec->floorheight)   + (cam->pinned ? hw_view.z : 0.0f);
+   ch  = HW_F(sec->ceilingheight) + (cam->pinned ? hw_view.z : 0.0f);
+   if (fh < hw_view.z)
+      hw_horizon_plane(c, fh, sec->floorpic, sec->lightlevel, cam->pinned);
+   if (ch > hw_view.z)
+      hw_horizon_plane(c, ch, sec->ceilingpic, sec->lightlevel, cam->pinned);
 }
 
 /* --- things ------------------------------------------------------------ */

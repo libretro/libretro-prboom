@@ -59,8 +59,15 @@ VOX_FAR    ?= 20
 # sector things), with a wall that is a line portal and a ceiling that
 # is a skybox portal, entered from the menu: with the wall and the
 # ceiling drawn as themselves the frame is 5 per mille away from
-# software's, with them as windows 0
+# software's, with them as windows 0.  Software's own faults there were
+# 171 solid blocks: a window over its neighbour's floor, the barrel in a
+# room two windows show, and holes where a window's sprites had been.
 PORTAL_FAR   ?= 2
+# and with planes run to the horizon in place of rooms, through a wall and
+# both halves of the floor: drawn as the wall and the floor they are the
+# frame had 4100 solid blocks unlike software's, now none.  Software has
+# to end one half's window where the other's begins.
+HORIZON_ARGS ?= bar=0 far=2 holes=40 solid=5
 PORTAL_PRESS ?= 3@100,8@140,8@180,8@220
 # a new game, then the menu opened and shut and the automap opened and
 # shut: the 2D layer must follow, and the automap must have the lines the
@@ -271,8 +278,20 @@ check: all
 	for r in gl1 arb2 es2 es3 es31 vulkan; do \
 	   VK_ICD_FILENAMES=$(LVP) ./hw_host $(CORE) check_portal.m3u frames=402 dump=400 out=check_pcmp \
 	      $(SAME) press=$(PORTAL_PRESS) prboom-renderer=$$r prboom-render_threads=4 misses=0 \
-	      against=check_psw bar=0 far=$(PORTAL_FAR) holes=8 2>check.log >check_cmp.txt \
+	      against=check_psw bar=0 far=$(PORTAL_FAR) holes=8 solid=5 2>check.log >check_cmp.txt \
 	      || { grep '^against' check_cmp.txt; cat check.log; echo "FAILED: $$r against the software renderer, sector portals"; exit 1; }; \
+	   grep -c '^against' check_cmp.txt | grep -q '^1$$' || { echo "FAILED: $$r compared no frame"; exit 1; }; \
+	done; \
+	./hw_host mkhorizon=check_horizon.wad; \
+	printf '%s\n%s\n' "$(abspath $(IWAD))" check_horizon.wad > check_horizon.m3u; \
+	./hw_host $(CORE) check_horizon.m3u frames=402 dump=400 out=check_osw $(SAME) press=$(PORTAL_PRESS) \
+	   prboom-renderer=software >/dev/null 2>check.log \
+	   || { cat check.log; echo "FAILED: software reference, horizons"; exit 1; }; \
+	for r in gl1 arb2 es2 es3 es31 vulkan; do \
+	   VK_ICD_FILENAMES=$(LVP) ./hw_host $(CORE) check_horizon.m3u frames=402 dump=400 out=check_ocmp \
+	      $(SAME) press=$(PORTAL_PRESS) prboom-renderer=$$r prboom-render_threads=4 misses=0 \
+	      against=check_osw $(HORIZON_ARGS) 2>check.log >check_cmp.txt \
+	      || { grep '^against' check_cmp.txt; cat check.log; echo "FAILED: $$r against the software renderer, horizons"; exit 1; }; \
 	   grep -c '^against' check_cmp.txt | grep -q '^1$$' || { echo "FAILED: $$r compared no frame"; exit 1; }; \
 	done; \
 	./hw_host $(CORE) $(IWAD) frames=$(FLASH_FRAMES) dump=$(FLASH_DUMP) out=check_fsw $(SAME) \
@@ -373,7 +392,8 @@ clean:
 	   check_sink.wad check_sink.m3u check_dim.wad check_dim.m3u \
 	   check_invuln.wad check_invuln.m3u check_cmap.wad check_cmap.m3u check_hz.m3u check_hz.state \
 	   check_lights.wad check_lights.m3u check_glow.wad check_glow.m3u \
-	   check_vox.wad check_vox.m3u check_portal.wad check_portal.m3u
-	rm -rf check_wine check_sink check_dim check_invuln check_cmap check_hz check_nopnames check_lights check_glow check_vox check_portal
+	   check_vox.wad check_vox.m3u check_portal.wad check_portal.m3u \
+	   check_horizon.wad check_horizon.m3u
+	rm -rf check_wine check_sink check_dim check_invuln check_cmap check_hz check_nopnames check_lights check_glow check_vox check_portal check_horizon
 
 .PHONY: all check check-d3d clean

@@ -166,10 +166,14 @@ typedef struct
 {
    fixed_t  x, y, z;
    unsigned turn;
+   int      horizon;        /* 1 + the sector whose planes run to the
+                             * horizon there, in place of a scene */
+   int      pinned;         /* and those ride the view, heights, texture and all */
 } hw_portal_cam_t;
 /* the cameras of the portals in the scene just collected; how many, at
  * most `max` */
 int HW_ScenePortals(hw_portal_cam_t *cam, int max);
+void HW_SceneHorizon(hw_ctx_t *c, const hw_portal_cam_t *cam);
 extern int *hw_vis_subs;
 extern int hw_num_vis_subs;
 extern struct mobj_s **hw_vis_things;

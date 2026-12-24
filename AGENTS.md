@@ -212,7 +212,9 @@ frame, each the level again from the portal's camera: the view's moved
 by a displacement (stacked sector things, Sector_SetPortal types 0 and
 1), a skybox camera where it stands, turning with the view
 (Sector_SetPortal type 2), or the view carried from a portal line's
-frame into its partner's (Line_SetPortal). `HW_ScenePortals` lists the
+frame into its partner's (Line_SetPortal). A horizon (types 3 and 4,
+Line_Horizon) is one of them with two endless planes about the view for
+a scene (`HW_SceneHorizon`). `HW_ScenePortals` lists the
 cameras in view, and two portals with one camera share a scene. They
 are drawn after the view's opaque part and behind all of it, a slice
 of the far end of the depth range each, so a scene shows only where
@@ -223,11 +225,10 @@ renderer knows of any of this beyond the count of views. Changing
 `HW_VIEW_COUNT` or anything else in `hw_rhi.h` needs the renderers'
 objects rebuilt: the Makefile tracks no headers.
 
-What the hardware renderers do not draw yet, and software does: horizon
-portals (Sector_SetPortal types 3 and 4, Line_Horizon) and HDR output
-(Color Format's HDR entry gives way to 24-bit while a hardware renderer
-draws). Each is a renderer feature to add
-behind the same line, not a reason to fall back to software mid-frame.
+What the hardware renderers do not draw yet, and software does: HDR
+output (Color Format's HDR entry gives way to 24-bit while a hardware
+renderer draws). It is a renderer feature to add behind the same line,
+not a reason to fall back to software mid-frame.
 
 The temporal upscaler's motion vectors are previous position minus
 current, in pixels, unjittered, and the jitter sequence is Halton (2,3)

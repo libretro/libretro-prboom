@@ -183,17 +183,19 @@ list of batches; a renderer (`hw_gl.c`, `hw_vk.c`, `hw_d3d9.c`,
   demos with the Windows core under Wine, with vkd3d-proton for Direct3D
   12, and holds each up against the software renderer.
 
-Dynamic lights are the scene builder's (`hw_light_poly`): the part of
-a wall or a plane a light reaches is drawn again over it, added, with
-the surface's texture and, in the vertex colours, the brightness the
-raised light level is worth; a coloured light's hue goes on once more
-untextured. The patch is cut into squares so the colours follow the
-falloff. No renderer knows of it. A sprite takes the boost, and the hue as
-one flat colour over all of it (`HW_SHAPE`: the texture's holes and the
+Dynamic lights are the renderers' (`light.vert`, `light.frag`): the
+builder names the walls and planes a light may reach (`hw_light_prims`)
+and they are drawn again from the same vertices, the store's too, in
+`HW_ST_LIGHT`, a batch a light. The shader works out the falloff at each
+pixel and adds what the raised light level is worth in the light table,
+and the light's hue. Only OpenGL 1.x, which has no shader, gets patches
+cut up on the CPU with the light in their colours (`hw_light_poly`); do
+not send others that way, nor turn the store off for a light. A sprite
+takes the boost, and the hue as one flat colour over all of it (`HW_SHAPE`: the texture's holes and the
 vertex's colour), but for a full-bright one, as in software. OpenGL 1.x
 has no such thing and puts the hue through the texture.
 
-GLDEFS glow goes the same way (`hw_glow_wall`, `hw_glow_plane`): a
+GLDEFS glow is the CPU's on every renderer (`hw_glow_wall`, `hw_glow_plane`): a
 glowing flat's fade up the walls of its sector and a glowing wall's
 pool on the planes beside it are fans of added light, and the glowing
 surface itself is drawn at full brightness. The glow tables are made

@@ -34,6 +34,7 @@ enum hw_state
    HW_ST_SKYMASK,     /* depth only: holes the sky shows through */
    HW_ST_OPAQUE,      /* depth test and write */
    HW_ST_MASKED,      /* depth test and write, alpha test at 0.5 */
+   HW_ST_LIGHT,       /* the two above again, for what a light adds (hw_light_t) */
    HW_ST_TRANS,       /* depth test, alpha blend */
    HW_ST_ADD,         /* depth test, additive */
    HW_ST_2D,          /* no depth, alpha blend */
@@ -64,9 +65,19 @@ typedef struct hw_batch
    unsigned short state;
    unsigned char view;
    unsigned char store;     /* 1: its indices are into the store */
+   unsigned short light;    /* HW_ST_LIGHT: which of the frame's lights */
    unsigned first_index;
    unsigned num_indices;
 } hw_batch_t;
+
+/* A dynamic light, in the space the vertices are in: light.vert's and
+ * light.frag's last two parameters.  One for each view it is drawn in. */
+typedef struct hw_light
+{
+   float at[4];             /* w: 1 / radius squared */
+   float hue[4];            /* w: the light levels it adds where it stands */
+} hw_light_t;
+#define HW_LIGHTS 256
 
 /* The store: vertices that stay with the renderer from frame to frame.
  * Nothing writes it but the copies a frame ends with, each a run of the
@@ -118,6 +129,8 @@ typedef struct hw_frame
    float lightplane[HW_VIEW_COUNT][4];
    const hw_batch_t *batches;
    unsigned num_batches;
+   const hw_light_t *lights;      /* HW_LIGHTS at most */
+   unsigned num_lights;
    unsigned num_vertices;         /* the stream's extent */
    unsigned num_indices;
    /* the parts of the vertex stream that were written, for a renderer

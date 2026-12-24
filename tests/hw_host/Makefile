@@ -89,6 +89,9 @@ FLASH_FAR    ?= 14
 STORE_FRAMES ?= 1700
 STORE_DUMP   ?= $(shell seq -s, 260 50 1690)
 STORE_KEPT   ?= 40
+# and where there are dynamic lights or things that glow, which used to
+# turn the store off for the whole frame, some 65
+LIT_KEPT     ?= 40
 # a new game from the menu, which melts in, with the menu opened and shut
 # again while it does; and the same as a frontend with run-ahead goes
 # about it.  Drawn with no melt the frames are 80 per mille away from
@@ -211,10 +214,10 @@ check: all
 	   prboom-renderer=software >/dev/null 2>check.log \
 	   || { cat check.log; echo "FAILED: software reference, dynamic lights"; exit 1; }; \
 	for r in gl1 arb2 es2 es3 es31 vulkan; do \
-	   [ $$r = gl1 ] && x=$(LIGHT_FAR_GL1) || x=$(LIGHT_FAR); \
+	   [ $$r = gl1 ] && x="far=$(LIGHT_FAR_GL1)" || x="far=$(LIGHT_FAR) kept=$(LIT_KEPT)"; \
 	   VK_ICD_FILENAMES=$(LVP) ./hw_host $(CORE) check_lights.m3u frames=$(LONG) dump=$(LONG_DUMP) out=check_lcmp \
 	      $(SAME) prboom-renderer=$$r prboom-render_threads=4 misses=0 \
-	      against=check_lsw bar=0 far=$$x holes=8 2>check.log >check_cmp.txt \
+	      against=check_lsw bar=0 $$x holes=8 2>check.log >check_cmp.txt \
 	      || { grep '^against' check_cmp.txt; cat check.log; echo "FAILED: $$r against the software renderer, dynamic lights"; exit 1; }; \
 	   grep -c '^against' check_cmp.txt | grep -q '^5$$' || { echo "FAILED: $$r compared too few frames"; exit 1; }; \
 	done; \
@@ -264,9 +267,10 @@ check: all
 	   prboom-renderer=software >/dev/null 2>check.log \
 	   || { cat check.log; echo "FAILED: software reference, glowing flats and walls"; exit 1; }; \
 	for r in gl1 arb2 es2 es3 es31 vulkan; do \
+	   [ $$r = gl1 ] && x= || x="kept=$(LIT_KEPT)"; \
 	   VK_ICD_FILENAMES=$(LVP) ./hw_host $(CORE) check_glow.m3u frames=$(LONG) dump=$(LONG_DUMP) out=check_gcmp \
 	      $(SAME) prboom-renderer=$$r prboom-render_threads=4 misses=0 \
-	      against=check_gsw bar=0 far=$(GLOW_FAR) holes=$(GLOW_HOLES) 2>check.log >check_cmp.txt \
+	      against=check_gsw bar=0 $$x far=$(GLOW_FAR) holes=$(GLOW_HOLES) 2>check.log >check_cmp.txt \
 	      || { grep '^against' check_cmp.txt; cat check.log; echo "FAILED: $$r against the software renderer, glowing flats and walls"; exit 1; }; \
 	   grep -c '^against' check_cmp.txt | grep -q '^5$$' || { echo "FAILED: $$r compared too few frames"; exit 1; }; \
 	done; \

@@ -43,6 +43,8 @@ screen_vert screen.vert vert vs
 mv_frag mv.frag frag ps
 world_hdr_frag world.frag frag ps -DHDR
 encode_frag encode.frag frag ps
+light_vert light.vert vert vs
+light_frag light.frag frag ps
 "
 
 emit() {
@@ -88,10 +90,10 @@ echo "$variants" | while read -r name file stage profile define; do
 		|| { echo "$name: HLSL to DXIL failed"; cat "$tmp/log"; exit 1; }
 	emit "$tmp/$name.dxil" "dxil_$name" "$out/dxil/$name.h" "$file" "$dxc_by"
 
-	# Direct3D 9 draws only the world pair, and no HDR
+	# Direct3D 9 draws only the world and the light pair, and no HDR
 	case $name in
 		world_hdr_*) ;;
-		world_*)
+		world_*|light_*)
 			spirv-cross --hlsl --shader-model 30 --output "$tmp/$name.sm30.hlsl" "$tmp/$name.d3d.spv" > "$tmp/log" 2>&1 \
 				|| { echo "$name: SPIR-V to HLSL (SM 3.0) failed"; cat "$tmp/log"; exit 1; }
 			"$VKD3D" -x hlsl -b d3dbc -p "${profile}_3_0" -e main -o "$tmp/$name.d3dbc" "$tmp/$name.sm30.hlsl" > "$tmp/log" 2>&1 \

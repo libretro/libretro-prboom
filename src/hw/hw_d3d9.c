@@ -26,6 +26,8 @@
 
 #include "d3dbc/world_vert.h"
 #include "d3dbc/world_frag.h"
+#include "d3dbc/light_vert.h"
+#include "d3dbc/light_frag.h"
 
 #define DX9_SLOTS 8
 
@@ -39,8 +41,8 @@ static struct
 {
    const struct retro_hw_render_interface_d3d9 *iface;
    IDirect3DDevice9 *dev;
-   IDirect3DVertexShader9 *vs;
-   IDirect3DPixelShader9 *ps;
+   IDirect3DVertexShader9 *vs, *light_vs;
+   IDirect3DPixelShader9 *ps, *light_ps;
    IDirect3DVertexDeclaration9 *decl;
    IDirect3DVertexBuffer9 *vb;
    IDirect3DIndexBuffer9 *ib;
@@ -99,6 +101,8 @@ static int dx9_init(void)
    ok = ok
       && SUCCEEDED(IDirect3DDevice9_CreateVertexShader(dx.dev, (const DWORD *)(const void *)d3dbc_world_vert, &dx.vs))
       && SUCCEEDED(IDirect3DDevice9_CreatePixelShader(dx.dev, (const DWORD *)(const void *)d3dbc_world_frag, &dx.ps))
+      && SUCCEEDED(IDirect3DDevice9_CreateVertexShader(dx.dev, (const DWORD *)(const void *)d3dbc_light_vert, &dx.light_vs))
+      && SUCCEEDED(IDirect3DDevice9_CreatePixelShader(dx.dev, (const DWORD *)(const void *)d3dbc_light_frag, &dx.light_ps))
       && SUCCEEDED(IDirect3DDevice9_CreateVertexDeclaration(dx.dev, elems, &dx.decl));
    DX9_UNLOCK();
    if (ok)
@@ -176,6 +180,8 @@ static void dx9_deinit(void)
    if (dx.decl)  IDirect3DVertexDeclaration9_Release(dx.decl);
    if (dx.vs)    IDirect3DVertexShader9_Release(dx.vs);
    if (dx.ps)    IDirect3DPixelShader9_Release(dx.ps);
+   if (dx.light_vs) IDirect3DVertexShader9_Release(dx.light_vs);
+   if (dx.light_ps) IDirect3DPixelShader9_Release(dx.light_ps);
    DX9_UNLOCK();
    memset(&dx, 0, sizeof(dx));
 }
@@ -316,7 +322,8 @@ static void dx9_set_state(int state)
 {
    int depth = state != HW_ST_SKYBG && state != HW_ST_2D;
    int write = state == HW_ST_SKYMASK || state == HW_ST_OPAQUE || state == HW_ST_MASKED;
-   int blend = state == HW_ST_TRANS || state == HW_ST_ADD || state == HW_ST_2D;
+   int added = state == HW_ST_ADD || state == HW_ST_LIGHT;
+   int blend = state == HW_ST_TRANS || state == HW_ST_2D || added;
 
    IDirect3DDevice9_SetRenderState(dx.dev, D3DRS_ZENABLE, depth ? D3DZB_TRUE : D3DZB_FALSE);
    IDirect3DDevice9_SetRenderState(dx.dev, D3DRS_ZWRITEENABLE, write);
@@ -324,7 +331,7 @@ static void dx9_set_state(int state)
    IDirect3DDevice9_SetRenderState(dx.dev, D3DRS_ALPHABLENDENABLE, blend);
    IDirect3DDevice9_SetRenderState(dx.dev, D3DRS_SRCBLEND, D3DBLEND_SRCALPHA);
    IDirect3DDevice9_SetRenderState(dx.dev, D3DRS_DESTBLEND,
-         state == HW_ST_ADD ? D3DBLEND_ONE : D3DBLEND_INVSRCALPHA);
+         added ? D3DBLEND_ONE : D3DBLEND_INVSRCALPHA);
 }
 
 static void dx9_still_copy(int still, unsigned target)
@@ -345,7 +352,7 @@ static void dx9_frame_end(const hw_frame_t *f)
    IDirect3DSurface9 *surf = NULL;
    D3DVIEWPORT9 vp;
    unsigned i;
-   int last_state = -1, last_view = -1;
+   int last_state = -1, last_view = -1, last_light = 0;
    unsigned last_tex = 0;
 
    if (!dx.in_frame)
@@ -407,12 +414,14 @@ static void dx9_frame_end(const hw_frame_t *f)
    IDirect3DDevice9_SetSamplerState(dx.dev, 1, D3DSAMP_ADDRESSU, D3DTADDRESS_CLAMP);
    IDirect3DDevice9_SetSamplerState(dx.dev, 1, D3DSAMP_ADDRESSV, D3DTADDRESS_CLAMP);
    /* vertex constants: c0-c3 the matrix by columns, c4 the light plane,
-    * c5 half a pixel in clip space; pixel constant c0 the parameters */
+    * c5 half a pixel in clip space; pixel constant c0 the parameters.  For
+    * a light the vertex's c5 is where it is and c6 the half pixel, and the
+    * pixel's c1 and c2 are the light */
 
    for (i = 0; i < f->num_batches; i++)
    {
       const hw_batch_t *b = &f->batches[i];
-      if (b->state != last_state || b->view != last_view)
+      if (b->state != last_state || b->view != last_view || b->light != last_light)
       {
          float p[4], hp[4];
          p[0] = b->state == HW_ST_MASKED ? 0.5f
@@ -436,9 +445,22 @@ static void dx9_frame_end(const hw_frame_t *f)
          dx9_set_state(b->state);
          IDirect3DDevice9_SetVertexShaderConstantF(dx.dev, 0, f->mvp[b->view], 4);
          IDirect3DDevice9_SetVertexShaderConstantF(dx.dev, 4, f->lightplane[b->view], 1);
-         IDirect3DDevice9_SetVertexShaderConstantF(dx.dev, 5, hp, 1);
+         if ((b->state == HW_ST_LIGHT) != (last_state == HW_ST_LIGHT))
+         {
+            IDirect3DDevice9_SetVertexShader(dx.dev, b->state == HW_ST_LIGHT ? dx.light_vs : dx.vs);
+            IDirect3DDevice9_SetPixelShader(dx.dev, b->state == HW_ST_LIGHT ? dx.light_ps : dx.ps);
+         }
+         if (b->state == HW_ST_LIGHT)
+         {
+            const hw_light_t *l = &f->lights[b->light];
+            IDirect3DDevice9_SetVertexShaderConstantF(dx.dev, 5, l->at, 1);
+            IDirect3DDevice9_SetPixelShaderConstantF(dx.dev, 1, l->at, 1);
+            IDirect3DDevice9_SetPixelShaderConstantF(dx.dev, 2, l->hue, 1);
+         }
+         IDirect3DDevice9_SetVertexShaderConstantF(dx.dev, b->state == HW_ST_LIGHT ? 6 : 5, hp, 1);
          IDirect3DDevice9_SetPixelShaderConstantF(dx.dev, 0, p, 1);
          last_state = b->state;
+         last_light = b->light;
          last_view  = b->view;
       }
       if (b->tex != last_tex && b->tex && (b->tex <= dx.ntex || b->tex >= HW_TEX_STILL))

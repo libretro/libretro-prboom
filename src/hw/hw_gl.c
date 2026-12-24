@@ -124,7 +124,7 @@ typedef void         *GLsync;
 
 #define GL_SLOTS 4
 
-enum { U_MVP = 0, U_PARAMS, U_LIGHTPLANE, U_TEX, U_MAP, U_GLOW, U_COUNT };
+enum { U_MVP = 0, U_PARAMS, U_LIGHTPLANE, U_TEX, U_MAP, U_GLOW, U_AT, U_HUE, U_COUNT };
 
 typedef struct gl_tex
 {
@@ -137,9 +137,10 @@ static struct
    enum hw_renderer mode;
    int major, minor, core, es;
    int have_storage;
-   GLuint program, vs, fs;
-   GLint uniform[U_COUNT];
-   GLuint arb_vp, arb_fp;
+   /* what the world is drawn with, and what a light adds to it */
+   GLuint program[2], vs[2], fs[2];
+   GLint uniform[2][U_COUNT];
+   GLuint arb_vp[2], arb_fp[2];
    GLuint vao;
    GLuint vbo[GL_SLOTS], ibo[GL_SLOTS];
    void *vmap[GL_SLOTS], *imap[GL_SLOTS];
@@ -183,8 +184,15 @@ static const char *const glsl_vs[] =
    "VARY vec2 v_uv;\n",
    "VARY vec4 v_color;\n",
    "VARY vec4 v_light;\n",
+   "#ifdef LIGHT\n",
+   "uniform vec4 u_at;\n",
+   "VARY vec3 v_from;\n",
+   "#endif\n",
    "void main()\n",
    "{\n",
+   "#ifdef LIGHT\n",
+   "   v_from = a_pos - u_at.xyz;\n",
+   "#endif\n",
    "   vec4 p = vec4(a_pos, 1.0);\n",
    "   gl_Position = u_mvp * p;\n",
    "   v_uv = a_uv;\n",
@@ -226,6 +234,36 @@ static const char *const glsl_fs[] =
    "   }\n",
    "#endif\n",
    "   FRAG = vec4(c, a);\n",
+   "}\n",
+   NULL
+};
+
+/* shaders/light.frag */
+static const char *const glsl_light_fs[] =
+{
+   "uniform sampler2D u_tex;\n",
+   "uniform sampler2D u_map;\n",
+   "uniform vec4 u_params;\n",
+   "uniform vec4 u_at;\n",
+   "uniform vec4 u_hue;\n",
+   "VARY vec2 v_uv;\n",
+   "VARY vec4 v_color;\n",
+   "VARY vec4 v_light;\n",
+   "VARY vec3 v_from;\n",
+   "void main()\n",
+   "{\n",
+   "   vec4 t = TEX(u_tex, v_uv);\n",
+   "   float f = 1.0 - dot(v_from, v_from) * u_at.w;\n",
+   "   if (min(t.a - 0.5, f) < 0.0)\n",
+   "      discard;\n",
+   "   float light = v_light.x + u_params.w;\n",
+   "   float dark = 60.5 - 1280.0 / max(v_light.z, 1.0);\n",
+   "   vec2 level = clamp(vec2(dark) - min(vec2(light, light + f * u_hue.w), vec2(255.0)) * 0.25, vec2(0.0), vec2(31.0));\n",
+   "   float x = t.r * 0.99609375 + 0.001953125;\n",
+   "   vec3 m = TEX(u_map, vec2(x, u_params.y + level.y * u_params.z)).rgb\n",
+   "          - TEX(u_map, vec2(x, u_params.y + level.x * u_params.z)).rgb;\n",
+   "   vec3 c = mix(t.rgb * (level.x - level.y) * 0.03125, max(m, vec3(0.0)), v_light.w);\n",
+   "   FRAG = vec4(c * v_color.rgb + u_hue.rgb * f, 1.0);\n",
    "}\n",
    NULL
 };
@@ -311,6 +349,74 @@ static const char *const arb_fs[] =
    "CMP t.rgb, l.x, 1.0, t;\n",
    "MUL result.color.rgb, t, fragment.color;\n",
    "MOV result.color.a, t.a;\n",
+   "END\n",
+   NULL
+};
+
+/* light.vert and light.frag; what is not arb_vs is its last lines */
+static const char *const arb_light_vs[] =
+{
+   "!!ARBvp1.0\n",
+   "PARAM m0 = program.local[0];\n",
+   "PARAM m1 = program.local[1];\n",
+   "PARAM m2 = program.local[2];\n",
+   "PARAM m3 = program.local[3];\n",
+   "PARAM lp = program.local[4];\n",
+   "PARAM at = program.local[5];\n",
+   "TEMP l, q;\n",
+   "DP4 result.position.x, m0, vertex.position;\n",
+   "DP4 result.position.y, m1, vertex.position;\n",
+   "DP4 result.position.z, m2, vertex.position;\n",
+   "DP4 result.position.w, m3, vertex.position;\n",
+   "MOV result.texcoord[0], vertex.texcoord[0];\n",
+   "MOV result.color, vertex.color;\n",
+   "MOV l, vertex.attrib[6];\n",
+   "MUL l.yw, l, 0.00392156862;\n",
+   "DP4 q.x, lp, vertex.position;\n",
+   "ADD l.z, l.z, q.x;\n",
+   "MOV result.texcoord[1], l;\n",
+   "SUB result.texcoord[2], vertex.position, at;\n",
+   "END\n",
+   NULL
+};
+
+static const char *const arb_light_fs[] =
+{
+   "!!ARBfp1.0\n",
+   "PARAM p = program.local[0];\n",
+   "PARAM at = program.local[1];\n",
+   "PARAM hue = program.local[2];\n",
+   "TEMP t, l, m, n, f;\n",
+   "TEX t, fragment.texcoord[0], texture[0], 2D;\n",
+   "DP3 f.x, fragment.texcoord[2], fragment.texcoord[2];\n",
+   "MAD f.x, -f.x, at.w, 1.0;\n",
+   "SUB l.x, t.a, 0.5;\n",
+   "MIN l.x, l.x, f.x;\n",
+   "KIL l.x;\n",
+   "ADD l.x, fragment.texcoord[1].x, p.w;\n",
+   "MAD l.y, f.x, hue.w, l.x;\n",
+   "MIN l, l, 255.0;\n",
+   "MAX n.x, fragment.texcoord[1].z, 1.0;\n",
+   "RCP n.x, n.x;\n",
+   "MAD n.x, n.x, -1280.0, 60.5;\n",
+   "MAD l, l, -0.25, n.x;\n",
+   "MAX l, l, 0.0;\n",
+   "MIN l, l, 31.0;\n",
+   "SUB f.y, l.x, l.y;\n",
+   "MAD l, l, p.z, p.y;\n",
+   "MAD n.x, t.x, 0.99609375, 0.001953125;\n",
+   "MOV n.y, l.y;\n",
+   "TEX m, n, texture[1], 2D;\n",
+   "MOV n.y, l.x;\n",
+   "TEX n, n, texture[1], 2D;\n",
+   "SUB m, m, n;\n",
+   "MAX m, m, 0.0;\n",
+   "MUL t.rgb, t, f.y;\n",
+   "MUL t.rgb, t, 0.03125;\n",
+   "LRP t.rgb, fragment.texcoord[1].w, m, t;\n",
+   "MUL t.rgb, t, fragment.color;\n",
+   "MAD result.color.rgb, hue, f.x, t;\n",
+   "MOV result.color.a, 1.0;\n",
    "END\n",
    NULL
 };
@@ -401,15 +507,16 @@ static int gl_has_ext(const char *name)
    return 0;
 }
 
-static GLuint gl_shader(GLenum type, const char *prelude, const char *const *lines)
+static GLuint gl_shader(GLenum type, const char *prelude, const char *define, const char *const *lines)
 {
-   const char *parts[2];
+   const char *parts[3];
    char src[2048];
    GLint ok = 0;
    GLuint s = qglCreateShader(type);
    parts[0] = prelude;
-   parts[1] = gl_join(lines, src, sizeof(src));
-   qglShaderSource(s, 2, parts, NULL);
+   parts[1] = define;
+   parts[2] = gl_join(lines, src, sizeof(src));
+   qglShaderSource(s, 3, parts, NULL);
    qglCompileShader(s);
    qglGetShaderiv(s, GL_COMPILE_STATUS, &ok);
    if (!ok)
@@ -424,18 +531,48 @@ static GLuint gl_shader(GLenum type, const char *prelude, const char *const *lin
    return s;
 }
 
+static int gl_link(int n, const char *pv, const char *pf)
+{
+   static const char *names[U_COUNT] = { "u_mvp", "u_params", "u_lightplane", "u_tex", "u_map", "u_glow",
+      "u_at", "u_hue" };
+   GLint ok = 0;
+   int i;
+   gl.vs[n] = gl_shader(GL_VERTEX_SHADER, pv, n ? "#define LIGHT\n" : "", glsl_vs);
+   gl.fs[n] = gl_shader(GL_FRAGMENT_SHADER, pf, "", n ? glsl_light_fs : glsl_fs);
+   if (!gl.vs[n] || !gl.fs[n])
+      return 0;
+   gl.program[n] = qglCreateProgram();
+   qglAttachShader(gl.program[n], gl.vs[n]);
+   qglAttachShader(gl.program[n], gl.fs[n]);
+   qglBindAttribLocation(gl.program[n], 0, "a_pos");
+   qglBindAttribLocation(gl.program[n], 1, "a_uv");
+   qglBindAttribLocation(gl.program[n], 2, "a_color");
+   qglBindAttribLocation(gl.program[n], 3, "a_light");
+   qglLinkProgram(gl.program[n]);
+   qglGetProgramiv(gl.program[n], GL_LINK_STATUS, &ok);
+   if (!ok)
+   {
+      char log[512];
+      log[0] = 0;
+      qglGetProgramInfoLog(gl.program[n], sizeof(log), NULL, log);
+      hw_log("prboom: gl program: %s\n", log);
+      return 0;
+   }
+   for (i = 0; i < U_COUNT; i++)
+      gl.uniform[n][i] = qglGetUniformLocation(gl.program[n], names[i]);
+   return 1;
+}
+
 static int gl_build_glsl(void)
 {
    const char *pv, *pf;
    GLint ok = 0;
-   static const char *names[U_COUNT] = { "u_mvp", "u_params", "u_lightplane", "u_tex", "u_map", "u_glow" };
-   int i;
 
    if (gl.mode == HW_R_ES2)
    {
       if (gl.es)
       {
-         pv = "#version 100\n#define ATTR attribute\n#define VARY varying\n";
+         pv = "#version 100\ninvariant gl_Position;\n#define ATTR attribute\n#define VARY varying\n";
          pf = "#version 100\nprecision highp float;\n#define VARY varying\n"
               "#define TEX texture2D\n#define FRAG gl_FragColor\n";
       }
@@ -448,45 +585,24 @@ static int gl_build_glsl(void)
    }
    else if (gl.es)
    {
-      pv = "#version 300 es\n#define ATTR in\n#define VARY out\n";
+      pv = "#version 300 es\ninvariant gl_Position;\n#define ATTR in\n#define VARY out\n";
       pf = "#version 300 es\nprecision highp float;\n#define VARY in\n"
            "#define TEX texture\nout vec4 o_color;\n#define FRAG o_color\n";
    }
    else
    {
-      pv = "#version 330 core\n#define ATTR in\n#define VARY out\n";
+      pv = "#version 330 core\ninvariant gl_Position;\n#define ATTR in\n#define VARY out\n";
       pf = hw_hdr ? "#version 330 core\n#define HDR\n#define VARY in\n"
            "#define TEX texture\nout vec4 o_color;\n#define FRAG o_color\n"
            : "#version 330 core\n#define VARY in\n"
            "#define TEX texture\nout vec4 o_color;\n#define FRAG o_color\n";
    }
-   gl.vs = gl_shader(GL_VERTEX_SHADER, pv, glsl_vs);
-   gl.fs = gl_shader(GL_FRAGMENT_SHADER, pf, glsl_fs);
-   if (!gl.vs || !gl.fs)
+   if (!gl_link(0, pv, pf) || !gl_link(1, pv, pf))
       return 0;
-   gl.program = qglCreateProgram();
-   qglAttachShader(gl.program, gl.vs);
-   qglAttachShader(gl.program, gl.fs);
-   qglBindAttribLocation(gl.program, 0, "a_pos");
-   qglBindAttribLocation(gl.program, 1, "a_uv");
-   qglBindAttribLocation(gl.program, 2, "a_color");
-   qglBindAttribLocation(gl.program, 3, "a_light");
-   qglLinkProgram(gl.program);
-   qglGetProgramiv(gl.program, GL_LINK_STATUS, &ok);
-   if (!ok)
-   {
-      char log[512];
-      log[0] = 0;
-      qglGetProgramInfoLog(gl.program, sizeof(log), NULL, log);
-      hw_log("prboom: gl program: %s\n", log);
-      return 0;
-   }
-   for (i = 0; i < U_COUNT; i++)
-      gl.uniform[i] = qglGetUniformLocation(gl.program, names[i]);
    if (!hw_hdr)
       return 1;
-   gl.encode_vs = gl_shader(GL_VERTEX_SHADER, pv, glsl_encode_vs);
-   gl.encode_fs = gl_shader(GL_FRAGMENT_SHADER, pf, glsl_encode_fs);
+   gl.encode_vs = gl_shader(GL_VERTEX_SHADER, pv, "", glsl_encode_vs);
+   gl.encode_fs = gl_shader(GL_FRAGMENT_SHADER, pf, "", glsl_encode_fs);
    if (!gl.encode_vs || !gl.encode_fs)
       return 0;
    gl.encode = qglCreateProgram();
@@ -501,33 +617,31 @@ static int gl_build_glsl(void)
    return 1;
 }
 
-static int gl_build_arb(void)
+static int gl_arb(GLuint program, GLenum type, const char *const *lines)
 {
    GLint pos = -1;
    char src[2048];
+   qglBindProgramARB(type, program);
+   qglProgramStringARB(type, GL_PROGRAM_FORMAT_ASCII_ARB,
+         (GLsizei)strlen(gl_join(lines, src, sizeof(src))), src);
+   qglGetIntegerv(GL_PROGRAM_ERROR_POSITION_ARB, &pos);
+   if (pos == -1)
+      return 1;
+   hw_log("prboom: ARB %s program error at %d\n",
+         type == GL_VERTEX_PROGRAM_ARB ? "vertex" : "fragment", pos);
+   return 0;
+}
+
+static int gl_build_arb(void)
+{
    if (!qglGenProgramsARB || !qglProgramStringARB)
       return 0;
-   qglGenProgramsARB(1, &gl.arb_vp);
-   qglGenProgramsARB(1, &gl.arb_fp);
-   qglBindProgramARB(GL_VERTEX_PROGRAM_ARB, gl.arb_vp);
-   qglProgramStringARB(GL_VERTEX_PROGRAM_ARB, GL_PROGRAM_FORMAT_ASCII_ARB,
-         (GLsizei)strlen(gl_join(arb_vs, src, sizeof(src))), src);
-   qglGetIntegerv(GL_PROGRAM_ERROR_POSITION_ARB, &pos);
-   if (pos != -1)
-   {
-      hw_log("prboom: ARB vertex program error at %d\n", pos);
-      return 0;
-   }
-   qglBindProgramARB(GL_FRAGMENT_PROGRAM_ARB, gl.arb_fp);
-   qglProgramStringARB(GL_FRAGMENT_PROGRAM_ARB, GL_PROGRAM_FORMAT_ASCII_ARB,
-         (GLsizei)strlen(gl_join(arb_fs, src, sizeof(src))), src);
-   qglGetIntegerv(GL_PROGRAM_ERROR_POSITION_ARB, &pos);
-   if (pos != -1)
-   {
-      hw_log("prboom: ARB fragment program error at %d\n", pos);
-      return 0;
-   }
-   return 1;
+   qglGenProgramsARB(2, gl.arb_vp);
+   qglGenProgramsARB(2, gl.arb_fp);
+   return gl_arb(gl.arb_vp[0], GL_VERTEX_PROGRAM_ARB, arb_vs)
+      && gl_arb(gl.arb_fp[0], GL_FRAGMENT_PROGRAM_ARB, arb_fs)
+      && gl_arb(gl.arb_vp[1], GL_VERTEX_PROGRAM_ARB, arb_light_vs)
+      && gl_arb(gl.arb_fp[1], GL_FRAGMENT_PROGRAM_ARB, arb_light_fs);
 }
 
 static void gl_free_streams(void)
@@ -721,6 +835,7 @@ static int gl_set_stills(unsigned w, unsigned h)
 
 static void gl_deinit(void)
 {
+   int i;
    gl_tex_reset();
    if (gl.still[0])
       qglDeleteTextures(HW_STILLS, gl.still);
@@ -740,16 +855,16 @@ static void gl_deinit(void)
    gl.tex = NULL;
    gl.tex_cap = 0;
    gl_free_streams();
-   if (gl.program)
+   for (i = 0; i < 2; i++)
    {
-      qglDeleteProgram(gl.program);
-      qglDeleteShader(gl.vs);
-      qglDeleteShader(gl.fs);
+      if (gl.program[i]) qglDeleteProgram(gl.program[i]);
+      if (gl.vs[i])      qglDeleteShader(gl.vs[i]);
+      if (gl.fs[i])      qglDeleteShader(gl.fs[i]);
    }
-   if (gl.arb_vp)
+   if (gl.arb_vp[0])
    {
-      qglDeleteProgramsARB(1, &gl.arb_vp);
-      qglDeleteProgramsARB(1, &gl.arb_fp);
+      qglDeleteProgramsARB(2, gl.arb_vp);
+      qglDeleteProgramsARB(2, gl.arb_fp);
    }
    if (gl.vao)
       qglDeleteVertexArrays(1, &gl.vao);
@@ -853,7 +968,8 @@ static void gl_set_state(int state)
 {
    int depth = state != HW_ST_SKYBG && state != HW_ST_2D;
    int write = state == HW_ST_SKYMASK || state == HW_ST_OPAQUE || state == HW_ST_MASKED;
-   int blend = state == HW_ST_TRANS || state == HW_ST_ADD || state == HW_ST_2D;
+   int added = state == HW_ST_ADD || state == HW_ST_LIGHT;
+   int blend = state == HW_ST_TRANS || state == HW_ST_2D || added;
    GLboolean colour = state != HW_ST_SKYMASK;
 
    if (depth) qglEnable(GL_DEPTH_TEST); else qglDisable(GL_DEPTH_TEST);
@@ -862,7 +978,7 @@ static void gl_set_state(int state)
    if (blend)
    {
       qglEnable(GL_BLEND);
-      qglBlendFunc(GL_SRC_ALPHA, state == HW_ST_ADD ? GL_ONE : GL_ONE_MINUS_SRC_ALPHA);
+      qglBlendFunc(GL_SRC_ALPHA, added ? GL_ONE : GL_ONE_MINUS_SRC_ALPHA);
       if (hw_hdr)
          qglBlendEquationSeparate(GL_FUNC_ADD, GL_MAX);   /* what glows stays marked */
    }
@@ -970,7 +1086,7 @@ static void gl_frame_end(const hw_frame_t *f)
    const hw_vertex_t *base = NULL;
    const unsigned *ibase = NULL;
    unsigned i;
-   int last_state = -1, last_view = -1, last_store = 0;
+   int last_state = -1, last_view = -1, last_store = 0, last_light = 0;
    unsigned last_tex = 0;
    GLsizei stride = (GLsizei)sizeof(hw_vertex_t);
 
@@ -1046,8 +1162,8 @@ static void gl_frame_end(const hw_frame_t *f)
          qglEnableVertexAttribArray(6);
          qglEnable(GL_VERTEX_PROGRAM_ARB);
          qglEnable(GL_FRAGMENT_PROGRAM_ARB);
-         qglBindProgramARB(GL_VERTEX_PROGRAM_ARB, gl.arb_vp);
-         qglBindProgramARB(GL_FRAGMENT_PROGRAM_ARB, gl.arb_fp);
+         qglBindProgramARB(GL_VERTEX_PROGRAM_ARB, gl.arb_vp[0]);
+         qglBindProgramARB(GL_FRAGMENT_PROGRAM_ARB, gl.arb_fp[0]);
       }
       else
       {
@@ -1065,11 +1181,16 @@ static void gl_frame_end(const hw_frame_t *f)
          qglBindVertexArray(gl.vao);
          qglBindBuffer(GL_ELEMENT_ARRAY_BUFFER, gl.ibo[gl.slot]);
       }
-      qglUseProgram(gl.program);
-      qglUniform1i(gl.uniform[U_TEX], 0);
-      qglUniform1i(gl.uniform[U_MAP], 1);
+      for (i = 2; i-- > 0;)
+      {
+         if (i && !f->num_lights)
+            continue;
+         qglUseProgram(gl.program[i]);
+         qglUniform1i(gl.uniform[i][U_TEX], 0);
+         qglUniform1i(gl.uniform[i][U_MAP], 1);
+      }
       if (hw_hdr)
-         qglUniform1f(gl.uniform[U_GLOW], f->glow);
+         qglUniform1f(gl.uniform[0][U_GLOW], f->glow);
       qglEnableVertexAttribArray(0);
       qglEnableVertexAttribArray(1);
       qglEnableVertexAttribArray(2);
@@ -1080,8 +1201,10 @@ static void gl_frame_end(const hw_frame_t *f)
    for (i = 0; i < f->num_batches; i++)
    {
       const hw_batch_t *b = &f->batches[i];
-      if (b->state != last_state || b->view != last_view)
+      if (b->state != last_state || b->view != last_view || b->light != last_light)
       {
+         int lit = b->state == HW_ST_LIGHT;
+         const hw_light_t *l = lit ? &f->lights[b->light] : NULL;
          float ref = gl_alpha_ref(b->state);
          const float *m = f->mvp[b->view];
          if (b->view != last_view)
@@ -1091,7 +1214,8 @@ static void gl_frame_end(const hw_frame_t *f)
             else
                qglViewport(0, 0, (GLsizei)f->width, (GLsizei)f->height);
          }
-         gl_set_state(b->state);
+         if (b->state != last_state)
+            gl_set_state(b->state);
          if (gl.mode == HW_R_GL1)
          {
             qglLoadMatrixf(m);
@@ -1101,6 +1225,17 @@ static void gl_frame_end(const hw_frame_t *f)
          {
             float row[4], p[4];
             int r;
+            if (lit != (last_state == HW_ST_LIGHT))
+            {
+               qglBindProgramARB(GL_VERTEX_PROGRAM_ARB, gl.arb_vp[lit]);
+               qglBindProgramARB(GL_FRAGMENT_PROGRAM_ARB, gl.arb_fp[lit]);
+            }
+            if (lit)
+            {
+               qglProgramLocalParameter4fvARB(GL_VERTEX_PROGRAM_ARB, 5, l->at);
+               qglProgramLocalParameter4fvARB(GL_FRAGMENT_PROGRAM_ARB, 1, l->at);
+               qglProgramLocalParameter4fvARB(GL_FRAGMENT_PROGRAM_ARB, 2, l->hue);
+            }
             for (r = 0; r < 4; r++)
             {
                row[0] = m[r]; row[1] = m[4 + r]; row[2] = m[8 + r]; row[3] = m[12 + r];
@@ -1112,14 +1247,23 @@ static void gl_frame_end(const hw_frame_t *f)
          }
          else
          {
+            const GLint *u = gl.uniform[lit];
             float p[3];
-            qglUniformMatrix4fv(gl.uniform[U_MVP], 1, 0, m);
+            if (lit != (last_state == HW_ST_LIGHT))
+               qglUseProgram(gl.program[lit]);
+            if (lit)
+            {
+               qglUniform4f(u[U_AT], l->at[0], l->at[1], l->at[2], l->at[3]);
+               qglUniform4f(u[U_HUE], l->hue[0], l->hue[1], l->hue[2], l->hue[3]);
+            }
+            qglUniformMatrix4fv(u[U_MVP], 1, 0, m);
             HW_FRAME_LIGHT(f, b->state, b->view, p);
-            qglUniform4f(gl.uniform[U_PARAMS], ref, p[0], p[1], p[2]);
-            qglUniform4f(gl.uniform[U_LIGHTPLANE], f->lightplane[b->view][0], f->lightplane[b->view][1],
+            qglUniform4f(u[U_PARAMS], ref, p[0], p[1], p[2]);
+            qglUniform4f(u[U_LIGHTPLANE], f->lightplane[b->view][0], f->lightplane[b->view][1],
                   f->lightplane[b->view][2], f->lightplane[b->view][3]);
          }
          last_state = b->state;
+         last_light = b->light;
          last_view  = b->view;
       }
       if (b->tex != last_tex && b->tex && (b->tex <= gl.ntex || b->tex >= HW_TEX_STILL))

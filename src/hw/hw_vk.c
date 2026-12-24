@@ -33,6 +33,8 @@
 #include "spirv/mv_frag.h"
 #include "spirv/world_hdr_frag.h"
 #include "spirv/encode_frag.h"
+#include "spirv/light_vert.h"
+#include "spirv/light_frag.h"
 
 #define VKF_LIST \
    VKF(vkCreateBuffer) VKF(vkDestroyBuffer) VKF(vkGetBufferMemoryRequirements) \
@@ -64,7 +66,8 @@ static PFN_vkGetPhysicalDeviceFormatProperties qvkGetPhysicalDeviceFormatPropert
 
 #define VK_SLOTS      8
 #define VK_UBO_STRIDE 256
-#define VK_UBO_BLOCKS (HW_ST_COUNT * HW_VIEW_COUNT + 2)
+#define VK_UBO_LIGHTS (HW_ST_COUNT * HW_VIEW_COUNT + 2)
+#define VK_UBO_BLOCKS (VK_UBO_LIGHTS + HW_LIGHTS)
 #define VK_STAGE_SIZE (8u * 1024u * 1024u)
 #define VK_TEXBLOCK   (64u * 1024u * 1024u)
 #define VK_SETS_PER_POOL 4096
@@ -434,7 +437,8 @@ static int vk_pipeline(int which, VkShaderModule vs, VkShaderModule fs)
    int mv = which == VK_PIPE_MV || which == VK_PIPE_ENC;    /* the one triangle of screen.vert */
    int depth = !mv && which != HW_ST_SKYBG && which != HW_ST_2D;
    int write = which == HW_ST_SKYMASK || which == HW_ST_OPAQUE || which == HW_ST_MASKED;
-   int blend = which == HW_ST_TRANS || which == HW_ST_ADD || which == HW_ST_2D;
+   int added = which == HW_ST_ADD || which == HW_ST_LIGHT;
+   int blend = which == HW_ST_TRANS || which == HW_ST_2D || added;
 
    memset(stages, 0, sizeof(stages));
    stages[0].sType = stages[1].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
@@ -485,7 +489,7 @@ static int vk_pipeline(int which, VkShaderModule vs, VkShaderModule fs)
    {
       att.blendEnable = VK_TRUE;
       att.srcColorBlendFactor = VK_BLEND_FACTOR_SRC_ALPHA;
-      att.dstColorBlendFactor = which == HW_ST_ADD ? VK_BLEND_FACTOR_ONE : VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+      att.dstColorBlendFactor = added ? VK_BLEND_FACTOR_ONE : VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
       att.colorBlendOp = VK_BLEND_OP_ADD;
       att.srcAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
       att.dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
@@ -718,7 +722,7 @@ static int vk_init(void)
    VkDescriptorSetLayout sets[3];
    VkDescriptorPoolCreateInfo dpi;
    VkDescriptorPoolSize sizes[2];
-   VkShaderModule wv, wf, sv, mf, ef = VK_NULL_HANDLE;
+   VkShaderModule wv, wf, sv, mf, lv, lf, ef = VK_NULL_HANDLE;
    VkFormatProperties fp;
    static const VkFormat depth_formats[3] =
       { VK_FORMAT_D32_SFLOAT, VK_FORMAT_D24_UNORM_S8_UINT, VK_FORMAT_D16_UNORM };
@@ -804,17 +808,21 @@ static int vk_init(void)
       : vk_module(spirv_world_frag, sizeof(spirv_world_frag));
    sv = vk_module(spirv_screen_vert, sizeof(spirv_screen_vert));
    mf = vk_module(spirv_mv_frag, sizeof(spirv_mv_frag));
+   lv = vk_module(spirv_light_vert, sizeof(spirv_light_vert));
+   lf = vk_module(spirv_light_frag, sizeof(spirv_light_frag));
    if (hw_hdr)
       ef = vk_module(spirv_encode_frag, sizeof(spirv_encode_frag));
-   if (!wv || !wf || !sv || !mf || (hw_hdr && !ef))
+   if (!wv || !wf || !sv || !mf || !lv || !lf || (hw_hdr && !ef))
       ok = 0;
    for (i = 0; ok && i < HW_ST_COUNT; i++)
-      ok = vk_pipeline(i, wv, wf);
+      ok = i == HW_ST_LIGHT ? vk_pipeline(i, lv, lf) : vk_pipeline(i, wv, wf);
    if (ok)
       ok = vk_pipeline(VK_PIPE_MV, sv, mf);
    if (ok && hw_hdr)
       ok = vk_pipeline(VK_PIPE_ENC, sv, ef);
    if (ef) qvkDestroyShaderModule(vk.dev, ef, NULL);
+   if (lv) qvkDestroyShaderModule(vk.dev, lv, NULL);
+   if (lf) qvkDestroyShaderModule(vk.dev, lf, NULL);
    if (wv) qvkDestroyShaderModule(vk.dev, wv, NULL);
    if (wf) qvkDestroyShaderModule(vk.dev, wf, NULL);
    if (sv) qvkDestroyShaderModule(vk.dev, sv, NULL);
@@ -1266,7 +1274,7 @@ static void vk_frame_end(const hw_frame_t *f)
    VkDeviceSize zero = 0;
    VkSubmitInfo si;
    unsigned i;
-   int last_state = -1, last_view = -1, last_store = 0;
+   int last_state = -1, last_view = -1, last_store = 0, last_light = 0, done;
    unsigned last_tex = 0;
    int st, view;
 
@@ -1328,6 +1336,22 @@ static void vk_frame_end(const hw_frame_t *f)
          HW_FRAME_LIGHT(f, st, view, blk + 21);
          blk[24] = f->glow;
       }
+   /* and one a light, for the view it is drawn in */
+   done = -1;
+   for (i = 0; i < f->num_batches; i++)
+   {
+      const hw_batch_t *b = &f->batches[i];
+      float *blk;
+      if (b->state != HW_ST_LIGHT || (int)b->light == done)
+         continue;
+      done = b->light;
+      blk = (float *)((char *)s->ubo.map + (VK_UBO_LIGHTS + b->light) * VK_UBO_STRIDE);
+      memcpy(blk, f->mvp[b->view], sizeof(float) * 16);
+      memcpy(blk + 16, f->lightplane[b->view], sizeof(float) * 4);
+      blk[20] = 0.0f;
+      HW_FRAME_LIGHT(f, b->state, b->view, blk + 21);
+      memcpy(blk + 24, &f->lights[b->light], sizeof(hw_light_t));
+   }
 
    memset(clear, 0, sizeof(clear));
    clear[0].color.float32[3] = 1.0f;
@@ -1357,9 +1381,10 @@ static void vk_frame_end(const hw_frame_t *f)
    for (i = 0; i < f->num_batches; i++)
    {
       const hw_batch_t *b = &f->batches[i];
-      if (b->state != last_state || b->view != last_view)
+      if (b->state != last_state || b->view != last_view || b->light != last_light)
       {
-         uint32_t off = (uint32_t)((b->state * HW_VIEW_COUNT + b->view) * VK_UBO_STRIDE);
+         uint32_t off = (uint32_t)((b->state == HW_ST_LIGHT ? VK_UBO_LIGHTS + b->light
+                  : b->state * HW_VIEW_COUNT + b->view) * VK_UBO_STRIDE);
          if (b->view != last_view)
          {
             if (b->view != HW_VIEW_2D)
@@ -1374,10 +1399,12 @@ static void vk_frame_end(const hw_frame_t *f)
             }
             qvkCmdSetViewport(cmd, 0, 1, &vp);
          }
-         qvkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, vk.pipe[b->state]);
+         if (b->state != last_state)
+            qvkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, vk.pipe[b->state]);
          qvkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, vk.layout, 0, 1,
                &s->ubo_set, 1, &off);
          last_state = b->state;
+         last_light = b->light;
          last_view  = b->view;
       }
       if (b->tex != last_tex && b->tex && (b->tex <= vk.ntex || b->tex >= HW_TEX_STILL))

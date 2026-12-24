@@ -19,6 +19,7 @@ layout(set = 0, binding = 0, std140) uniform Block
 layout(location = 0) out vec2 v_uv;
 layout(location = 1) out vec4 v_color;
 layout(location = 2) out vec4 v_light;
+invariant gl_Position;          /* light.vert draws over it */
 
 void main()
 {

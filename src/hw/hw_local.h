@@ -9,6 +9,7 @@
 #include "../doomtype.h"
 #include "../m_fixed.h"
 #include "../r_defs.h"
+#include "../r_dynlight.h"
 
 #define HW_F(x) ((float)(x) * (1.0f / 65536.0f))
 
@@ -37,7 +38,7 @@ typedef struct hw_prim
    unsigned short count;    /* a fan of count vertices */
    unsigned char state;
    unsigned char view;
-   float order;             /* translucent: distance; 2D: sequence */
+   float order;             /* translucent: distance; 2D: sequence; HW_ST_LIGHT: the light */
    unsigned key_hi, key_lo; /* where it sorts, made when the frame is gathered */
    struct hw_prim *next;    /* the next with the same key, or NULL */
 } hw_prim_t;
@@ -62,7 +63,8 @@ typedef struct hw_kprim
    unsigned texref;
    unsigned first;
    unsigned short count;
-   unsigned short state;
+   unsigned char state;
+   unsigned char lit;       /* dynamic lights add to it */
    float px, py, pz, nx, ny, nz;
    float ox, oy;            /* where its distance is taken, when it blends */
 } hw_kprim_t;
@@ -94,6 +96,10 @@ typedef struct hw_ctx
    hw_built_t *built;
    unsigned nbuilt, builtcap;
    unsigned kept_drawn;     /* subsectors, from the store */
+   int only_glow;           /* the walls and planes themselves are drawn: only
+                             * what glows beside them is wanted */
+   int num_lit;             /* the lights that may reach what is drawn, -1: any */
+   unsigned char lit[DL_MAX_ACTIVE];
 } hw_ctx_t;
 
 typedef struct hw_view

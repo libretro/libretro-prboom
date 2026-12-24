@@ -27,6 +27,8 @@
 #include "dxbc/world_hdr_frag.h"
 #include "dxbc/screen_vert.h"
 #include "dxbc/encode_frag.h"
+#include "dxbc/light_vert.h"
+#include "dxbc/light_frag.h"
 
 /* what is drawn into; with HDR that is encoded into another */
 #define DX11_SCENE_FORMAT (hw_hdr ? DXGI_FORMAT_R16G16B16A16_FLOAT : DXGI_FORMAT_R8G8B8A8_UNORM)
@@ -62,6 +64,8 @@ static struct
    ID3D11PixelShader *ps;
    ID3D11VertexShader *enc_vs;
    ID3D11PixelShader *enc_ps;
+   ID3D11VertexShader *light_vs;
+   ID3D11PixelShader *light_ps;
    ID3D11InputLayout *layout;
    ID3D11Buffer *cbuf, *vb, *ib;
    ID3D11Buffer *store;                 /* vertices kept from frame to frame */
@@ -220,13 +224,15 @@ static int dx11_init(void)
                hw_hdr ? sizeof(dxbc_world_hdr_frag) : sizeof(dxbc_world_frag), NULL, &dx.ps))
          || (hw_hdr && (FAILED(ID3D11Device_CreateVertexShader(dx.dev, dxbc_screen_vert, sizeof(dxbc_screen_vert), NULL, &dx.enc_vs))
                || FAILED(ID3D11Device_CreatePixelShader(dx.dev, dxbc_encode_frag, sizeof(dxbc_encode_frag), NULL, &dx.enc_ps))))
+         || FAILED(ID3D11Device_CreateVertexShader(dx.dev, dxbc_light_vert, sizeof(dxbc_light_vert), NULL, &dx.light_vs))
+         || FAILED(ID3D11Device_CreatePixelShader(dx.dev, dxbc_light_frag, sizeof(dxbc_light_frag), NULL, &dx.light_ps))
          || FAILED(ID3D11Device_CreateInputLayout(dx.dev, elems, 4, dxbc_world_vert, sizeof(dxbc_world_vert), &dx.layout)))
    {
       hw_log("prboom: Direct3D 11 would not take the shaders\n");
       return 0;
    }
    memset(&bd, 0, sizeof(bd));
-   bd.ByteWidth = 112;
+   bd.ByteWidth = 128;
    bd.Usage = D3D11_USAGE_DYNAMIC;
    bd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
    bd.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
@@ -350,6 +356,8 @@ static void dx11_deinit(void)
    if (dx.ps)     ID3D11PixelShader_Release(dx.ps);
    if (dx.enc_vs) ID3D11VertexShader_Release(dx.enc_vs);
    if (dx.enc_ps) ID3D11PixelShader_Release(dx.enc_ps);
+   if (dx.light_vs) ID3D11VertexShader_Release(dx.light_vs);
+   if (dx.light_ps) ID3D11PixelShader_Release(dx.light_ps);
    memset(&dx, 0, sizeof(dx));
 }
 
@@ -446,7 +454,7 @@ static int dx11_frame_begin(unsigned width, unsigned height,
    return 1;
 }
 
-static void dx11_block(const hw_frame_t *f, int state, int view)
+static void dx11_block(const hw_frame_t *f, int state, int view, unsigned light)
 {
    D3D11_MAPPED_SUBRESOURCE m;
    float ref = 0.0f;
@@ -461,7 +469,10 @@ static void dx11_block(const hw_frame_t *f, int state, int view)
       memcpy(blk + 16, f->lightplane[view], sizeof(float) * 4);
       blk[20] = ref;
       HW_FRAME_LIGHT(f, state, view, blk + 21);
-      blk[24] = f->glow;
+      if (state == HW_ST_LIGHT)
+         memcpy(blk + 24, &f->lights[light], sizeof(hw_light_t));
+      else
+         blk[24] = f->glow;
       ID3D11DeviceContext_Unmap(dx.ctx, (ID3D11Resource *)dx.cbuf, 0);
    }
 }
@@ -509,7 +520,7 @@ static void dx11_frame_end(const hw_frame_t *f)
    D3D11_VIEWPORT vp;
    UINT stride = sizeof(hw_vertex_t), offset = 0;
    unsigned i;
-   int last_state = -1, last_view = -1, last_store = 0;
+   int last_state = -1, last_view = -1, last_store = 0, last_light = 0;
    unsigned last_tex = 0;
 
    ID3D11DeviceContext_Unmap(dx.ctx, (ID3D11Resource *)dx.vb, 0);
@@ -547,12 +558,12 @@ static void dx11_frame_end(const hw_frame_t *f)
    for (i = 0; i < f->num_batches; i++)
    {
       const hw_batch_t *b = &f->batches[i];
-      if (b->state != last_state || b->view != last_view)
+      if (b->state != last_state || b->view != last_view || b->light != last_light)
       {
          int st = b->state;
          int depth = (st == HW_ST_SKYBG || st == HW_ST_2D) ? 0
-            : (st == HW_ST_TRANS || st == HW_ST_ADD) ? 2 : 1;
-         int blend = st == HW_ST_SKYMASK ? 3 : st == HW_ST_ADD ? 2
+            : (st == HW_ST_TRANS || st == HW_ST_ADD || st == HW_ST_LIGHT) ? 2 : 1;
+         int blend = st == HW_ST_SKYMASK ? 3 : (st == HW_ST_ADD || st == HW_ST_LIGHT) ? 2
             : (st == HW_ST_TRANS || st == HW_ST_2D) ? 1 : 0;
          if (b->view != last_view)
          {
@@ -570,8 +581,14 @@ static void dx11_frame_end(const hw_frame_t *f)
          }
          ID3D11DeviceContext_OMSetBlendState(dx.ctx, dx.blend[blend], factor, 0xffffffffu);
          ID3D11DeviceContext_OMSetDepthStencilState(dx.ctx, dx.depth[depth], 0);
-         dx11_block(f, b->state, b->view);
+         if ((st == HW_ST_LIGHT) != (last_state == HW_ST_LIGHT))
+         {
+            ID3D11DeviceContext_VSSetShader(dx.ctx, st == HW_ST_LIGHT ? dx.light_vs : dx.vs, NULL, 0);
+            ID3D11DeviceContext_PSSetShader(dx.ctx, st == HW_ST_LIGHT ? dx.light_ps : dx.ps, NULL, 0);
+         }
+         dx11_block(f, b->state, b->view, b->light);
          last_state = b->state;
+         last_light = b->light;
          last_view  = b->view;
       }
       if (b->tex != last_tex && b->tex && (b->tex <= dx.ntex || b->tex >= HW_TEX_STILL))

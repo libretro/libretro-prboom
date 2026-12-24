@@ -1621,6 +1621,46 @@ static void sub_split(unsigned child, const double *poly, int n, int depth)
 static void keep_free(void);
 static void keep_level(int nctx);
 
+/* the ground a subsector's floor and walls cover: x0 y0 x1 y1 */
+static float *sub_box;
+
+static void sub_box_add(float *b, const float *xy, int n)
+{
+   for (; n > 0; n--, xy += 2)
+   {
+      if (xy[0] < b[0]) b[0] = xy[0];
+      if (xy[1] < b[1]) b[1] = xy[1];
+      if (xy[0] > b[2]) b[2] = xy[0];
+      if (xy[1] > b[3]) b[3] = xy[1];
+   }
+}
+
+static void sub_boxes(void)
+{
+   int i, k;
+   sub_box = (float *)malloc(sizeof(float) * 4 * ((size_t)numsubsectors + 1));
+   for (i = 0; sub_box && i < numsubsectors; i++)
+   {
+      float *b = sub_box + (size_t)i * 4;
+      b[0] = b[1] = 1e30f;
+      b[2] = b[3] = -1e30f;
+      sub_box_add(b, sub_xy + sub_first[i] * 2, sub_count[i]);
+      for (k = sub_extra[i]; k >= 0; k = xf_next[k])
+         sub_box_add(b, sub_xy + xf_first[k] * 2, xf_count[k]);
+      for (k = 0; k < subsectors[i].numlines; k++)
+      {
+         const seg_t *seg = &segs[subsectors[i].firstline + k];
+         float xy[4];
+         xy[0] = HW_F(seg->v1->x); xy[1] = HW_F(seg->v1->y);
+         xy[2] = HW_F(seg->v2->x); xy[3] = HW_F(seg->v2->y);
+         sub_box_add(b, xy, 2);
+      }
+      /* the mesh has its corners a little off the map's */
+      b[0] -= 2.0f; b[1] -= 2.0f;
+      b[2] += 2.0f; b[3] += 2.0f;
+   }
+}
+
 void HW_SceneFree(void)
 {
    free(sub_xy);       sub_xy = NULL; sub_xy_n = sub_xy_cap = 0;
@@ -1640,6 +1680,7 @@ void HW_SceneFree(void)
    free(sub_count);    sub_count = NULL;
    free(sec_stamp);    sec_stamp = NULL;
    keep_free();
+   free(sub_box);      sub_box = NULL;
    free(hw_vis_subs);  hw_vis_subs = NULL;
    free(hw_vis_things); hw_vis_things = NULL;
    free(drawn_things); drawn_things = NULL;
@@ -1739,8 +1780,12 @@ void HW_SceneLevel(void)
             vs_sec[i] = -1;
       free(fill);
    }
-   if ((hw_caps & HW_CAP_STORE) && !(hw_caps & HW_CAP_VERTEX_LIGHT))
-      keep_level(HW_KEEP_CTX);
+   if (!(hw_caps & HW_CAP_VERTEX_LIGHT))
+   {
+      sub_boxes();
+      if (hw_caps & HW_CAP_STORE)
+         keep_level(HW_KEEP_CTX);
+   }
    if (numnodes > 0)
    {
       fixed_t all[4];
@@ -1772,7 +1817,8 @@ void HW_SceneLevel(void)
  * a flickering light costs what it did, and the store is not written
  * for it.  Slopes, 3D floors, deep water, portals and polyobjects are
  * not kept, nor is anything on a frame whose vertices carry more than
- * the level: dynamic lights and glow, a gun's flash, a colormap. */
+ * the level: a gun's flash, a colormap.  Dynamic lights draw the kept
+ * vertices again, and what glows is drawn over them. */
 typedef struct
 {
    fixed_t fh, ch, fx, fy, cx, cy;
@@ -1908,15 +1954,26 @@ static void keep_level(int nctx)
 
 unsigned HW_KeepSize(void) { return keep_size; }
 
+/* this frame's dynamic lights: where they are, and the radius squared */
+static float dyn_light[DL_MAX_ACTIVE][4];
+
 /* main thread, before the frame's first collect */
 void HW_KeepBegin(hw_ctx_t *c, int nctx, int on)
 {
    int i;
-   keep_on = on && keep_sub && !R_DynLightsActive() && !u_glow_present && !u_glow_walls_present;
+   for (i = R_DynLightsActive(); i-- > 0;)
+   {
+      float strength, rgb[3];
+      R_DynLightGet(i, dyn_light[i], &dyn_light[i][3], &strength, rgb);
+      dyn_light[i][3] *= dyn_light[i][3];
+   }
+   keep_on = on && keep_sub;
    keep_frame++;
    for (i = 0; i < nctx; i++)
    {
       c[i].keeping  = 0;
+      c[i].only_glow = 0;
+      c[i].num_lit  = -1;
       c[i].nkp      = 0;
       c[i].nbuilt   = 0;
       c[i].kept_drawn = 0;
@@ -2031,10 +2088,72 @@ static void keep_sides(const subsector_t *sub, keep_sub_t *ks)
    }
 }
 
+/* --- dynamic lights, where the renderer has them ------------------------ */
+
+/* The renderer works out what a light adds (light.frag): what the light
+ * may reach is drawn again, from the vertices it was drawn from. */
+static int hw_lights_on(void)
+{
+   return !hw_view.bake && !hw_view.fullbright && R_DynLightsActive();
+}
+
+/* the lights that reach a subsector's ground */
+static void hw_lights_at(hw_ctx_t *c, int num)
+{
+   const float *b;
+   int i, n = R_DynLightsActive();
+   c->num_lit = -1;
+   if (!sub_box)
+      return;
+   b = sub_box + (size_t)num * 4;
+   c->num_lit = 0;
+   for (i = 0; i < n; i++)
+   {
+      const float *pos = dyn_light[i];
+      float dx, dy;
+      dx = pos[0] < b[0] ? b[0] - pos[0] : pos[0] > b[2] ? pos[0] - b[2] : 0.0f;
+      dy = pos[1] < b[1] ? b[1] - pos[1] : pos[1] > b[3] ? pos[1] - b[3] : 0.0f;
+      if (dx * dx + dy * dy < pos[3])
+         c->lit[c->num_lit++] = (unsigned char)i;
+   }
+}
+
+/* The prims from p0 to p1 again, for each light in front of their plane
+ * and near enough to it; n, of any length, points to its front, and is
+ * NULL for a surface with more than one. */
+static void hw_light_prims(hw_ctx_t *c, unsigned p0, unsigned p1, const float *p, const float *n)
+{
+   int i, count = c->num_lit < 0 ? R_DynLightsActive() : c->num_lit;
+   for (i = 0; i < count; i++)
+   {
+      int light = c->num_lit < 0 ? i : c->lit[i];
+      unsigned k;
+      if (n)
+      {
+         const float *pos = dyn_light[light];
+         float h = (pos[0] - p[0]) * n[0] + (pos[1] - p[1]) * n[1] + (pos[2] - p[2]) * n[2];
+         if (h <= 0.0f || h * h >= pos[3] * (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]))
+            continue;
+      }
+      /* never at the cost of the scene itself: the last quarter of the
+       * frame's room is left to it */
+      if (c->nprims + (p1 - p0) > c->pcap - c->pcap / 4)
+         return;
+      for (k = p0; k < p1; k++)
+      {
+         hw_prim_t *q = &c->prims[c->nprims++];
+         *q = c->prims[k];
+         q->state = HW_ST_LIGHT;
+         q->order = (float)light;
+      }
+   }
+}
+
 /* any thread: those of n kept prims the view is on the right side of */
 static void keep_emit(hw_ctx_t *c, const hw_kprim_t *k, unsigned n)
 {
    unsigned i;
+   int lights = hw_lights_on() && c->num_lit != 0;
    for (i = 0; i < n; i++, k++)
    {
       hw_prim_t *p;
@@ -2053,6 +2172,8 @@ static void keep_emit(hw_ctx_t *c, const hw_kprim_t *k, unsigned n)
       p->state  = (unsigned char)k->state;
       p->view   = (unsigned char)c->view;
       p->order  = (k->ox - hw_view.x) * hw_view.fx + (k->oy - hw_view.y) * hw_view.fy;
+      if (lights && k->lit)
+         hw_light_prims(c, c->nprims - 1, c->nprims, &k->px, &k->nx);
    }
 }
 
@@ -2586,7 +2707,10 @@ static void hw_put(hw_vertex_t *v, float x, float y, float z, float tu, float tv
  * and that much brightness in the vertex colours, and once more in
  * the plain hue for a light that has one.  The patch a light covers
  * is cut into LIGHT_CELLS squares a side, so that the colours, which
- * run straight between vertices, follow the falloff's curve. */
+ * run straight between vertices, follow the falloff's curve.
+ *
+ * That is for a renderer whose light is baked into its vertices, and for
+ * what glows; the others are given the lights (hw_light_prims). */
 #define LIGHT_CELLS 4
 #define LIGHT_IN    14           /* corners a polygon comes with, at most */
 #define LIGHT_POLY  (LIGHT_IN + 8)
@@ -2715,7 +2839,7 @@ static void hw_light_poly(hw_ctx_t *c, unsigned ref, const float *xyzuv,
    float e1[3], e2[3], len, pmin, pmax, qmin, qmax;
    int   count = R_DynLightsActive(), i, k;
 
-   if (n < 3 || n > LIGHT_IN || hw_view.fullbright)
+   if (!count || !hw_view.bake || n < 3 || n > LIGHT_IN || hw_view.fullbright)
       return;
    /* two axes in the plane: along the first edge, and across it */
    e1[0] = xyzuv[5] - xyzuv[0];
@@ -3020,38 +3144,12 @@ static void hw_wall_piece(hw_ctx_t *c, unsigned ref, int state, float dist,
       float xa, float ya, float xb, float yb, float ua, float ub,
       float zta, float zba, float ztb, float zbb,
       const float *hl, int nl, const float *hr, int nr,
-      float anchor, float th, int light, int bright, int alpha,
-      const sector_t *front)
+      float anchor, float th, int light, int bright, int alpha)
 {
    hw_vertex_t *v;
    int i, n = 0;
    if (zta < zba) zta = zba;
    if (ztb < zbb) ztb = zbb;
-   /* what the lights add goes over an opaque or a masked wall */
-   if ((state == HW_ST_OPAQUE || state == HW_ST_MASKED) && !bright
-         && (R_DynLightsActive() || u_glow_present))
-   {
-      float q[20], wx = yb - ya, wy = xa - xb;
-      float wl = (float)sqrt(wx * wx + wy * wy);
-      if (wl > 0.001f)
-      {
-         wx /= wl; wy /= wl;
-         /* the side the view is on */
-         if ((hw_view.x - xa) * wx + (hw_view.y - ya) * wy < 0.0f)
-         {
-            wx = -wx; wy = -wy;
-         }
-         q[0]  = xa; q[1]  = ya; q[2]  = zta; q[3]  = ua; q[4]  = (anchor - zta) / th;
-         q[5]  = xb; q[6]  = yb; q[7]  = ztb; q[8]  = ub; q[9]  = (anchor - ztb) / th;
-         q[10] = xb; q[11] = yb; q[12] = zbb; q[13] = ub; q[14] = (anchor - zbb) / th;
-         q[15] = xa; q[16] = ya; q[17] = zba; q[18] = ua; q[19] = (anchor - zba) / th;
-         if (R_DynLightsActive())
-            hw_light_poly(c, ref, q, 4, wx, wy, 0.0f,
-                  LIGHT_ORDER - 1.0f - (float)(ref & 0xffffu), light);
-         hw_glow_wall(c, ref, q, wx, wy,
-               LIGHT_ORDER - 1.0f - (float)(ref & 0xffffu), light, front);
-      }
-   }
    if (!nl && !nr)
    {
       v = HW_Alloc(c, ref, state, c->view, 4, dist);
@@ -3079,6 +3177,30 @@ static void hw_wall_piece(hw_ctx_t *c, unsigned ref, int state, float dist,
    v[n] = v[1];
 }
 
+/* what the lights add over a wall */
+static void hw_wall_light(hw_ctx_t *c, unsigned ref, const hw_wallpos_t *w,
+      float zt1, float zb1, float zt2, float zb2, float anchor,
+      float tw, float th, int light)
+{
+   float q[20], wx = w->y2 - w->y1, wy = w->x1 - w->x2;
+   float wl = (float)sqrt(wx * wx + wy * wy);
+   float order = LIGHT_ORDER - 1.0f - (float)(ref & 0xffffu);
+   if (wl <= 0.001f)
+      return;
+   wx /= wl; wy /= wl;
+   /* the side the view is on */
+   if ((hw_view.x - w->x1) * wx + (hw_view.y - w->y1) * wy < 0.0f)
+   {
+      wx = -wx; wy = -wy;
+   }
+   q[0]  = w->x1; q[1]  = w->y1; q[2]  = zt1; q[3]  = w->u1 / tw; q[4]  = (anchor - zt1) / th;
+   q[5]  = w->x2; q[6]  = w->y2; q[7]  = zt2; q[8]  = w->u2 / tw; q[9]  = (anchor - zt2) / th;
+   q[10] = w->x2; q[11] = w->y2; q[12] = zb2; q[13] = w->u2 / tw; q[14] = (anchor - zb2) / th;
+   q[15] = w->x1; q[16] = w->y1; q[17] = zb1; q[18] = w->u1 / tw; q[19] = (anchor - zb1) / th;
+   hw_light_poly(c, ref, q, 4, wx, wy, 0.0f, order, light);
+   hw_glow_wall(c, ref, q, wx, wy, order, light, w->front);
+}
+
 /* A wall, drawn so that it shares every vertex with what it touches: it
  * runs through the floor mesh's corners along its seg, and at its two
  * ends has a vertex at each height the sectors meeting there have. */
@@ -3089,7 +3211,8 @@ static void hw_wall(hw_ctx_t *c, const hw_wallpos_t *w, int tex, int state,
    unsigned ref;
    float tw, th, hl[WALL_H], hr[WALL_H];
    float dx = w->x2 - w->x1, dy = w->y2 - w->y1, len2 = dx * dx + dy * dy;
-   int layer, layers = 1, bright_tex = 0, glows;
+   int layer, layers = 1, bright_tex = 0, glows, plain;
+   unsigned p0;
 
    if (tex <= 0 || tex >= numtextures)
       return;
@@ -3101,6 +3224,13 @@ static void hw_wall(hw_ctx_t *c, const hw_wallpos_t *w, int tex, int state,
    HW_TexSize(ref, &tw, &th);
    /* a glowing texture is drawn at full brightness */
    glows = u_glow_walls_present && U_GlowForWallTexture(tex) != NULL;
+   /* what the lights add goes over an opaque or a masked wall */
+   plain = !glows && (state == HW_ST_OPAQUE || state == HW_ST_MASKED);
+   if (!c->keeping && plain && (hw_view.bake ? R_DynLightsActive() || u_glow_present : u_glow_present))
+      hw_wall_light(c, ref, w, zt1, zb1, zt2, zb2, anchor, tw, th, light);
+   if (c->only_glow)
+      return;
+   p0 = c->nprims;
    /* brightmapped texels again, on top, at full brightness */
    if ((state == HW_ST_OPAQUE || state == HW_ST_MASKED) && U_BrightmaskForTexture(tex))
    {
@@ -3114,6 +3244,7 @@ static void hw_wall(hw_ctx_t *c, const hw_wallpos_t *w, int tex, int state,
       int li = layer ? 255 : light, br = layer ? HW_GLOWS : glows ? 255 : 0, al = layer ? 255 : alpha;
       float xa = w->x1, ya = w->y1, ta = 0.0f;
       int i;
+      c->face.lit = (unsigned char)(plain && !layer);
       for (i = 0; i <= w->nsplit; i++)
       {
          float xb, yb, tb, zta, zba, ztb, zbb;
@@ -3138,9 +3269,15 @@ static void hw_wall(hw_ctx_t *c, const hw_wallpos_t *w, int tex, int state,
             nr = hw_heights(w->v2, xb, yb, zbb, ztb, hr);
          hw_wall_piece(c, r, st, w->dist, xa, ya, xb, yb,
                (w->u1 + (w->u2 - w->u1) * ta) / tw, (w->u1 + (w->u2 - w->u1) * tb) / tw,
-               zta, zba, ztb, zbb, hl, nl, hr, nr, anchor, th, li, br, al,
-               w->front);
+               zta, zba, ztb, zbb, hl, nl, hr, nr, anchor, th, li, br, al);
          xa = xb; ya = yb; ta = tb;
+      }
+      if (!layer && plain && !c->keeping && hw_lights_on())
+      {
+         float p[3], n[3];
+         p[0] = w->x1; p[1] = w->y1; p[2] = 0.0f;
+         n[0] = dy;    n[1] = -dx;   n[2] = 0.0f;
+         hw_light_prims(c, p0, c->nprims, p, n);
       }
    }
    (void)bright_tex;
@@ -3360,7 +3497,7 @@ static void hw_plane_fan(hw_ctx_t *c, const float *xy, int n, const sector_t *se
       int pic, int light, fixed_t xoffs, fixed_t yoffs, int state, int alpha,
       int pooled)
 {
-   int i, glows;
+   int i, glows, plain;
    const secplane_t *slope = ceiling ? sec->ceiling_slope : sec->floor_slope;
    float h = HW_F(ceiling ? sec->ceilingheight : sec->floorheight);
    float tw, th, ox = HW_F(xoffs), oy = HW_F(yoffs);
@@ -3387,11 +3524,13 @@ static void hw_plane_fan(hw_ctx_t *c, const float *xy, int n, const sector_t *se
    pic = flattranslation[pic];
    ref = HW_TEXREF(HW_TK_FLAT, pic);
    HW_TexSize(ref, &tw, &th);
-   v = HW_Alloc(c, ref, state, c->view, (unsigned)n,
+   plain = !glows && state == HW_ST_OPAQUE;
+   c->face.lit = (unsigned char)plain;
+   v = c->only_glow ? NULL : HW_Alloc(c, ref, state, c->view, (unsigned)n,
          (xy[0] - hw_view.x) * hw_view.fx + (xy[1] - hw_view.y) * hw_view.fy);
-   if (!v)
+   if (!v && !c->only_glow)
       return;
-   for (i = 0; i < n; i++)
+   for (i = 0; v && i < n; i++)
    {
       float x = xy[i * 2], y = xy[i * 2 + 1], z = h;
       if (slope)
@@ -3401,7 +3540,14 @@ static void hw_plane_fan(hw_ctx_t *c, const float *xy, int n, const sector_t *se
    }
    /* what the lights add, over an opaque plane: the polygon a few
     * corners at a time, each piece a fan about the first */
-   if (state == HW_ST_OPAQUE && !glows && (R_DynLightsActive() || (pooled && !slope)))
+   if (v && plain && !c->keeping && hw_lights_on())
+   {
+      float p[3], up[3];
+      p[0] = p[1] = 0.0f; p[2] = h;
+      up[0] = up[1] = 0.0f; up[2] = ceiling ? -1.0f : 1.0f;
+      hw_light_prims(c, c->nprims - 1, c->nprims, p, slope ? NULL : up);
+   }
+   if (plain && !c->keeping && ((hw_view.bake && R_DynLightsActive()) || (pooled && !slope)))
    {
       float q[LIGHT_IN * 5], nx = 0.0f, ny = 0.0f, nz = ceiling ? -1.0f : 1.0f;
       float order = LIGHT_ORDER - 1.0f - (float)(ref & 0xffffu);
@@ -3442,9 +3588,11 @@ static void hw_plane_fan(hw_ctx_t *c, const float *xy, int n, const sector_t *se
                   (ceiling ? sec->ceilingheight : sec->floorheight) >> FRACBITS);
       }
    }
-   if (state == HW_ST_OPAQUE && pic < numflats && U_BrightmaskForFlat(pic))
+   if (state == HW_ST_OPAQUE && !c->only_glow && pic < numflats && U_BrightmaskForFlat(pic))
    {
-      hw_vertex_t *b = HW_Alloc(c, HW_TEXREF(HW_TK_FLATBRIGHT, pic), HW_ST_TRANS, c->view, (unsigned)n,
+      hw_vertex_t *b;
+      c->face.lit = 0;
+      b = HW_Alloc(c, HW_TEXREF(HW_TK_FLATBRIGHT, pic), HW_ST_TRANS, c->view, (unsigned)n,
             (xy[0] - hw_view.x) * hw_view.fx + (xy[1] - hw_view.y) * hw_view.fy);
       if (!b)
          return;
@@ -3473,13 +3621,38 @@ static void hw_plane(hw_ctx_t *c, int num, const sector_t *sec, int ceiling,
             pic, light, xoffs, yoffs, state, alpha, pooled);
 }
 
+/* a subsector's own planes and segs, all as plain as a kept one's are */
+static void keep_shapes(hw_ctx_t *c, int num, const subsector_t *sub)
+{
+   sector_t tempsec;
+   int fl, cl, i;
+   const sector_t *front = R_FakeFlat(sub->sector, &tempsec, &fl, &cl, FALSE);
+   hw_plane(c, num, front, 0, front->floorpic, fl, front->floor_xoffs, front->floor_yoffs,
+         HW_ST_OPAQUE, 255);
+   hw_plane(c, num, front, 1, front->ceilingpic, cl, front->ceiling_xoffs, front->ceiling_yoffs,
+         HW_ST_OPAQUE, 255);
+   for (i = 0; i < sub->numlines; i++)
+      hw_seg(c, &segs[sub->firstline + i], front);
+}
+
+/* what glows beside a subsector that was drawn from the store */
+static void keep_glow(hw_ctx_t *c, int num, const subsector_t *sub)
+{
+   if (hw_view.fullbright)
+      return;
+   if ((u_glow_present && (U_GlowForFlat(sub->sector->floorpic) || U_GlowForFlat(sub->sector->ceilingpic)))
+         || R_GlowSector((int)(sub->sector - sectors)))
+   {
+      c->only_glow = 1;
+      keep_shapes(c, num, sub);
+      c->only_glow = 0;
+   }
+}
+
 /* a subsector's own planes and segs, both sides of each, to be kept */
 static int keep_build(hw_ctx_t *c, int num, const subsector_t *sub, unsigned serial)
 {
    hw_built_t *b;
-   sector_t tempsec;
-   int fl, cl, i;
-   const sector_t *front;
    if (c->nbuilt == c->builtcap)
       return 0;
    b = &c->built[c->nbuilt];
@@ -3489,13 +3662,7 @@ static int keep_build(hw_ctx_t *c, int num, const subsector_t *sub, unsigned ser
    b->k0     = c->nkp;
    c->keeping     = 1;
    c->keep_failed = 0;
-   front = R_FakeFlat(sub->sector, &tempsec, &fl, &cl, FALSE);
-   hw_plane(c, num, front, 0, front->floorpic, fl, front->floor_xoffs, front->floor_yoffs,
-         HW_ST_OPAQUE, 255);
-   hw_plane(c, num, front, 1, front->ceilingpic, cl, front->ceiling_xoffs, front->ceiling_yoffs,
-         HW_ST_OPAQUE, 255);
-   for (i = 0; i < sub->numlines; i++)
-      hw_seg(c, &segs[sub->firstline + i], front);
+   keep_shapes(c, num, sub);
    c->keeping = 0;
    if (c->keep_failed)
    {
@@ -3554,8 +3721,13 @@ void HW_SceneSubsectors(hw_ctx_t *c, int first, int last, int step)
       const ffloor_t *ff;
       int ex = hw_view.extralight << 4;
 
+      if (hw_lights_on())
+         hw_lights_at(c, num);
       if (keep_on && keep_draw(c, num, sub))
       {
+         if (u_glow_present || u_glow_walls_present)
+            keep_glow(c, num, sub);
+         c->num_lit = -1;
          for (po = sub->poly; po; po = po->subnext)
             for (i = 0; i < po->numsegs; i++)
                hw_seg(c, po->segs[i], front);
@@ -3620,9 +3792,15 @@ void HW_SceneSubsectors(hw_ctx_t *c, int first, int last, int step)
                ff->model->floor_xoffs, ff->model->floor_yoffs, st, al);
       }
 
-      for (po = sub->poly; po; po = po->subnext)
-         for (i = 0; i < po->numsegs; i++)
-            hw_seg(c, po->segs[i], front);
+      {
+         /* polyobjects move, and are not in the subsector's box */
+         int lit = c->num_lit;
+         c->num_lit = -1;
+         for (po = sub->poly; po; po = po->subnext)
+            for (i = 0; i < po->numsegs; i++)
+               hw_seg(c, po->segs[i], front);
+         c->num_lit = lit;
+      }
       for (i = 0; i < sub->numlines; i++)
          hw_seg(c, &segs[sub->firstline + i], front);
    }

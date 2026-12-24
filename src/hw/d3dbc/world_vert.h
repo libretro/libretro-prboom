@@ -1,6 +1,6 @@
 /* world.vert - made by tools/hw_shaders/compile.sh, do not edit
  * built by: vkd3d shader compiler version 1.17 using vkd3d-shader 1.17
- * source-sha256: ed1a91d0895198e1e9c91263ccb3abc60eabeedaf0d97f49abcf22aa55483652
+ * source-sha256: 1349423bfb06a1ce13e99da422b6fe91752f5063a85a0430a1b4854038b2d126
  */
 static const unsigned char d3dbc_world_vert[] = {
  0x00, 0x03, 0xfe, 0xff, 0xfe, 0xff, 0x2e, 0x00, 0x43, 0x54, 0x41, 0x42, 0x1c, 0x00, 0x00, 0x00,

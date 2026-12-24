@@ -35,6 +35,8 @@
 #include "dxil/mv_frag.h"
 #include "dxil/world_hdr_frag.h"
 #include "dxil/encode_frag.h"
+#include "dxil/light_vert.h"
+#include "dxil/light_frag.h"
 
 /* the interface ids, here so that no import library is needed for them */
 static const GUID dx12_IID_ID3D12Heap =
@@ -56,7 +58,8 @@ static const GUID dx12_IID_ID3D12Resource =
 
 #define DX12_SLOTS       8
 #define DX12_CB_STRIDE   256
-#define DX12_CB_BLOCKS   (HW_ST_COUNT * HW_VIEW_COUNT + 2)
+#define DX12_CB_LIGHTS   (HW_ST_COUNT * HW_VIEW_COUNT + 2)
+#define DX12_CB_BLOCKS   (DX12_CB_LIGHTS + HW_LIGHTS)
 #define DX12_PSO_MV      HW_ST_COUNT
 #define DX12_PSO_ENC     (HW_ST_COUNT + 1)
 /* what is drawn into, and with HDR what is handed over */
@@ -304,7 +307,8 @@ static int dx12_pso(int which)
    int mv = which == DX12_PSO_MV || enc;     /* the one triangle of screen.vert */
    int depth = !mv && which != HW_ST_SKYBG && which != HW_ST_2D;
    int write = which == HW_ST_SKYMASK || which == HW_ST_OPAQUE || which == HW_ST_MASKED;
-   int blend = which == HW_ST_TRANS || which == HW_ST_ADD || which == HW_ST_2D;
+   int added = which == HW_ST_ADD || which == HW_ST_LIGHT;
+   int blend = which == HW_ST_TRANS || which == HW_ST_2D || added;
 
    memset(&d, 0, sizeof(d));
    d.pRootSignature = dx.root;
@@ -320,6 +324,11 @@ static int dx12_pso(int which)
       d.VS.pShaderBytecode = dxil_world_vert;  d.VS.BytecodeLength = sizeof(dxil_world_vert);
       d.PS.pShaderBytecode = hw_hdr ? dxil_world_hdr_frag : dxil_world_frag;
       d.PS.BytecodeLength  = hw_hdr ? sizeof(dxil_world_hdr_frag) : sizeof(dxil_world_frag);
+      if (which == HW_ST_LIGHT)
+      {
+         d.VS.pShaderBytecode = dxil_light_vert;  d.VS.BytecodeLength = sizeof(dxil_light_vert);
+         d.PS.pShaderBytecode = dxil_light_frag;  d.PS.BytecodeLength = sizeof(dxil_light_frag);
+      }
       d.InputLayout.pInputElementDescs = elems;
       d.InputLayout.NumElements = 4;
       d.RTVFormats[0] = DX12_SCENE_FORMAT;
@@ -339,7 +348,7 @@ static int dx12_pso(int which)
       d.BlendState.RenderTarget[0].BlendEnable = TRUE;
       d.BlendState.RenderTarget[0].SrcBlend = D3D12_BLEND_SRC_ALPHA;
       d.BlendState.RenderTarget[0].DestBlend =
-         which == HW_ST_ADD ? D3D12_BLEND_ONE : D3D12_BLEND_INV_SRC_ALPHA;
+         added ? D3D12_BLEND_ONE : D3D12_BLEND_INV_SRC_ALPHA;
    }
    d.SampleMask = 0xffffffffu;
    d.RasterizerState.FillMode = D3D12_FILL_MODE_SOLID;
@@ -969,7 +978,7 @@ static void dx12_frame_end(const hw_frame_t *f)
    D3D12_GPU_VIRTUAL_ADDRESS cb = ID3D12Resource_GetGPUVirtualAddress(s->cb.res);
    ID3D12CommandList *lists[1];
    unsigned i;
-   int last_state = -1, last_view = -1, last_store = 0, st, view;
+   int last_state = -1, last_view = -1, last_store = 0, last_light = 0, st, view, done;
    unsigned last_tex = 0;
    int upscale = f->upscale && hw_upscaler && !f->unseen;
 
@@ -1025,6 +1034,22 @@ static void dx12_frame_end(const hw_frame_t *f)
          HW_FRAME_LIGHT(f, st, view, blk + 21);
          blk[24] = f->glow;
       }
+   /* and one a light, for the view it is drawn in */
+   done = -1;
+   for (i = 0; i < f->num_batches; i++)
+   {
+      const hw_batch_t *b = &f->batches[i];
+      float *blk;
+      if (b->state != HW_ST_LIGHT || (int)b->light == done)
+         continue;
+      done = b->light;
+      blk = (float *)((char *)s->cb.map + (DX12_CB_LIGHTS + b->light) * DX12_CB_STRIDE);
+      memcpy(blk, f->mvp[b->view], sizeof(float) * 16);
+      memcpy(blk + 16, f->lightplane[b->view], sizeof(float) * 4);
+      blk[20] = 0.0f;
+      HW_FRAME_LIGHT(f, b->state, b->view, blk + 21);
+      memcpy(blk + 24, &f->lights[b->light], sizeof(hw_light_t));
+   }
 
    dx12_transition(list, s->color, dx.iface->required_state, D3D12_RESOURCE_STATE_RENDER_TARGET);
    dx12_transition(list, s->depth, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_DEPTH_WRITE);
@@ -1067,7 +1092,7 @@ static void dx12_frame_end(const hw_frame_t *f)
    for (i = 0; i < f->num_batches; i++)
    {
       const hw_batch_t *b = &f->batches[i];
-      if (b->state != last_state || b->view != last_view)
+      if (b->state != last_state || b->view != last_view || b->light != last_light)
       {
          if (b->view != last_view)
          {
@@ -1083,10 +1108,13 @@ static void dx12_frame_end(const hw_frame_t *f)
             }
             ID3D12GraphicsCommandList_RSSetViewports(list, 1, &vp);
          }
-         ID3D12GraphicsCommandList_SetPipelineState(list, dx.pso[b->state]);
+         if (b->state != last_state)
+            ID3D12GraphicsCommandList_SetPipelineState(list, dx.pso[b->state]);
          ID3D12GraphicsCommandList_SetGraphicsRootConstantBufferView(list, 0,
-               cb + (UINT64)((b->state * HW_VIEW_COUNT + b->view) * DX12_CB_STRIDE));
+               cb + (UINT64)((b->state == HW_ST_LIGHT ? DX12_CB_LIGHTS + b->light
+                     : b->state * HW_VIEW_COUNT + b->view) * DX12_CB_STRIDE));
          last_state = b->state;
+         last_light = b->light;
          last_view  = b->view;
       }
       if (b->tex != last_tex && b->tex && (b->tex <= dx.ntex || b->tex >= HW_TEX_STILL))

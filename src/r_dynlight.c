@@ -17,7 +17,6 @@
 
 extern int numsprites;
 
-#define DL_MAX_ACTIVE  128
 #define DL_MAX_BOOST   200      /* light-level added at a light's centre */
 
 typedef struct

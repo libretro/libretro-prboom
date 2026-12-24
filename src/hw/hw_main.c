@@ -183,7 +183,7 @@ hw_vertex_t *HW_Alloc(hw_ctx_t *c, unsigned texref, int state, int view,
       k->texref = texref;
       k->first  = c->vbase + c->vcount;
       k->count  = (unsigned short)nverts;
-      k->state  = (unsigned short)state;
+      k->state  = (unsigned char)state;
       v = c->v + c->vcount;
       c->vcount += nverts;
       return v;
@@ -1182,7 +1182,7 @@ static unsigned hw_order_bits(float order)
  * prims share. */
 static int hw_prim_key(hw_prim_t *p)
 {
-   unsigned hi = ((unsigned)hw_prim_rank(p) << 16) | ((unsigned)p->state << 8);
+   unsigned hi = ((unsigned)hw_prim_rank(p) << 24) | ((unsigned)p->state << 20);
    switch (p->state)
    {
       case HW_ST_TRANS:
@@ -1193,6 +1193,9 @@ static int hw_prim_key(hw_prim_t *p)
       case HW_ST_SKYBG:
          p->key_lo = hw_order_bits(p->order);
          break;
+      case HW_ST_LIGHT:
+         hi |= (unsigned)p->order << 8;
+         /* fall through */
       default:
          p->key_hi = hi | p->view | ((p->first & HW_IN_STORE) ? 0x80u : 0u);
          p->key_lo = p->texref;
@@ -1213,6 +1216,37 @@ static struct
    hw_prim_t *first, *last;
 } prim_string[HW_STRINGS];
 static unsigned string_frame, string_count;
+
+/* The frame's lights, a light for each view it is drawn in.  -1: there
+ * are more than the renderer takes. */
+static hw_light_t frame_lights[HW_LIGHTS];
+static short light_slot[HW_VIEW_COUNT][DL_MAX_ACTIVE];
+
+static int hw_frame_light(int view, int light)
+{
+   short *slot = &light_slot[view][light];
+   if (!frame.num_lights)
+      memset(light_slot, 0, sizeof(light_slot));
+   if (!*slot)
+   {
+      hw_light_t *l = &frame_lights[frame.num_lights];
+      float radius, strength, rgb[3], lo;
+      int i;
+      if (frame.num_lights == HW_LIGHTS)
+         return -1;
+      R_DynLightGet(light, l->at, &radius, &strength, rgb);
+      l->at[3] = 1.0f / (radius * radius);
+      /* the colour's hue over the grey every light adds */
+      lo = rgb[0] < rgb[1] ? rgb[0] : rgb[1];
+      lo = rgb[2] < lo ? rgb[2] : lo;
+      for (i = 0; i < 3; i++)
+         l->hue[i] = (rgb[i] - lo) * strength * (float)hw_view.cm[i] * (1.0f / (256.0f * 255.0f));
+      l->hue[3] = strength;
+      frame.lights = frame_lights;
+      *slot = (short)++frame.num_lights;
+   }
+   return *slot - 1;
+}
 
 /* 1 when the prim starts a string, or is one */
 static int hw_prim_string(hw_prim_t *p)
@@ -1518,17 +1552,26 @@ int HW_FinishFrame(const void *screen, unsigned width, unsigned height,
    {
       hw_batch_t *b = nb ? &batches[nb - 1] : NULL;
       unsigned t, cnt, first, store;
+      int light = 0;
 
       cnt   = ((unsigned)p->count - 2u) * 3u;
       first = p->first & ~HW_IN_STORE;
       store = p->first >> 31;
+      if (p->state == HW_ST_LIGHT)
+      {
+         /* it draws vertices the scene has drawn: the indices are more
+          * than the stream's vertices ask for */
+         light = hw_frame_light(p->view, (int)p->order);
+         if (light < 0 || ni + cnt > cap_i - cap_i / 4)
+            continue;
+      }
       if (ni + cnt > cap_i)
       {
          hw_stream_spills++;
          break;
       }
       if (!b || b->state != p->state || b->view != p->view || b->store != store
-            || last_ref != p->texref)
+            || last_ref != p->texref || b->light != (unsigned)light)
       {
          if (nb == batch_cap)
             break;
@@ -1546,6 +1589,7 @@ int HW_FinishFrame(const void *screen, unsigned width, unsigned height,
          b->state = p->state;
          b->view  = p->view;
          b->store = (unsigned char)store;
+         b->light = (unsigned short)light;
          b->first_index = ni;
          b->num_indices = 0;
       }

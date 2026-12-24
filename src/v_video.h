@@ -170,6 +170,7 @@ void V_UpdateTrueColorPalette(void);
 // CPhipps - function to set the palette to palette number pal.
 void V_SetPalette(int pal);
 void V_SetPaletteBlend(int pal1, int pal2, fixed_t t); /* frame-rate flash fades */
+void V_PaletteRefresh(void);   /* the palette in force, set again */
 
 // CPhipps - function to plot a pixel
 

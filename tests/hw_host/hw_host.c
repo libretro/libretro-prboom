@@ -218,9 +218,11 @@ static bool environment(unsigned cmd, void *data)
 
 /* against=<prefix>: each dumped frame is held up against the one another
  * run dumped under that prefix (the software renderer's, as a rule).
- *   bar   pixels of the status bar that differ at all: it is the same
- *         software drawing in every renderer, so any difference is the
- *         game itself having gone another way
+ *   bar   pixels of the status bar that differ by more than a blend's
+ *         rounding (a flash is a tint the renderer mixes in, where
+ *         software has it in the palette): it is the same software
+ *         drawing in every renderer, so a difference is the game itself
+ *         having gone another way
  *   far   per mille of the view that is nowhere near the other frame:
  *         missing geometry, or a view from somewhere else
  *   holes pixels far brighter than all eight around them and than the
@@ -267,7 +269,7 @@ static void measure(const unsigned char *rgb, unsigned w, unsigned h)
          const unsigned char *q = ref + ((size_t)y * w + x) * 3;
          int c = p[0] + p[1] + p[2];
          int d = abs(p[0] - q[0]) + abs(p[1] - q[1]) + abs(p[2] - q[2]);
-         if (y >= bar_y && d)
+         if (y >= bar_y && d > 6)
             bar++;
          if (y < view_h && d > 240)
             far++;

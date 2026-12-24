@@ -66,6 +66,13 @@ PORTAL_PRESS ?= 3@100,8@140,8@180,8@220
 # shut: the 2D layer must follow, and the automap must have the lines the
 # view saw
 UI_FRAMES ?= 610
+# a stretch of the demo with pickups and hits in it: the flashes are a
+# tint the renderer draws, so the status bar is not drawn and sent again
+# for each frame of one.  Sent again it was 4 rows a frame over the run.
+# The bar takes the tint whole, in software as well.
+FLASH_FRAMES ?= 1100
+FLASH_DUMP   ?= 1018,1022
+FLASH_FAR    ?= 14
 UI_DUMP   ?= 430,470,530,600
 UI_PRESS  ?= 3@100,8@140,8@180,8@220,8@260,3@400,3@440,2@500,2@560
 SAME      := "prboom-color_format=24bits (truecolor)" prboom-resolution=640x400
@@ -173,6 +180,15 @@ check: all
 	      against=check_psw bar=0 far=$(PORTAL_FAR) holes=8 2>check.log >check_cmp.txt \
 	      || { grep '^against' check_cmp.txt; cat check.log; echo "FAILED: $$r against the software renderer, sector portals"; exit 1; }; \
 	   grep -c '^against' check_cmp.txt | grep -q '^1$$' || { echo "FAILED: $$r compared no frame"; exit 1; }; \
+	done; \
+	./hw_host $(CORE) $(IWAD) frames=$(FLASH_FRAMES) dump=$(FLASH_DUMP) out=check_fsw $(SAME) \
+	   prboom-renderer=software >/dev/null 2>check.log \
+	   || { cat check.log; echo "FAILED: software reference, palette flashes"; exit 1; }; \
+	for r in gl1 es3 vulkan; do \
+	   VK_ICD_FILENAMES=$(LVP) ./hw_host $(CORE) $(IWAD) frames=$(FLASH_FRAMES) dump=$(FLASH_DUMP) out=check_fcmp \
+	      $(SAME) prboom-renderer=$$r misses=0 rows=1 \
+	      against=check_fsw bar=0 far=$(FLASH_FAR) 2>check.log >check_cmp.txt \
+	      || { grep '^against' check_cmp.txt; cat check.log; echo "FAILED: $$r, palette flashes"; exit 1; }; \
 	done; \
 	./hw_host $(CORE) $(IWAD) frames=$(UI_FRAMES) dump=$(UI_DUMP) out=check_uisw $(SAME) press=$(UI_PRESS) \
 	   prboom-renderer=software >/dev/null 2>check.log \

@@ -39,6 +39,7 @@
 #include "m_random.h"
 #include "i_video.h"
 #include "w_wad.h"
+#include "hw/hw_rhi.h"
 #include "st_stuff.h"
 #include "st_lib.h"
 #include "r_main.h"
@@ -404,6 +405,7 @@ static int cached_w      = -1;
 static int cached_h      = -1;
 static int cached_armson = -1;
 static int cached_netface = -2;
+static unsigned cached_pal = ~0u;   /* V_PaletteSerial it was drawn with */
 
 void ST_ResetFace(void)
 {
@@ -414,12 +416,19 @@ void ST_ResetFace(void)
   st_face_priority       = 0;
 }
 
+/* the whole bar is drawn again at the next frame */
+void ST_Redraw(void)
+{
+  st_firsttime = TRUE;
+}
+
 void ST_InvalidateBackground(void)
 {
   cached_w       = -1;
   cached_h       = -1;
   cached_armson  = -1;
   cached_netface = -2;
+  cached_pal     = ~0u;
 }
 
 static void ST_refreshBackground(void)
@@ -435,12 +444,14 @@ static void ST_refreshBackground(void)
        * BG -> FG copy actually has to happen each frame (the libretro frontend
        * rotates framebuffers, so the visible buffer must be refilled).  Stretch
        * into BG once and rebuild only when something that affects the cached
-       * pixels changes: the internal resolution, the arms-panel visibility, or
+       * pixels changes: the internal resolution, the arms-panel visibility,
+       * the palette (a flash tints the bar with the rest of the screen) or
        * (netgame only) the displayed player's face background. */
       int        netface         = netgame ? displayplayer : -1;
 
       if (cached_w      != SCREENWIDTH || cached_h       != SCREENHEIGHT ||
-          cached_armson != st_armson   || cached_netface != netface)
+          cached_armson != st_armson   || cached_netface != netface ||
+          cached_pal    != V_PaletteSerial)
         {
           V_DrawNumPatch(ST_X, y, BG, stbarbg.lumpnum, CR_DEFAULT, VPT_STRETCH);
           if (st_armson)
@@ -458,6 +469,7 @@ static void ST_refreshBackground(void)
           cached_h       = SCREENHEIGHT;
           cached_armson  = st_armson;
           cached_netface = netface;
+          cached_pal     = V_PaletteSerial;
         }
 
       V_CopyRect(ST_X, y, BG, ST_SCALED_WIDTH, ST_SCALED_HEIGHT, ST_X, ST_SCALED_Y, FG, VPT_NONE);
@@ -889,7 +901,10 @@ static void ST_doPaletteStuff(void)
       st_pal_last[3] = pos & (FRACUNIT - 1);
       V_SetPaletteBlend(st_pal_last[1], st_pal_last[2], st_pal_last[3]);
       st_palette = -2;      /* poison the cache: contents change per frame */
-      st_firsttime = TRUE;  /* the status bar bakes the palette at draw */
+      /* the status bar bakes the palette at draw, unless a hardware
+       * renderer tints the frame */
+      if (!hw_active)
+        st_firsttime = TRUE;
       return;
     }
 
@@ -926,7 +941,8 @@ static void ST_doPaletteStuff(void)
 
     // have to redraw the entire status bar when the palette changes
     // in TRUEcolor modes - POPE
-    st_firsttime = TRUE;
+    if (!hw_active)
+      st_firsttime = TRUE;
   }
 }
 

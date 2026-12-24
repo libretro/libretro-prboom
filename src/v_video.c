@@ -1291,8 +1291,12 @@ static void V_SynthPaletteColor(const uint8_t *base, int palnum, int idx,
 
 void V_UpdateTrueColorPalette(void) {
   int i, w, p;
-  int paletteNum = currentPaletteIndex;
+  /* A hardware renderer tints the frame itself (HW_FinishFrame), so
+   * what is drawn here for it stays in the base palette, whichever is
+   * in force. */
+  int paletteNum = hw_active ? 0 : currentPaletteIndex;
   static int usegammaOnLastPaletteGeneration = -1;
+  int rebuilt = 0;
   int pplump         = W_GetNumForName("PLAYPAL");
   int gtlump         = (W_CheckNumForName)("GAMMATBL",ns_prboom);
   const uint8_t *pal = W_CacheLumpNum(pplump);
@@ -1326,6 +1330,7 @@ void V_UpdateTrueColorPalette(void) {
   
   if (!Palettes16)
   {
+     rebuilt = 1;
      // set short palette
      Palettes16 = malloc(genPals*256*sizeof(uint16_t)*VID_NUMCOLORWEIGHTS);
      if (VID_TRUECOLOR && !PalettesTC)
@@ -1387,8 +1392,12 @@ void V_UpdateTrueColorPalette(void) {
      }
   }
 
-  V_Palette16 = Palettes16 + paletteNum*256*VID_NUMCOLORWEIGHTS;
-  V_PaletteChanged();
+  /* same table as before: nothing drawn with it has to be redone */
+  if (rebuilt || V_Palette16 != Palettes16 + paletteNum*256*VID_NUMCOLORWEIGHTS)
+  {
+    V_Palette16 = Palettes16 + paletteNum*256*VID_NUMCOLORWEIGHTS;
+    V_PaletteChanged();
+  }
   if (PalettesTC)
     V_PaletteTC = PalettesTC + paletteNum*256*VID_NUMCOLORWEIGHTS;
 
@@ -1525,6 +1534,20 @@ void V_SetPaletteBlend(int pal1, int pal2, fixed_t t)
   blend_pal1 = pal1;
   blend_pal2 = pal2;
   blend_t    = t;
+
+  /* a hardware renderer mixes the two as its tint: nothing to build,
+   * and nothing drawn with the palette has to be drawn again */
+  if (hw_active)
+  {
+    if (V_Palette16 != Palettes16)
+    {
+      V_Palette16 = Palettes16;
+      V_PaletteChanged();
+      if (PalettesTC)
+        V_PaletteTC = PalettesTC;
+    }
+    return;
+  }
   if (pal1 == last_pal1 && pal2 == last_pal2 && t == last_t &&
       usegamma == last_gamma && BlendPal16[blend_flip])
   {
@@ -1615,10 +1638,11 @@ void V_SetPaletteBlend(int pal1, int pal2, fixed_t t)
 //
 void V_RestorePalette(void)
 {
+  int shown = hw_active ? 0 : currentPaletteIndex;
   if (Palettes16)
-    V_Palette16 = Palettes16 + currentPaletteIndex*256*VID_NUMCOLORWEIGHTS;
+    V_Palette16 = Palettes16 + shown*256*VID_NUMCOLORWEIGHTS;
   if (PalettesTC)
-    V_PaletteTC = PalettesTC + currentPaletteIndex*256*VID_NUMCOLORWEIGHTS;
+    V_PaletteTC = PalettesTC + shown*256*VID_NUMCOLORWEIGHTS;
 }
 
 //
@@ -1834,6 +1858,18 @@ void V_DrawBox(fline_t* fl, int color)
 
 /* the palette the screen is drawn through, for the hardware renderers'
  * tint over the 3D view */
+/* The renderer changed hands: the palette in force is set again, for
+ * the one that now shows it. */
+void V_PaletteRefresh(void)
+{
+  if (!Palettes16)
+    return;
+  if (blend_on)
+    V_SetPaletteBlend(blend_pal1, blend_pal2, blend_t);
+  else
+    V_SetPalette(currentPaletteIndex);
+}
+
 int V_GetPaletteIndex(void)
 {
   return currentPaletteIndex;

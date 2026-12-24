@@ -72,6 +72,7 @@ void ST_Init(void);
 /* Drop the cached status-bar background; call after the screens are
  * reallocated, since the cache describes buffer contents. */
 void ST_InvalidateBackground(void);
+void ST_Redraw(void);
 
 /* Clear the face animation state for the next session. */
 void ST_ResetFace(void);

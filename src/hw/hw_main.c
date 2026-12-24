@@ -23,6 +23,7 @@
 #include "../r_drawcmd.h"
 #include "../r_rendermt.h"
 #include "../v_video.h"
+#include "../st_stuff.h"
 #include "../vid_mode.h"
 #include "../d_player.h"
 #include "../config.h"
@@ -238,10 +239,16 @@ void HW_ContextReset(void)
       hw_log("prboom: the %s renderer could not start\n", hw_be->name);
       context_up = 0;
       hw_active  = 0;
+      V_PaletteRefresh();
+      ST_Redraw();
       return;
    }
    context_up = 1;
    hw_active  = 1;
+   /* the palette's flashes are this renderer's now, and the bar drawn
+    * with one baked in is drawn again */
+   V_PaletteRefresh();
+   ST_Redraw();
    hw_caps    = hw_be->caps | (hw_be->get_caps ? hw_be->get_caps() : 0);
    cap_v = 0;
    hw_overlay_free();
@@ -1086,6 +1093,31 @@ static int hw_prim_cmp(const void *pa, const void *pb)
    return a->first < b->first ? -1 : a->first > b->first ? 1 : 0;
 }
 
+static void hw_frame_tint(void)
+{
+   float tint[4];
+   int p1, p2;
+   fixed_t pt;
+   if (V_GetPaletteBlend(&p1, &p2, &pt))
+   {
+      /* a fade between two palettes: the tints, mixed as premultiplied */
+      float t1[4], t2[4], f = (float)pt / 65536.0f;
+      int c;
+      HW_TintForPalette(p1, t1);
+      HW_TintForPalette(p2, t2);
+      tint[3] = t1[3] + (t2[3] - t1[3]) * f;
+      for (c = 0; c < 3; c++)
+      {
+         float v = t1[c] * t1[3] + (t2[c] * t2[3] - t1[c] * t1[3]) * f;
+         tint[c] = tint[3] > 0.0f ? v / tint[3] : 0.0f;
+      }
+   }
+   else
+      HW_TintForPalette(V_GetPaletteIndex(), tint);
+   if (tint[3] > 0.0f)
+      hw_quad2d(HW_TEX_WHITE, 0.0f, 0.0f, (float)frame.width, (float)frame.height, tint);
+}
+
 int HW_FinishFrame(const void *screen, unsigned width, unsigned height,
       unsigned pitch, unsigned *out_w, unsigned *out_h)
 {
@@ -1109,36 +1141,16 @@ int HW_FinishFrame(const void *screen, unsigned width, unsigned height,
       frame.upscale_reset = 1;
       reset_pending = 1;
    }
-   else
-   {
-      float tint[4];
-      int p1, p2;
-      fixed_t pt;
-      if (V_GetPaletteBlend(&p1, &p2, &pt))
-      {
-         /* a fade between two palettes: the tints, mixed as premultiplied */
-         float t1[4], t2[4], f = (float)pt / 65536.0f;
-         int c;
-         HW_TintForPalette(p1, t1);
-         HW_TintForPalette(p2, t2);
-         tint[3] = t1[3] + (t2[3] - t1[3]) * f;
-         for (c = 0; c < 3; c++)
-         {
-            float v = t1[c] * t1[3] + (t2[c] * t2[3] - t1[c] * t1[3]) * f;
-            tint[c] = tint[3] > 0.0f ? v / tint[3] : 0.0f;
-         }
-      }
-      else
-         HW_TintForPalette(V_GetPaletteIndex(), tint);
-      ctx[0].seq = 2000.0f;
-      if (tint[3] > 0.0f)
-         hw_quad2d(HW_TEX_WHITE, 0.0f, 0.0f, (float)frame.vp_w, (float)frame.vp_h, tint);
-   }
    hw_ortho(frame.mvp[HW_VIEW_2D], (float)frame.width, (float)frame.height);
 
    hw_overlay_update(screen, width, height, pitch);
    ctx[0].seq = 3000.0f;
    hw_overlay_draw();
+   /* The palette in force, as a tint over the whole frame: the view,
+    * the status bar and whatever else is on the 2D layer, all of which
+    * were drawn in the base palette. */
+   ctx[0].seq = 4000.0f;
+   hw_frame_tint();
 
    /* one list, in the order it draws */
    slices = HW_MAX_SLICES;

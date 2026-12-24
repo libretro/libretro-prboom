@@ -94,6 +94,13 @@ list of batches; a renderer (`hw_gl.c`, `hw_vk.c`, `hw_d3d9.c`,
   row has something on it (`hw_overlay_draw`): a view with nothing over
   it costs the GPU no blended pixel. The core reports the rows drawn and
   `tests/hw_host` holds them down (`drawn=`).
+- **A palette flash is a tint the renderer draws** (`hw_frame_tint`),
+  over the whole frame after the 2D layer. With a hardware renderer
+  active the drawing palette stays palette 0 (`V_SetPalette`,
+  `V_SetPaletteBlend` only record what is in force), so nothing on the
+  2D layer is redrawn or sent again for a flash. `V_PaletteRefresh`
+  hands the palette over when the renderer changes. The lane holds the
+  rows sent through a stretch with flashes to 1 a frame.
 - **A frame's list is put in order in storage sized with the streams**
   (`hw_prim_sort`). The C library's `qsort` may allocate.
 - **What the view sees goes on the automap.** `hw_seg_clip` sets

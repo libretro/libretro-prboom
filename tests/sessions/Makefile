@@ -83,12 +83,13 @@ check: all
 	./sessions_test $(CORE) $(IWAD) $(SESSIONS) $(REINITRUNS) reinit
 	./sessions_test $(CORE) $(IWAD) $(SESSIONS) $(RUNS) fail
 	./sessions_test $(CORE) $(IWAD) 1 $(NODERUNS) nodes
+	./sessions_test $(CORE) $(IWAD) 1 60 png
 	./sessions_test $(CORE) $(IWAD) 1 $(SAVERUNS) savegame
 
 clean:
 	rm -f sessions_test demo1.lmp bad_short.wad bad_magic.wad bad_dir.wad
 	rm -f bad_heretic.wad bad_hexen.wad
 	rm -f nodes_good.wad nodes_trunc.wad nodes_count.wad nodes_line.wad
-	rm -f nodes_vert.wad
+	rm -f nodes_vert.wad title_png.wad
 
 .PHONY: all check clean

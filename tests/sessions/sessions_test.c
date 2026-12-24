@@ -344,6 +344,80 @@ static const char udmf_textmap[] =
    "thing { x = 128.0; y = 128.0; type = 1; skill1 = true; skill2 = true; "
       "skill3 = true; skill4 = true; skill5 = true; single = true; }\n";
 
+/* A wad whose title page is a PNG, which the core makes a patch of and
+ * puts in the lump's place: plain grey, 320x200, not compressed. */
+static uint32_t png_crc(const unsigned char *d, size_t n)
+{
+   uint32_t c = 0xffffffffu;
+   int k;
+   while (n--)
+      for (c ^= *d++, k = 0; k < 8; k++)
+         c = (c >> 1) ^ (0xedb88320u & (0u - (c & 1u)));
+   return ~c;
+}
+
+static void put_be32(unsigned char *p, uint32_t v)
+{
+   p[0] = (unsigned char)(v >> 24); p[1] = (unsigned char)(v >> 16);
+   p[2] = (unsigned char)(v >> 8);  p[3] = (unsigned char)v;
+}
+
+static size_t png_chunk(unsigned char *to, const char *name, const unsigned char *d, size_t n)
+{
+   put_be32(to, (uint32_t)n);
+   memcpy(to + 4, name, 4);
+   if (n)
+      memcpy(to + 8, d, n);
+   put_be32(to + 8 + n, png_crc(to + 4, n + 4));
+   return n + 12;
+}
+
+static const char *make_png_wad(void)
+{
+   static unsigned char png[70000], idat[66000];
+   static const unsigned char magic[8] = { 137, 'P', 'N', 'G', 13, 10, 26, 10 };
+   unsigned char head[13], dir[16], wad[12];
+   uint32_t a = 1, b = 0, raw = 200 * 321, i;
+   size_t n = 0, z = 0;
+   FILE *o = fopen("title_png.wad", "wb");
+   if (!o)
+      return NULL;
+   memset(head, 0, sizeof(head));
+   put_be32(head, 320);
+   put_be32(head + 4, 200);
+   head[8] = 8;                          /* eight bits of grey */
+   idat[z++] = 0x78; idat[z++] = 0x01;
+   idat[z++] = 1;                        /* one stored block, the last */
+   idat[z++] = (unsigned char)raw;  idat[z++] = (unsigned char)(raw >> 8);
+   idat[z++] = (unsigned char)~raw; idat[z++] = (unsigned char)(~raw >> 8);
+   for (i = 0; i < raw; i++)
+   {
+      idat[z] = i % 321 ? 120 : 0;       /* a row starts with its filter */
+      a = (a + idat[z++]) % 65521u;
+      b = (b + a) % 65521u;
+   }
+   put_be32(idat + z, (b << 16) | a);
+   z += 4;
+   memcpy(png, magic, 8);
+   n  = 8;
+   n += png_chunk(png + n, "IHDR", head, sizeof(head));
+   n += png_chunk(png + n, "IDAT", idat, z);
+   n += png_chunk(png + n, "IEND", NULL, 0);
+   memcpy(wad, "PWAD\1\0\0\0", 8);
+   i = (uint32_t)(12 + n);
+   wad[8] = (unsigned char)i; wad[9] = (unsigned char)(i >> 8);
+   wad[10] = (unsigned char)(i >> 16); wad[11] = 0;
+   memset(dir, 0, sizeof(dir));
+   dir[0] = 12;
+   dir[4] = (unsigned char)n; dir[5] = (unsigned char)(n >> 8); dir[6] = (unsigned char)(n >> 16);
+   memcpy(dir + 8, "TITLEPIC", 8);
+   fwrite(wad, 1, 12, o);
+   fwrite(png, 1, n, o);
+   fwrite(dir, 1, 16, o);
+   fclose(o);
+   return "title_png.wad";
+}
+
 static const char *make_node_wad(int which)
 {
    static const char *names[11] =
@@ -760,6 +834,45 @@ int main(int argc, char **argv)
          return 2;
       }
       printf("content: %s (-playdemo path)\n", content);
+   }
+
+   if (argc > 5 && !strcmp(argv[5], "png"))
+   {
+      /* Its patch is the core's own, and goes with the content: under
+       * LeakSanitizer, that nothing of it is left.  That the page looks
+       * like another than the iwad's is what shows it was made. */
+      unsigned long iwad_hash = 0;
+      retro_init();
+      for (s = 0; s < 3; s++)
+      {
+         const char *path = s ? make_png_wad() : argv[2];
+         agg_hash      = 2166136261UL;
+         frames_total  = 0;
+         frame_in_sess = 0;
+         memset(&info, 0, sizeof(info));
+         info.path = path;
+         in_load = 1;
+         if (!path || !retro_load_game(&info))
+         {
+            printf("FAIL: the PNG title page did not load\n");
+            return 1;
+         }
+         in_load = 0;
+         for (i = 0; i < 60; i++)
+            retro_run();
+         retro_unload_game();
+         printf("== %-14s: %08lx\n", s ? path : "iwad alone", agg_hash);
+         if (!s)
+            iwad_hash = agg_hash;
+         else if (agg_hash == iwad_hash)
+         {
+            printf("FAIL: the PNG title page is not shown\n");
+            return 1;
+         }
+      }
+      retro_deinit();
+      printf("PASS\n");
+      return 0;
    }
 
    if (nodesmode)

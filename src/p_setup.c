@@ -2287,7 +2287,9 @@ static void P_LoadReject(int lumpnum, int totallines)
   // allocate a new block and copy the reject table into it; zero the rest
   // PU_LEVEL => will be freed on level exit
   newreject = Z_Malloc(required, PU_LEVEL, NULL);
-  rejectmatrix = (const uint8_t *)memmove(newreject, rejectmatrix, length);
+  if (length > 0)
+    memcpy(newreject, rejectmatrix, length);
+  rejectmatrix = (const uint8_t *)newreject;
   memset(newreject + length, 0, required - length);
   // unlock the original lump, it is no longer needed
   W_UnlockLumpNum(rejectlump);

@@ -706,6 +706,8 @@ void W_Exit(void)
    }
 }
 
+static void W_FreeReplaced(void);
+
 void W_ReleaseAllWads(void)
 {
    unsigned i;
@@ -747,6 +749,7 @@ void W_ReleaseAllWads(void)
    numlumps = 0;
    free(lumpinfo);
    lumpinfo = NULL;
+   W_FreeReplaced();
 }
 
 //
@@ -760,26 +763,48 @@ int W_LumpLength (int lump)
   return lumpinfo[lump].size;
 }
 
+/* the buffers lumps were pointed at, freed with the wads */
+typedef struct replaced_s
+{
+  wadfile_info_t wf;
+  void *data;
+  struct replaced_s *next;
+} replaced_t;
+static replaced_t *replaced;
+
 /* W_ReplaceLumpData
- * Repoint a lump at a caller-owned buffer.  Implemented through the
+ * Repoint a lump at a malloc'd buffer, which is the lump's from then on.  Implemented through the
  * embedded-wad path, which W_ReadLump serves with a straight memcpy in
  * both normal and MEMORY_LOW builds. */
-void W_ReplaceLumpData(int lump, const void *data, int size)
+void W_ReplaceLumpData(int lump, void *data, int size)
 {
-  wadfile_info_t *wf;
+  replaced_t *r;
 
   if (lump < 0 || lump >= numlumps)
     I_Error("W_ReplaceLumpData: %i >= numlumps", lump);
-  wf = calloc(1, sizeof(*wf));
-  if (!wf)
+  r = (replaced_t *)calloc(1, sizeof(*r));
+  if (!r)
     I_Error("W_ReplaceLumpData: out of memory");
-  wf->name = NULL;
-  wf->embedded_data = data;
-  wf->embedded_length = size;
-  lumpinfo[lump].wadfile = wf;
+  r->wf.embedded_data = data;
+  r->wf.embedded_length = size;
+  r->data = data;
+  r->next = replaced;
+  replaced = r;
+  lumpinfo[lump].wadfile = &r->wf;
   lumpinfo[lump].position = 0;
   lumpinfo[lump].size = size;
   W_InvalidateLumpCache(lump);
+}
+
+static void W_FreeReplaced(void)
+{
+  while (replaced)
+  {
+    replaced_t *r = replaced;
+    replaced = r->next;
+    free(r->data);
+    free(r);
+  }
 }
 
 //

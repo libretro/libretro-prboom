@@ -1815,13 +1815,14 @@ void HW_SceneLevel(void)
  * On the frame the sum changes the subsector is drawn as ever, and made
  * to be kept on the next one that finds it still: a door on the move or
  * a flickering light costs what it did, and the store is not written
- * for it.  Slopes, 3D floors, deep water, portals and polyobjects are
+ * for it.  3D floors, deep water, portals and polyobjects are
  * not kept, nor is anything on a frame whose vertices carry more than
  * the level: a gun's flash, a colormap.  Dynamic lights and what
  * glows draw the kept vertices again. */
 typedef struct
 {
    fixed_t fh, ch, fx, fy, cx, cy;
+   const secplane_t *fslope, *cslope;   /* they stay as the level made them */
    int fpic, cpic, ftrans, ctrans;
    int light, flight, clight;
    int odd;                 /* 1: not kept, nor what is around it; 2: not kept */
@@ -2017,7 +2018,7 @@ static void keep_visit(int num)
          sector_t tempsec;
          int fl, cl, odd = 0, ft = s->floorpic, ct = s->ceilingpic;
          k->stamp = stamp;
-         if (s->heightsec != -1 || s->floor_slope || s->ceiling_slope || s->ffloors)
+         if (s->heightsec != -1 || s->ffloors)
             odd = 1;
          else if (hw_portal(id, 0) || hw_portal(id, 1))
             odd = 2;
@@ -2028,8 +2029,10 @@ static void keep_visit(int num)
          if (ft != skyflatnum && !(ft & PL_SKYFLAT)) ft = flattranslation[ft];
          if (ct != skyflatnum && !(ct & PL_SKYFLAT)) ct = flattranslation[ct];
          if (k->fh != s->floorheight || k->ch != s->ceilingheight
+               || k->fslope != s->floor_slope || k->cslope != s->ceiling_slope
                || k->fpic != s->floorpic || k->cpic != s->ceilingpic)
          {
+            k->fslope = s->floor_slope; k->cslope = s->ceiling_slope;
             k->fh   = s->floorheight; k->ch   = s->ceilingheight;
             k->fpic = s->floorpic;    k->cpic = s->ceilingpic;
             k->shape++;
@@ -2133,21 +2136,17 @@ static void hw_src_add(hw_srclist_t *l, unsigned what, float at)
 }
 
 /* Each light in front of the plane through p and near enough to it; n, of
- * any length, points to its front, and is NULL for a surface with more
- * than one. */
+ * any length, points to its front. */
 static void hw_src_lights(hw_ctx_t *c, hw_srclist_t *l, const float *p, const float *n)
 {
    int i, count = c->num_lit < 0 ? R_DynLightsActive() : c->num_lit;
    for (i = 0; i < count; i++)
    {
       int light = c->num_lit < 0 ? i : c->lit[i];
-      if (n)
-      {
-         const float *pos = dyn_light[light];
-         float h = (pos[0] - p[0]) * n[0] + (pos[1] - p[1]) * n[1] + (pos[2] - p[2]) * n[2];
-         if (h <= 0.0f || h * h >= pos[3] * (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]))
-            continue;
-      }
+      const float *pos = dyn_light[light];
+      float h = (pos[0] - p[0]) * n[0] + (pos[1] - p[1]) * n[1] + (pos[2] - p[2]) * n[2];
+      if (h <= 0.0f || h * h >= pos[3] * (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]))
+         continue;
       hw_src_add(l, HW_SRC_LIGHT | (unsigned)light, 0.0f);
    }
 }
@@ -2275,7 +2274,7 @@ static void keep_emit(hw_ctx_t *c, int num, const hw_kprim_t *k, unsigned n)
             hw_src_lights(c, &l, &k->px, &k->nx);
          if (k->nz == 0.0f && flats)
             hw_src_flats(&l, sec, k->pz, k->zhi);
-         if (k->nz != 0.0f && pools)
+         if (k->nz != 0.0f && pools && !(k->nz > 0.0f ? sec->floor_slope : sec->ceiling_slope))
             hw_src_lines(&l, num, k->nz > 0.0f ? sec->floorheight : sec->ceilingheight);
          hw_light_prims(c, c->nprims - 1, c->nprims, &l);
       }
@@ -3612,16 +3611,29 @@ static void hw_plane_fan(hw_ctx_t *c, int num, const float *xy, int n, const sec
    const secplane_t *slope = ceiling ? sec->ceiling_slope : sec->floor_slope;
    float h = HW_F(ceiling ? sec->ceilingheight : sec->floorheight);
    float tw, th, ox = HW_F(xoffs), oy = HW_F(yoffs);
+   float at[3], up[3];      /* a point of it, and what it faces */
    unsigned ref;
    hw_vertex_t *v;
 
    if (n < 3 || pic == skyflatnum || (pic & PL_SKYFLAT))
       return;
    light &= ~15;
+   at[0] = at[1] = up[0] = up[1] = 0.0f;
+   at[2] = h;
+   up[2] = ceiling ? -1.0f : 1.0f;
+   if (slope)
+   {
+      at[0] = xy[0];
+      at[1] = xy[1];
+      at[2] = HW_F(P_PlaneZatPoint(slope, (fixed_t)(xy[0] * 65536.0f), (fixed_t)(xy[1] * 65536.0f)));
+      up[0] = HW_F(slope->a) * up[2];
+      up[1] = HW_F(slope->b) * up[2];
+      up[2] = HW_F(slope->c) * up[2];
+   }
    if (c->keeping)
    {
-      c->face.px = c->face.py = 0.0f; c->face.pz = h;
-      c->face.nx = c->face.ny = 0.0f; c->face.nz = ceiling ? -1.0f : 1.0f;
+      c->face.px = at[0]; c->face.py = at[1]; c->face.pz = at[2];
+      c->face.nx = up[0]; c->face.ny = up[1]; c->face.nz = up[2];
       c->face.ox = xy[0];
       c->face.oy = xy[1];
    }
@@ -3654,11 +3666,8 @@ static void hw_plane_fan(hw_ctx_t *c, int num, const float *xy, int n, const sec
    if (plain && !c->keeping && !hw_view.bake && !hw_view.fullbright && (pooled || R_DynLightsActive()))
    {
       hw_srclist_t l;
-      float p[3], up[3];
-      l.n  = 0;
-      p[0] = p[1] = 0.0f; p[2] = h;
-      up[0] = up[1] = 0.0f; up[2] = ceiling ? -1.0f : 1.0f;
-      hw_src_lights(c, &l, p, slope ? NULL : up);
+      l.n = 0;
+      hw_src_lights(c, &l, at, up);
       if (pooled && !slope)
          hw_src_lines(&l, num, ceiling ? sec->ceilingheight : sec->floorheight);
       hw_light_prims(c, c->nprims - 1, c->nprims, &l);

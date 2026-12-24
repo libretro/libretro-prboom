@@ -1026,10 +1026,13 @@ int main(int argc, char **argv)
     * mkhorizon=<path>: the same rooms with the planes of the two others
     * run to the horizon in the halves of the floor, one at its own height
     * (Sector_SetPortal 4) and one under the view (3) with the floor half
-    * showing, and a wall that is a Line_Horizon */
-   if (argc == 2 && (!strncmp(argv[1], "mkportal=", 9) || !strncmp(argv[1], "mkhorizon=", 10)))
+    * showing, and a wall that is a Line_Horizon.
+    * mkslope=<path>: the first two rooms alone, the floor and the
+    * ceiling of the one the player is in sloped to meet the other's */
+   if (argc == 2 && (!strncmp(argv[1], "mkportal=", 9) || !strncmp(argv[1], "mkhorizon=", 10)
+            || !strncmp(argv[1], "mkslope=", 8)))
    {
-      int hor = argv[1][2] == 'h';
+      int hor = argv[1][2] == 'h', slo = argv[1][2] == 's';
       static const short vert[14][2] = {
          {0, 0}, {0, 256}, {128, 256}, {128, 0}, {256, 256}, {256, 0},
          {1024, 0}, {1024, 256}, {1280, 256}, {1280, 0},
@@ -1072,7 +1075,7 @@ int main(int argc, char **argv)
       for (k = 0; k < 4; k++)
          m += sprintf(map + m, "sector { heightfloor = %d; heightceiling = %d; "
                "texturefloor = \"%s\"; textureceiling = \"CEIL3_5\"; lightlevel = %d;%s }\n",
-               k < 2 ? 0 : -160, k < 2 ? 128 : 0, k == 2 && hor ? "NUKAGE1" : flat[k], k < 2 ? 160 : 255,
+               slo && k == 1 ? 40 : k < 2 ? 0 : -160, slo && k == 1 ? 104 : k < 2 ? 128 : 0, k == 2 && hor ? "NUKAGE1" : flat[k], k < 2 ? 160 : 255,
                k == 1 && hor ? " id = 6;" : k < 2 ? " id = 5;" : "");
       for (k = 0; k < 15; k++)
          m += sprintf(map + m, "sidedef { sector = %d; texturemiddle = \"%s\"; }\n",
@@ -1082,7 +1085,8 @@ int main(int argc, char **argv)
          m += sprintf(map + m, "linedef { v1 = %d; v2 = %d; sidefront = %d; %s%s }\n",
                line[k][0], line[k][1], k,
                k == 2 ? "sideback = 15; twosided = true;" : "blocking = true;",
-               hor ? k == 5 ? " special = 9;"
+               slo ? k == 2 ? " special = 181; arg0 = 1; arg1 = 1;" : ""
+               : hor ? k == 5 ? " special = 9;"
                   : k == 7 ? " special = 57; arg0 = 5; arg1 = 4; arg2 = 0;"
                   : k == 11 ? " special = 57; arg0 = 6; arg1 = 3; arg2 = 0; arg4 = 96;" : ""
                /* a wall of the first room is a line portal onto a wall
@@ -1092,7 +1096,7 @@ int main(int argc, char **argv)
                /* and its ceiling a skybox portal: the camera stands in
                 * the second room */
                : k == 7 ? " special = 57; arg0 = 5; arg1 = 2; arg2 = 1;" : "");
-      for (k = 0; k < (hor ? 1 : 7); k++)
+      for (k = 0; k < (hor || slo ? 1 : 7); k++)
          m += sprintf(map + m, "thing { x = %d.0; y = %d.0; angle = 45; type = %d; id = %d; "
                "skill1 = true; skill2 = true; skill3 = true; skill4 = true; "
                "skill5 = true; single = true; }\n",

@@ -288,6 +288,19 @@ check: all
 	      || { grep '^against' check_cmp.txt; cat check.log; echo "FAILED: $$r against the software renderer, voxel models"; exit 1; }; \
 	   grep -c '^against' check_cmp.txt | grep -q '^5$$' || { echo "FAILED: $$r compared too few frames"; exit 1; }; \
 	done; \
+	./hw_host mkslope=check_slope.wad; \
+	printf '%s\n%s\n' "$(abspath $(IWAD))" check_slope.wad > check_slope.m3u; \
+	./hw_host $(CORE) check_slope.m3u frames=402 dump=400 out=check_ssw $(SAME) press=$(PORTAL_PRESS) \
+	   prboom-renderer=software >/dev/null 2>check.log \
+	   || { cat check.log; echo "FAILED: software reference, slopes"; exit 1; }; \
+	for r in gl1 arb2 es2 es3 es31 vulkan; do \
+	   VK_ICD_FILENAMES=$(LVP) ./hw_host $(CORE) check_slope.m3u frames=402 dump=400 out=check_scmp \
+	      $(SAME) press=$(PORTAL_PRESS) prboom-renderer=$$r misses=0 against=check_ssw \
+	      bar=0 far=1 holes=3 solid=2 2>check.log >check_cmp.txt \
+	      || { grep '^against' check_cmp.txt; cat check.log; echo "FAILED: $$r, slopes"; exit 1; }; \
+	   [ $$r = gl1 ] || awk '/store: /{ n = $$3 } END { exit n < 200 }' check.log \
+	      || { cat check.log; echo "FAILED: $$r does not keep slopes in the store"; exit 1; }; \
+	done; \
 	./hw_host mkportal=check_portal.wad; \
 	printf '%s\n%s\n' "$(abspath $(IWAD))" check_portal.wad > check_portal.m3u; \
 	./hw_host $(CORE) check_portal.m3u frames=402 dump=400 out=check_psw $(SAME) press=$(PORTAL_PRESS) \
@@ -453,8 +466,8 @@ clean:
 	   check_sink.wad check_sink.m3u check_dim.wad check_dim.m3u \
 	   check_invuln.wad check_invuln.m3u check_cmap.wad check_cmap.m3u check_hz.m3u check_hz.state \
 	   check_lights.wad check_lights.m3u check_glow.wad check_glow.m3u \
-	   check_vox.wad check_vox.m3u check_portal.wad check_portal.m3u \
+	   check_vox.wad check_vox.m3u check_portal.wad check_portal.m3u check_slope.wad check_slope.m3u \
 	   check_horizon.wad check_horizon.m3u
-	rm -rf check_wine check_sink check_dim check_invuln check_cmap check_hz check_nopnames check_lights check_glow check_vox check_portal check_horizon
+	rm -rf check_wine check_sink check_dim check_invuln check_cmap check_hz check_nopnames check_lights check_glow check_vox check_portal check_horizon check_slope
 
 .PHONY: all check check-d3d clean

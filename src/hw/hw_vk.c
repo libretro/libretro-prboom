@@ -31,6 +31,8 @@
 #include "spirv/world_frag.h"
 #include "spirv/screen_vert.h"
 #include "spirv/mv_frag.h"
+#include "spirv/world_hdr_frag.h"
+#include "spirv/encode_frag.h"
 
 #define VKF_LIST \
    VKF(vkCreateBuffer) VKF(vkDestroyBuffer) VKF(vkGetBufferMemoryRequirements) \
@@ -62,11 +64,15 @@ static PFN_vkGetPhysicalDeviceFormatProperties qvkGetPhysicalDeviceFormatPropert
 
 #define VK_SLOTS      8
 #define VK_UBO_STRIDE 256
-#define VK_UBO_BLOCKS (HW_ST_COUNT * HW_VIEW_COUNT + 1)
+#define VK_UBO_BLOCKS (HW_ST_COUNT * HW_VIEW_COUNT + 2)
 #define VK_STAGE_SIZE (8u * 1024u * 1024u)
 #define VK_TEXBLOCK   (64u * 1024u * 1024u)
 #define VK_SETS_PER_POOL 4096
 #define VK_PIPE_MV    HW_ST_COUNT
+#define VK_PIPE_ENC   (HW_ST_COUNT + 1)
+/* what is drawn into, and with HDR what is handed over */
+#define VK_SCENE_FORMAT (hw_hdr ? VK_FORMAT_R16G16B16A16_SFLOAT : VK_FORMAT_R8G8B8A8_UNORM)
+#define VK_HDR_FORMAT VK_FORMAT_A2B10G10R10_UNORM_PACK32
 
 enum { GRAVE_IMAGE, GRAVE_VIEW, GRAVE_MEMORY, GRAVE_BUFFER, GRAVE_FRAMEBUFFER, GRAVE_DESC_POOL };
 
@@ -111,11 +117,11 @@ typedef struct vk_grave
 
 typedef struct vk_target
 {
-   VkImage color, depth, mv;
-   VkDeviceMemory color_mem, depth_mem, mv_mem;
-   VkImageView color_view, depth_view, mv_view;
-   VkFramebuffer fb, mv_fb;
-   VkDescriptorSet depth_set;
+   VkImage color, depth, mv, out;      /* out: with HDR, color encoded */
+   VkDeviceMemory color_mem, depth_mem, mv_mem, out_mem;
+   VkImageView color_view, depth_view, mv_view, out_view;
+   VkFramebuffer fb, mv_fb, out_fb;
+   VkDescriptorSet depth_set, color_set;
    unsigned w, h;
 } vk_target_t;
 
@@ -147,10 +153,10 @@ static struct
    VkDevice dev;
    VkPhysicalDeviceMemoryProperties mem_props;
    VkFormat depth_format;
-   VkRenderPass pass, mv_pass;
+   VkRenderPass pass, mv_pass, enc_pass;
    VkDescriptorSetLayout set_ubo, set_tex;
    VkPipelineLayout layout;
-   VkPipeline pipe[HW_ST_COUNT + 1];
+   VkPipeline pipe[HW_ST_COUNT + 2];
    VkSampler sampler[2][2];
    VkDescriptorPool fixed_pool;
    VkDescriptorPool *pools;
@@ -425,7 +431,7 @@ static int vk_pipeline(int which, VkShaderModule vs, VkShaderModule fs)
    VkPipelineDynamicStateCreateInfo dyn;
    VkGraphicsPipelineCreateInfo pi;
    static const VkDynamicState dyn_states[2] = { VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR };
-   int mv = which == VK_PIPE_MV;
+   int mv = which == VK_PIPE_MV || which == VK_PIPE_ENC;    /* the one triangle of screen.vert */
    int depth = !mv && which != HW_ST_SKYBG && which != HW_ST_2D;
    int write = which == HW_ST_SKYMASK || which == HW_ST_OPAQUE || which == HW_ST_MASKED;
    int blend = which == HW_ST_TRANS || which == HW_ST_ADD || which == HW_ST_2D;
@@ -506,7 +512,7 @@ static int vk_pipeline(int which, VkShaderModule vs, VkShaderModule fs)
    pi.pColorBlendState = &cb;
    pi.pDynamicState = &dyn;
    pi.layout = vk.layout;
-   pi.renderPass = mv ? vk.mv_pass : vk.pass;
+   pi.renderPass = which == VK_PIPE_ENC ? vk.enc_pass : mv ? vk.mv_pass : vk.pass;
    return qvkCreateGraphicsPipelines(vk.dev, VK_NULL_HANDLE, 1, &pi, NULL, &vk.pipe[which]) == VK_SUCCESS;
 }
 
@@ -518,7 +524,7 @@ static int vk_passes(void)
    VkRenderPassCreateInfo rp;
 
    memset(att, 0, sizeof(att));
-   att[0].format = VK_FORMAT_R8G8B8A8_UNORM;
+   att[0].format = VK_SCENE_FORMAT;
    att[0].samples = VK_SAMPLE_COUNT_1_BIT;
    att[0].loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
    att[0].storeOp = VK_ATTACHMENT_STORE_OP_STORE;
@@ -547,7 +553,13 @@ static int vk_passes(void)
    att[0].format = VK_FORMAT_R16G16_SFLOAT;
    sub.pDepthStencilAttachment = NULL;
    rp.attachmentCount = 1;
-   return qvkCreateRenderPass(vk.dev, &rp, NULL, &vk.mv_pass) == VK_SUCCESS;
+   if (qvkCreateRenderPass(vk.dev, &rp, NULL, &vk.mv_pass) != VK_SUCCESS)
+      return 0;
+   if (!hw_hdr)
+      return 1;
+   att[0].format = VK_HDR_FORMAT;
+   att[0].loadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;      /* all of it is written */
+   return qvkCreateRenderPass(vk.dev, &rp, NULL, &vk.enc_pass) == VK_SUCCESS;
 }
 
 /* --- per sync index ---------------------------------------------------- */
@@ -556,6 +568,10 @@ static void vk_target_bury(vk_target_t *t)
 {
    vk_bury(GRAVE_FRAMEBUFFER, (uint64_t)t->fb);
    vk_bury(GRAVE_FRAMEBUFFER, (uint64_t)t->mv_fb);
+   vk_bury(GRAVE_FRAMEBUFFER, (uint64_t)t->out_fb);
+   vk_bury(GRAVE_VIEW, (uint64_t)t->out_view);
+   vk_bury(GRAVE_IMAGE, (uint64_t)t->out);
+   vk_bury(GRAVE_MEMORY, (uint64_t)t->out_mem);
    vk_bury(GRAVE_VIEW, (uint64_t)t->color_view);
    vk_bury(GRAVE_VIEW, (uint64_t)t->depth_view);
    vk_bury(GRAVE_VIEW, (uint64_t)t->mv_view);
@@ -565,11 +581,11 @@ static void vk_target_bury(vk_target_t *t)
    vk_bury(GRAVE_MEMORY, (uint64_t)t->color_mem);
    vk_bury(GRAVE_MEMORY, (uint64_t)t->depth_mem);
    vk_bury(GRAVE_MEMORY, (uint64_t)t->mv_mem);
-   /* the depth set stays: it is rewritten for the next target */
-   t->fb = t->mv_fb = VK_NULL_HANDLE;
-   t->color = t->depth = t->mv = VK_NULL_HANDLE;
-   t->color_view = t->depth_view = t->mv_view = VK_NULL_HANDLE;
-   t->color_mem = t->depth_mem = t->mv_mem = VK_NULL_HANDLE;
+   /* the sets stay: they are rewritten for the next target */
+   t->fb = t->mv_fb = t->out_fb = VK_NULL_HANDLE;
+   t->color = t->depth = t->mv = t->out = VK_NULL_HANDLE;
+   t->color_view = t->depth_view = t->mv_view = t->out_view = VK_NULL_HANDLE;
+   t->color_mem = t->depth_mem = t->mv_mem = t->out_mem = VK_NULL_HANDLE;
    t->w = t->h = 0;
 }
 
@@ -580,7 +596,7 @@ static int vk_target_make(vk_target_t *t, unsigned w, unsigned h)
    VkImageView views[2];
 
    vk_target_bury(t);
-   if (!vk_image_make(&t->color, &t->color_mem, &t->color_view, VK_FORMAT_R8G8B8A8_UNORM, w, h,
+   if (!vk_image_make(&t->color, &t->color_mem, &t->color_view, VK_SCENE_FORMAT, w, h,
             VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT,
             VK_IMAGE_ASPECT_COLOR_BIT)
          || !vk_image_make(&t->depth, &t->depth_mem, &t->depth_view, vk.depth_format, w, h,
@@ -609,6 +625,21 @@ static int vk_target_make(vk_target_t *t, unsigned w, unsigned h)
       t->depth_set = vk_set_alloc(vk.fixed_pool, vk.set_tex);
    vk_set_image(t->depth_set, t->depth_view, vk.sampler[0][0],
          VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL);
+   if (hw_hdr)
+   {
+      if (!vk_image_make(&t->out, &t->out_mem, &t->out_view, VK_HDR_FORMAT, w, h,
+               VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT,
+               VK_IMAGE_ASPECT_COLOR_BIT))
+         return 0;
+      fi.renderPass = vk.enc_pass;
+      fi.pAttachments = &t->out_view;
+      if (qvkCreateFramebuffer(vk.dev, &fi, NULL, &t->out_fb) != VK_SUCCESS)
+         return 0;
+      if (!t->color_set)
+         t->color_set = vk_set_alloc(vk.fixed_pool, vk.set_tex);
+      vk_set_image(t->color_set, t->color_view, vk.sampler[0][0],
+            VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+   }
    t->w = w;
    t->h = h;
    return 1;
@@ -687,7 +718,7 @@ static int vk_init(void)
    VkDescriptorSetLayout sets[3];
    VkDescriptorPoolCreateInfo dpi;
    VkDescriptorPoolSize sizes[2];
-   VkShaderModule wv, wf, sv, mf;
+   VkShaderModule wv, wf, sv, mf, ef = VK_NULL_HANDLE;
    VkFormatProperties fp;
    static const VkFormat depth_formats[3] =
       { VK_FORMAT_D32_SFLOAT, VK_FORMAT_D24_UNORM_S8_UINT, VK_FORMAT_D16_UNORM };
@@ -757,10 +788,10 @@ static int vk_init(void)
       }
 
    sizes[0].type = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC; sizes[0].descriptorCount = VK_SLOTS;
-   sizes[1].type = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER; sizes[1].descriptorCount = VK_SLOTS * (1 + HW_STILLS);
+   sizes[1].type = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER; sizes[1].descriptorCount = VK_SLOTS * (2 + HW_STILLS);
    memset(&dpi, 0, sizeof(dpi));
    dpi.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
-   dpi.maxSets = VK_SLOTS * (2 + HW_STILLS);
+   dpi.maxSets = VK_SLOTS * (3 + HW_STILLS);
    dpi.poolSizeCount = 2;
    dpi.pPoolSizes = sizes;
    if (qvkCreateDescriptorPool(vk.dev, &dpi, NULL, &vk.fixed_pool) != VK_SUCCESS)
@@ -769,15 +800,21 @@ static int vk_init(void)
    if (!vk_passes())
       return 0;
    wv = vk_module(spirv_world_vert, sizeof(spirv_world_vert));
-   wf = vk_module(spirv_world_frag, sizeof(spirv_world_frag));
+   wf = hw_hdr ? vk_module(spirv_world_hdr_frag, sizeof(spirv_world_hdr_frag))
+      : vk_module(spirv_world_frag, sizeof(spirv_world_frag));
    sv = vk_module(spirv_screen_vert, sizeof(spirv_screen_vert));
    mf = vk_module(spirv_mv_frag, sizeof(spirv_mv_frag));
-   if (!wv || !wf || !sv || !mf)
+   if (hw_hdr)
+      ef = vk_module(spirv_encode_frag, sizeof(spirv_encode_frag));
+   if (!wv || !wf || !sv || !mf || (hw_hdr && !ef))
       ok = 0;
    for (i = 0; ok && i < HW_ST_COUNT; i++)
       ok = vk_pipeline(i, wv, wf);
    if (ok)
       ok = vk_pipeline(VK_PIPE_MV, sv, mf);
+   if (ok && hw_hdr)
+      ok = vk_pipeline(VK_PIPE_ENC, sv, ef);
+   if (ef) qvkDestroyShaderModule(vk.dev, ef, NULL);
    if (wv) qvkDestroyShaderModule(vk.dev, wv, NULL);
    if (wf) qvkDestroyShaderModule(vk.dev, wf, NULL);
    if (sv) qvkDestroyShaderModule(vk.dev, sv, NULL);
@@ -864,7 +901,7 @@ static void vk_deinit(void)
    for (i = 0; i < vk.num_stages; i++)
       vk_buf_bury(&vk.stages[i].b);
    vk_graves_sweep(1);
-   for (i = 0; i <= HW_ST_COUNT; i++)
+   for (i = 0; i <= VK_PIPE_ENC; i++)
       if (vk.pipe[i])
          qvkDestroyPipeline(vk.dev, vk.pipe[i], NULL);
    for (i = 0; i < 2; i++)
@@ -877,6 +914,7 @@ static void vk_deinit(void)
    if (vk.set_tex)    qvkDestroyDescriptorSetLayout(vk.dev, vk.set_tex, NULL);
    if (vk.pass)       qvkDestroyRenderPass(vk.dev, vk.pass, NULL);
    if (vk.mv_pass)    qvkDestroyRenderPass(vk.dev, vk.mv_pass, NULL);
+   if (vk.enc_pass)   qvkDestroyRenderPass(vk.dev, vk.enc_pass, NULL);
    free(vk.tex); free(vk.blocks); free(vk.pools); free(vk.stages);
    free(vk.copies); free(vk.graves);
    memset(&vk, 0, sizeof(vk));
@@ -1060,7 +1098,7 @@ static int vk_set_stills(unsigned w, unsigned h)
    vk.still_h = h;
    for (i = 0; i < HW_STILLS; i++)
       if (!vk_image_make(&vk.still[i].image, &vk.still[i].mem, &vk.still[i].view,
-               VK_FORMAT_R8G8B8A8_UNORM, w, h,
+               VK_SCENE_FORMAT, w, h,
                VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT,
                VK_IMAGE_ASPECT_COLOR_BIT))
       {
@@ -1288,6 +1326,7 @@ static void vk_frame_end(const hw_frame_t *f)
          memcpy(blk + 16, f->lightplane[view], sizeof(float) * 4);
          blk[20] = vk_alpha_ref(st);
          HW_FRAME_LIGHT(f, st, view, blk + 21);
+         blk[24] = f->glow;
       }
 
    memset(clear, 0, sizeof(clear));
@@ -1408,15 +1447,39 @@ static void vk_frame_end(const hw_frame_t *f)
       vk.inputs.mv_scale_x = vk.inputs.mv_scale_y = 1.0f;
       hw_upscaler->set_inputs(hw_upscaler->handle, &vk.inputs);
    }
+   if (hw_hdr && !f->unseen)
+   {
+      float *blk = (float *)((char *)s->ubo.map + (HW_ST_COUNT * HW_VIEW_COUNT + 1) * VK_UBO_STRIDE);
+      uint32_t off = (uint32_t)((HW_ST_COUNT * HW_VIEW_COUNT + 1) * VK_UBO_STRIDE);
+      memcpy(blk, f->grade, sizeof(float) * 16);
+      blk[16] = 2.0f; blk[17] = 2.0f; blk[18] = -1.0f; blk[19] = -1.0f;
+      vk_barrier(cmd, s->target.color, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+            VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+            VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT,
+            VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
+      rp.renderPass = vk.enc_pass;
+      rp.framebuffer = s->target.out_fb;
+      rp.clearValueCount = 0;
+      qvkCmdBeginRenderPass(cmd, &rp, VK_SUBPASS_CONTENTS_INLINE);
+      vp.x = vp.y = 0.0f;
+      vp.width = (float)f->width; vp.height = (float)f->height;
+      qvkCmdSetViewport(cmd, 0, 1, &vp);
+      qvkCmdSetScissor(cmd, 0, 1, &sc);
+      qvkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, vk.pipe[VK_PIPE_ENC]);
+      qvkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, vk.layout, 0, 1, &s->ubo_set, 1, &off);
+      qvkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, vk.layout, 1, 1, &s->target.color_set, 0, NULL);
+      qvkCmdDraw(cmd, 3, 1, 0, 0);
+      qvkCmdEndRenderPass(cmd);
+   }
    qvkEndCommandBuffer(cmd);
 
    memset(&vk.image, 0, sizeof(vk.image));
-   vk.image.image_view   = s->target.color_view;
+   vk.image.image_view   = hw_hdr ? s->target.out_view : s->target.color_view;
    vk.image.image_layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
    vk.image.create_info.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
-   vk.image.create_info.image = s->target.color;
+   vk.image.create_info.image = hw_hdr ? s->target.out : s->target.color;
    vk.image.create_info.viewType = VK_IMAGE_VIEW_TYPE_2D;
-   vk.image.create_info.format = VK_FORMAT_R8G8B8A8_UNORM;
+   vk.image.create_info.format = hw_hdr ? VK_HDR_FORMAT : VK_FORMAT_R8G8B8A8_UNORM;
    vk.image.create_info.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
    vk.image.create_info.subresourceRange.levelCount = 1;
    vk.image.create_info.subresourceRange.layerCount = 1;

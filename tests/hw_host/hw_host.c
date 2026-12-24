@@ -21,6 +21,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <math.h>
 #include <stdarg.h>
 #include <stdint.h>
 #ifdef HOST_D3D
@@ -73,6 +74,37 @@ static int have_hw;
 static enum retro_pixel_format pixfmt = RETRO_PIXEL_FORMAT_0RGB1555;
 static unsigned frame_no, frames = 600;
 static int driver_vulkan;
+/* hdr=1: the frontend takes HDR10, paper white at 200 nits and the peak at
+ * 1000 (hdr=<colour boost + 1>).  Frames come back as 8-bit pictures with
+ * the peak at 255, near enough what the display shows, to be measured as
+ * any other */
+static int want_hdr;
+static unsigned char hdr_to8[1024];
+static void hdr_tables(void)
+{
+   int i;
+   for (i = 0; i < 1024; i++)
+   {
+      double p = pow(i / 1023.0, 1.0 / 78.84375), n = p - 0.8359375;
+      double nits = 10000.0 * pow((n > 0.0 ? n : 0.0) / (18.8515625 - 18.6875 * p), 1.0 / 0.1593017578125);
+      double v = 255.0 * pow(nits / 1000.0, 1.0 / 2.4) + 0.5;
+      hdr_to8[i] = (unsigned char)(v > 255.0 ? 255.0 : v);
+   }
+}
+/* red in the low bits: A2B10G10R10 as Vulkan names it, R10G10B10A2 to
+ * Direct3D, GL_UNSIGNED_INT_2_10_10_10_REV */
+void host_hdr_row(unsigned char *rgb, const void *row, unsigned w)
+{
+   unsigned x;
+   for (x = 0; x < w; x++)
+   {
+      uint32_t p;
+      memcpy(&p, (const char *)row + x * 4u, 4);
+      rgb[x * 3]     = hdr_to8[p & 1023];
+      rgb[x * 3 + 1] = hdr_to8[(p >> 10) & 1023];
+      rgb[x * 3 + 2] = hdr_to8[(p >> 20) & 1023];
+   }
+}
 static unsigned dumps[32], num_dumps;
 static const char *out_prefix = "frame";
 static unsigned reported_misses, reported_spills;
@@ -160,7 +192,21 @@ static bool environment(unsigned cmd, void *data)
          return true;
       case RETRO_ENVIRONMENT_SET_PIXEL_FORMAT:
          pixfmt = *(const enum retro_pixel_format *)data;
-         return pixfmt == RETRO_PIXEL_FORMAT_RGB565 || pixfmt == RETRO_PIXEL_FORMAT_XRGB8888;
+         return pixfmt == RETRO_PIXEL_FORMAT_RGB565 || pixfmt == RETRO_PIXEL_FORMAT_XRGB8888
+            || (want_hdr && pixfmt == RETRO_PIXEL_FORMAT_HDR10_2101010);
+      case RETRO_ENVIRONMENT_GET_HDR_METADATA:
+      {
+         struct retro_hdr_metadata *m = (struct retro_hdr_metadata *)data;
+         if (!want_hdr || m->version != 1 || m->size < sizeof(*m))
+            return false;
+         m->output_mode      = 1;
+         m->source_formats   = RETRO_HDR_SOURCE_FORMAT_HDR10_2101010;
+         m->paper_white_nits = 200.0f;
+         m->max_nits         = 1000.0f;
+         m->expand_gamut     = (unsigned)(want_hdr - 1);
+         m->passthrough      = true;
+         return true;
+      }
       case RETRO_ENVIRONMENT_GET_SYSTEM_DIRECTORY:
       case RETRO_ENVIRONMENT_GET_SAVE_DIRECTORY:
          *(const char **)data = ".";
@@ -450,8 +496,11 @@ static void video_refresh(const void *data, unsigned w, unsigned h, size_t pitch
          unsigned char *tmp = (unsigned char *)malloc((size_t)w * h * 4);
          pglBindFramebuffer(GL_FRAMEBUFFER, fbo);
          pglPixelStorei(GL_PACK_ALIGNMENT, 1);
-         pglReadPixels(0, 0, (GLsizei)w, (GLsizei)h, GL_RGBA, GL_UNSIGNED_BYTE, tmp);
-         for (y = 0; y < h; y++)
+         pglReadPixels(0, 0, (GLsizei)w, (GLsizei)h, GL_RGBA, pixfmt == RETRO_PIXEL_FORMAT_HDR10_2101010
+               ? 0x8368 /* GL_UNSIGNED_INT_2_10_10_10_REV */ : GL_UNSIGNED_BYTE, tmp);
+         for (y = 0; y < h && pixfmt == RETRO_PIXEL_FORMAT_HDR10_2101010; y++)
+            host_hdr_row(rgb + (size_t)y * w * 3, tmp + (size_t)(hw.bottom_left_origin ? h - 1 - y : y) * w * 4, w);
+         for (y = 0; y < h && pixfmt != RETRO_PIXEL_FORMAT_HDR10_2101010; y++)
             for (x = 0; x < w; x++)
                memcpy(rgb + ((size_t)y * w + x) * 3,
                      tmp + ((size_t)(hw.bottom_left_origin ? h - 1 - y : y) * w + x) * 4, 3);
@@ -471,6 +520,11 @@ static void video_refresh(const void *data, unsigned w, unsigned h, size_t pitch
             {
                uint32_t p = ((const uint32_t *)((const char *)data + y * pitch))[x];
                d[0] = (unsigned char)(p >> 16); d[1] = (unsigned char)(p >> 8); d[2] = (unsigned char)p;
+            }
+            else if (pixfmt == RETRO_PIXEL_FORMAT_HDR10_2101010)
+            {
+               uint32_t p = ((const uint32_t *)((const char *)data + y * pitch))[x];
+               d[0] = hdr_to8[(p >> 20) & 1023]; d[1] = hdr_to8[(p >> 10) & 1023]; d[2] = hdr_to8[p & 1023];
             }
             else
             {
@@ -576,7 +630,8 @@ static int gl_start(unsigned w, unsigned h)
    pglBindTexture(GL_TEXTURE_2D, fbo_tex);
    pglTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
    pglTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
-   pglTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, (GLsizei)w, (GLsizei)h, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+   pglTexImage2D(GL_TEXTURE_2D, 0, pixfmt == RETRO_PIXEL_FORMAT_HDR10_2101010 ? 0x8059 /* GL_RGB10_A2 */ : GL_RGBA,
+         (GLsizei)w, (GLsizei)h, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
    pglBindTexture(GL_TEXTURE_2D, 0);
    pglGenFramebuffers(1, &fbo);
    pglBindFramebuffer(GL_FRAMEBUFFER, fbo);
@@ -1132,6 +1187,8 @@ int main(int argc, char **argv)
          max_bar = (unsigned)strtoul(argv[i] + 4, NULL, 10);
       else if (!strncmp(argv[i], "far=", 4))
          max_far = (unsigned)strtoul(argv[i] + 4, NULL, 10);
+      else if (!strncmp(argv[i], "hdr=", 4))
+         want_hdr = atoi(argv[i] + 4);
       else if (!strncmp(argv[i], "shade=", 6))
          max_shade = (unsigned)strtoul(argv[i] + 6, NULL, 10);
       else if (!strncmp(argv[i], "solid=", 6))
@@ -1192,6 +1249,8 @@ int main(int argc, char **argv)
    core.set_audio_sample_batch(audio_batch);
    core.set_input_poll(input_poll);
    core.set_input_state(input_state);
+   if (want_hdr)
+      hdr_tables();
    core.init();
    memset(&info, 0, sizeof(info));
    info.path = argv[2];

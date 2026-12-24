@@ -1703,9 +1703,11 @@ static void I_NegotiatePixelFormat(void)
       else if (!strcmp(var.value, "30bits (HDR)"))
          want = VID_MODEHDR10;
    }
-   /* the hardware renderers take the software 2D layer as 8-bit colour */
-   if (want == VID_MODEHDR10 && HW_Renderer() != HW_R_SOFTWARE)
+#ifdef HAVE_HW_RENDER
+   hw_hdr = 0;
+   if (want == VID_MODEHDR10 && HW_Renderer() != HW_R_SOFTWARE && !HW_CanHDR())
       want = VID_MODE8888;
+#endif
 
    if (want == VID_MODEHDR10)
    {
@@ -1801,6 +1803,23 @@ static void I_NegotiatePixelFormat(void)
       }
    }
 
+   if (log_cb)
+      log_cb(RETRO_LOG_INFO, "Color Format: %s (%d bytes/pixel).\n",
+             (want == VID_MODEHDR10) ? "HDR10 (PQ Rec.2020, 10bpc)"
+             : (want == VID_MODE8888)  ? "24-bit XRGB8888"
+                                       : "16-bit RGB565",
+             (want == VID_MODE565) ? 2 : 4);
+
+#ifdef HAVE_HW_RENDER
+   /* a hardware renderer encodes the frame itself, and takes the software
+    * 2D layer as 8-bit colour */
+   if (want == VID_MODEHDR10 && HW_Renderer() != HW_R_SOFTWARE)
+   {
+      hw_hdr = 1;
+      want   = VID_MODE8888;
+   }
+#endif
+
    vid_mode       = want;
    vid_pixelbytes = (want == VID_MODE565) ? 2 : 4;
 
@@ -1809,12 +1828,6 @@ static void I_NegotiatePixelFormat(void)
    if (want == VID_MODEHDR10)
       VID_BuildHDRTables();
 
-   if (log_cb)
-      log_cb(RETRO_LOG_INFO, "Color Format: %s (%d bytes/pixel).\n",
-             (want == VID_MODEHDR10) ? "HDR10 (PQ Rec.2020, 10bpc)"
-             : (want == VID_MODE8888)  ? "24-bit XRGB8888"
-                                       : "16-bit RGB565",
-             vid_pixelbytes);
 }
 
 static void update_variables(bool startup)
@@ -2062,13 +2075,18 @@ void I_SafeExit(int rc);
  * -- and rebuild the colour tables when it actually changes.  Without this an
  * HDR session keeps encoding to whatever the value was at load, so the whole
  * image sits at the wrong brightness until the core is reloaded. */
+#ifdef HAVE_HW_RENDER
+#define I_HW_HDR hw_hdr
+#else
+#define I_HW_HDR 0
+#endif
 static void I_PollHDRPaperWhite(void)
 {
    static unsigned counter = 0;
    struct retro_hdr_metadata hdr;
    int      dirty = 0;
 
-   if (!VID_HDR)
+   if (!VID_HDR && !I_HW_HDR)
       return;
    if (++counter < 35)          /* ~1s at 35Hz */
       return;
@@ -2109,7 +2127,8 @@ static void I_PollHDRPaperWhite(void)
       dirty = 1;
    }
 
-   if (!dirty)
+   /* a hardware renderer reads them each frame */
+   if (!dirty || !VID_HDR)
       return;
 
    VID_BuildHDRTables();

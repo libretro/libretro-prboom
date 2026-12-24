@@ -109,6 +109,10 @@ typedef struct hw_frame
    unsigned map;
    float light[3];
    float light_sky;               /* the sky's row */
+   /* with hw_hdr: encode.frag's grade, column-major, and how much brighter
+    * than white what glows is drawn (HW_GLOWS) */
+   float grade[16];
+   float glow;
    /* distance for the light: dot((x, y, z, 1), lightplane) */
    float lightplane[HW_VIEW_COUNT][4];
    const hw_batch_t *batches;
@@ -226,6 +230,11 @@ struct player_s;
 #else
 /* 1 while a hardware renderer draws the game */
 extern int hw_active;
+/* The frontend took HDR10 from this renderer (libretro.c), before its
+ * context is made.  The renderer draws into half floats and hands over
+ * what encode.frag makes of that; the 2D layer stays 24-bit colour. */
+extern int hw_hdr;
+int  HW_CanHDR(void);            /* the one selected can */
 /* set by D_Display: this frame's 2D was drawn through the V_ functions
  * alone, so v_row_marks says which rows of the screen changed.  Any other
  * frame is taken to have changed all of it. */

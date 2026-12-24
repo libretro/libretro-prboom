@@ -225,10 +225,18 @@ renderer knows of any of this beyond the count of views. Changing
 `HW_VIEW_COUNT` or anything else in `hw_rhi.h` needs the renderers'
 objects rebuilt: the Makefile tracks no headers.
 
-What the hardware renderers do not draw yet, and software does: HDR
-output (Color Format's HDR entry gives way to 24-bit while a hardware
-renderer draws). It is a renderer feature to add behind the same line,
-not a reason to fall back to software mid-frame.
+HDR10 (`hw_hdr`, set as the pixel format is negotiated and only for a
+renderer `HW_CanHDR` names): the scene is drawn in the same gamma-coded
+colour as ever, but into half floats, where 1 is paper white and what
+glows goes above it (`HW_GLOWS`: a vertex lit so is multiplied by
+`hw_frame_t.glow`). One pass over the finished frame, `encode.frag`, is
+software's `VID_EncodeHDR10`: colour boost, roll-off, PQ. The frontend is
+handed that pass's 10-bit image. The 2D layer stays 24-bit, so
+`vid_mode` is `VID_MODE8888` while such a renderer draws; `hw_surface`
+turns it to HDR10 if software has to take over. The upscaler gets the
+encoded image and no `RETRO_HW_UPSCALER_HDR`, which means linear light.
+With HDR off the renderers use the shaders and formats they always did.
+Direct3D 9, OpenGL 1.x, ARB2 and ES2 have no HDR and draw 24-bit.
 
 The temporal upscaler's motion vectors are previous position minus
 current, in pixels, unjittered, and the jitter sequence is Halton (2,3)

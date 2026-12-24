@@ -44,6 +44,10 @@ typedef struct hw_prim
 
 #define HW_KEEP_CTX 17         /* contexts that may build */
 #define HW_VIEW_NEAR 4.0f
+/* hw_put's `bright` for what gives off light of its own: drawn as 255 is,
+ * and in HDR above white.  The vertices have it as a light level of 1,
+ * which means nothing to what is bright and else never occurs. */
+#define HW_GLOWS 2
 /* the distance the weapon is lit for: level 240 - 4 n is row n there */
 #define HW_PSP_AHEAD 2560.0f
 #define HW_IN_STORE 0x80000000u  /* in hw_prim_t.first: of the store */

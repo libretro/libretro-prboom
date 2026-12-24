@@ -1,6 +1,6 @@
 /* world.frag - made by tools/hw_shaders/compile.sh, do not edit
  * built by: vkd3d shader compiler version 1.17 using vkd3d-shader 1.17
- * source-sha256: 96c3538354f2685f05472aaa000c3c8621f094a2a84aaeae93160cb4e8c4ad93
+ * source-sha256: f9855a4e6d3801ce51ac14eaf5d8c44bbea0652c8b0dc7bf55375a25de3890d3
  */
 static const unsigned char dxbc_world_frag[] = {
  0x44, 0x58, 0x42, 0x43, 0xa1, 0x69, 0x91, 0x0d, 0xcc, 0x70, 0x26, 0x82, 0x02, 0x2f, 0xc3, 0x90,

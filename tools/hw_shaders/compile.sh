@@ -35,12 +35,14 @@ have "$DXC" || { echo "dxc not found (set DXC=)" >&2; exit 1; }
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 
-# name  source  stage  profile
+# name  source  stage  profile  define
 variants="
 world_vert world.vert vert vs
 world_frag world.frag frag ps
 screen_vert screen.vert vert vs
 mv_frag mv.frag frag ps
+world_hdr_frag world.frag frag ps -DHDR
+encode_frag encode.frag frag ps
 "
 
 emit() {
@@ -61,9 +63,9 @@ glslang_by=$(glslangValidator --version | head -n 1)
 vkd3d_by=$("$VKD3D" --version | head -n 1)
 dxc_by=$("$DXC" --version 2>/dev/null | head -n 1)
 
-echo "$variants" | while read -r name file stage profile; do
+echo "$variants" | while read -r name file stage profile define; do
 	[ -z "$name" ] && continue
-	glslangValidator -V --target-env vulkan1.0 -S "$stage" -o "$tmp/$name.spv" "$src/$file" > "$tmp/log" 2>&1 \
+	glslangValidator -V --target-env vulkan1.0 $define -S "$stage" -o "$tmp/$name.spv" "$src/$file" > "$tmp/log" 2>&1 \
 		|| { echo "$name: GLSL to SPIR-V failed"; cat "$tmp/log"; exit 1; }
 	if have spirv-val; then
 		spirv-val --target-env vulkan1.0 "$tmp/$name.spv" || { echo "$name: SPIR-V does not validate"; exit 1; }
@@ -71,7 +73,7 @@ echo "$variants" | while read -r name file stage profile; do
 	emit "$tmp/$name.spv" "spirv_$name" "$out/spirv/$name.h" "$file" "$glslang_by"
 
 	# Direct3D takes the second texture beside the first
-	glslangValidator -V --target-env vulkan1.0 -DMAP_BINDING=1 -S "$stage" -o "$tmp/$name.d3d.spv" "$src/$file" > "$tmp/log" 2>&1 \
+	glslangValidator -V --target-env vulkan1.0 -DMAP_BINDING=1 $define -S "$stage" -o "$tmp/$name.d3d.spv" "$src/$file" > "$tmp/log" 2>&1 \
 		|| { echo "$name: GLSL to SPIR-V failed"; cat "$tmp/log"; exit 1; }
 	for sm in 50 60; do
 		spirv-cross --hlsl --shader-model $sm --output "$tmp/$name.sm$sm.hlsl" "$tmp/$name.d3d.spv" > "$tmp/log" 2>&1 \
@@ -86,8 +88,9 @@ echo "$variants" | while read -r name file stage profile; do
 		|| { echo "$name: HLSL to DXIL failed"; cat "$tmp/log"; exit 1; }
 	emit "$tmp/$name.dxil" "dxil_$name" "$out/dxil/$name.h" "$file" "$dxc_by"
 
-	# Direct3D 9 draws only the world pair
+	# Direct3D 9 draws only the world pair, and no HDR
 	case $name in
+		world_hdr_*) ;;
 		world_*)
 			spirv-cross --hlsl --shader-model 30 --output "$tmp/$name.sm30.hlsl" "$tmp/$name.d3d.spv" > "$tmp/log" 2>&1 \
 				|| { echo "$name: SPIR-V to HLSL (SM 3.0) failed"; cat "$tmp/log"; exit 1; }

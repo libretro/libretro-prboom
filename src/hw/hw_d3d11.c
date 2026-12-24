@@ -24,6 +24,12 @@
 
 #include "dxbc/world_vert.h"
 #include "dxbc/world_frag.h"
+#include "dxbc/world_hdr_frag.h"
+#include "dxbc/screen_vert.h"
+#include "dxbc/encode_frag.h"
+
+/* what is drawn into; with HDR that is encoded into another */
+#define DX11_SCENE_FORMAT (hw_hdr ? DXGI_FORMAT_R16G16B16A16_FLOAT : DXGI_FORMAT_R8G8B8A8_UNORM)
 
 #define DX11_SLOTS 8
 
@@ -38,6 +44,9 @@ typedef struct dx11_target
 {
    ID3D11Texture2D *color, *depth;
    ID3D11RenderTargetView *rtv;
+   ID3D11Texture2D *out;                /* with HDR, color encoded */
+   ID3D11RenderTargetView *out_rtv;
+   ID3D11ShaderResourceView *out_srv;
    ID3D11ShaderResourceView *srv;
    ID3D11DepthStencilView *dsv;
    unsigned w, h;
@@ -51,6 +60,8 @@ static struct
    int v2, locked;
    ID3D11VertexShader *vs;
    ID3D11PixelShader *ps;
+   ID3D11VertexShader *enc_vs;
+   ID3D11PixelShader *enc_ps;
    ID3D11InputLayout *layout;
    ID3D11Buffer *cbuf, *vb, *ib;
    ID3D11Buffer *store;                 /* vertices kept from frame to frame */
@@ -104,6 +115,9 @@ static void dx11_target_free(dx11_target_t *t)
    if (t->srv)   ID3D11ShaderResourceView_Release(t->srv);
    if (t->dsv)   ID3D11DepthStencilView_Release(t->dsv);
    if (t->color) ID3D11Texture2D_Release(t->color);
+   if (t->out_rtv) ID3D11RenderTargetView_Release(t->out_rtv);
+   if (t->out_srv) ID3D11ShaderResourceView_Release(t->out_srv);
+   if (t->out)   ID3D11Texture2D_Release(t->out);
    if (t->depth) ID3D11Texture2D_Release(t->depth);
    memset(t, 0, sizeof(*t));
 }
@@ -119,7 +133,7 @@ static int dx11_target_make(dx11_target_t *t, unsigned w, unsigned h)
    td.Height = h;
    td.MipLevels = 1;
    td.ArraySize = 1;
-   td.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+   td.Format = DX11_SCENE_FORMAT;
    td.SampleDesc.Count = 1;
    td.Usage = D3D11_USAGE_DEFAULT;
    td.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
@@ -129,6 +143,14 @@ static int dx11_target_make(dx11_target_t *t, unsigned w, unsigned h)
       return 0;
    if (FAILED(ID3D11Device_CreateShaderResourceView(dx.dev, (ID3D11Resource *)t->color, NULL, &t->srv)))
       return 0;
+   if (hw_hdr)
+   {
+      td.Format = DXGI_FORMAT_R10G10B10A2_UNORM;
+      if (FAILED(ID3D11Device_CreateTexture2D(dx.dev, &td, NULL, &t->out))
+            || FAILED(ID3D11Device_CreateRenderTargetView(dx.dev, (ID3D11Resource *)t->out, NULL, &t->out_rtv))
+            || FAILED(ID3D11Device_CreateShaderResourceView(dx.dev, (ID3D11Resource *)t->out, NULL, &t->out_srv)))
+         return 0;
+   }
    td.Format = DXGI_FORMAT_D24_UNORM_S8_UINT;
    td.BindFlags = D3D11_BIND_DEPTH_STENCIL;
    if (FAILED(ID3D11Device_CreateTexture2D(dx.dev, &td, NULL, &t->depth)))
@@ -194,14 +216,17 @@ static int dx11_init(void)
    if (!dx11_fetch())
       return 0;
    if (FAILED(ID3D11Device_CreateVertexShader(dx.dev, dxbc_world_vert, sizeof(dxbc_world_vert), NULL, &dx.vs))
-         || FAILED(ID3D11Device_CreatePixelShader(dx.dev, dxbc_world_frag, sizeof(dxbc_world_frag), NULL, &dx.ps))
+         || FAILED(ID3D11Device_CreatePixelShader(dx.dev, hw_hdr ? dxbc_world_hdr_frag : dxbc_world_frag,
+               hw_hdr ? sizeof(dxbc_world_hdr_frag) : sizeof(dxbc_world_frag), NULL, &dx.ps))
+         || (hw_hdr && (FAILED(ID3D11Device_CreateVertexShader(dx.dev, dxbc_screen_vert, sizeof(dxbc_screen_vert), NULL, &dx.enc_vs))
+               || FAILED(ID3D11Device_CreatePixelShader(dx.dev, dxbc_encode_frag, sizeof(dxbc_encode_frag), NULL, &dx.enc_ps))))
          || FAILED(ID3D11Device_CreateInputLayout(dx.dev, elems, 4, dxbc_world_vert, sizeof(dxbc_world_vert), &dx.layout)))
    {
       hw_log("prboom: Direct3D 11 would not take the shaders\n");
       return 0;
    }
    memset(&bd, 0, sizeof(bd));
-   bd.ByteWidth = 96;
+   bd.ByteWidth = 112;
    bd.Usage = D3D11_USAGE_DYNAMIC;
    bd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
    bd.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
@@ -284,7 +309,7 @@ static int dx11_set_stills(unsigned w, unsigned h)
    td.Height = h;
    td.MipLevels = 1;
    td.ArraySize = 1;
-   td.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+   td.Format = DX11_SCENE_FORMAT;
    td.SampleDesc.Count = 1;
    td.Usage = D3D11_USAGE_DEFAULT;
    td.BindFlags = D3D11_BIND_SHADER_RESOURCE;
@@ -323,6 +348,8 @@ static void dx11_deinit(void)
    if (dx.layout) ID3D11InputLayout_Release(dx.layout);
    if (dx.vs)     ID3D11VertexShader_Release(dx.vs);
    if (dx.ps)     ID3D11PixelShader_Release(dx.ps);
+   if (dx.enc_vs) ID3D11VertexShader_Release(dx.enc_vs);
+   if (dx.enc_ps) ID3D11PixelShader_Release(dx.enc_ps);
    memset(&dx, 0, sizeof(dx));
 }
 
@@ -434,8 +461,37 @@ static void dx11_block(const hw_frame_t *f, int state, int view)
       memcpy(blk + 16, f->lightplane[view], sizeof(float) * 4);
       blk[20] = ref;
       HW_FRAME_LIGHT(f, state, view, blk + 21);
+      blk[24] = f->glow;
       ID3D11DeviceContext_Unmap(dx.ctx, (ID3D11Resource *)dx.cbuf, 0);
    }
+}
+
+/* the frame as HDR10, from what was drawn */
+static void dx11_encode(const hw_frame_t *f, dx11_target_t *t)
+{
+   static const float factor[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
+   D3D11_MAPPED_SUBRESOURCE m;
+   D3D11_VIEWPORT vp;
+   ID3D11DeviceContext_OMSetRenderTargets(dx.ctx, 1, &t->out_rtv, NULL);
+   if (SUCCEEDED(ID3D11DeviceContext_Map(dx.ctx, (ID3D11Resource *)dx.cbuf, 0, D3D11_MAP_WRITE_DISCARD, 0, &m)))
+   {
+      float *blk = (float *)m.pData;
+      memcpy(blk, f->grade, sizeof(float) * 16);
+      blk[16] = 2.0f; blk[17] = -2.0f; blk[18] = -1.0f; blk[19] = 1.0f;
+      ID3D11DeviceContext_Unmap(dx.ctx, (ID3D11Resource *)dx.cbuf, 0);
+   }
+   vp.TopLeftX = vp.TopLeftY = 0.0f;
+   vp.Width = (float)f->width; vp.Height = (float)f->height;
+   vp.MinDepth = 0.0f; vp.MaxDepth = 1.0f;
+   ID3D11DeviceContext_RSSetViewports(dx.ctx, 1, &vp);
+   ID3D11DeviceContext_IASetInputLayout(dx.ctx, NULL);
+   ID3D11DeviceContext_VSSetShader(dx.ctx, dx.enc_vs, NULL, 0);
+   ID3D11DeviceContext_PSSetShader(dx.ctx, dx.enc_ps, NULL, 0);
+   ID3D11DeviceContext_OMSetBlendState(dx.ctx, dx.blend[0], factor, 0xffffffffu);
+   ID3D11DeviceContext_OMSetDepthStencilState(dx.ctx, dx.depth[0], 0);
+   ID3D11DeviceContext_PSSetShaderResources(dx.ctx, 0, 1, &t->srv);
+   ID3D11DeviceContext_Draw(dx.ctx, 3, 0);
+   ID3D11DeviceContext_OMSetRenderTargets(dx.ctx, 0, NULL, NULL);
 }
 
 static void dx11_still_copy(const dx11_tex_t *to, const dx11_target_t *from)
@@ -555,16 +611,21 @@ static void dx11_frame_end(const hw_frame_t *f)
    ID3D11DeviceContext_PSSetShaderResources(dx.ctx, 0, 1, &none);
    if (f->grab)
       dx11_still_copy(&dx.still[f->grab - 1], t);
+   if (hw_hdr && !f->unseen)
+   {
+      dx11_encode(f, t);
+      ID3D11DeviceContext_PSSetShaderResources(dx.ctx, 0, 1, &none);
+   }
    if (!f->unseen)
       dx.shown = dx.cur;
    if (dx.v2)
    {
       if (!f->unseen)
-         dx.iface->set_texture(dx.iface->handle, t->color);
+         dx.iface->set_texture(dx.iface->handle, hw_hdr ? t->out : t->color);
       dx11_unlock();
    }
    else
-      ID3D11DeviceContext_PSSetShaderResources(dx.ctx, 0, 1, &t->srv);
+      ID3D11DeviceContext_PSSetShaderResources(dx.ctx, 0, 1, hw_hdr ? &t->out_srv : &t->srv);
 }
 
 const hw_backend_t hw_backend_d3d11 =

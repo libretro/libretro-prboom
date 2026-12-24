@@ -2534,6 +2534,9 @@ static void hw_put_further(hw_vertex_t *v, float x, float y, float z, float tu, 
       int light, int bright, int alpha, int further)
 {
    unsigned char c = 255;
+   int glows = bright == HW_GLOWS;
+   if (glows)
+      bright = 255;
    /* software tells 64 light levels apart (R_ColourMap), but on floors
     * and ceilings 16, which come as such */
    if (light < 0)   light = 0;
@@ -2561,7 +2564,7 @@ static void hw_put_further(hw_vertex_t *v, float x, float y, float z, float tu, 
       v->b = (unsigned char)((c * hw_view.cm[2] + 127) / 255);
    }
    v->a = (unsigned char)alpha;
-   v->light  = (unsigned char)light;
+   v->light  = (unsigned char)(glows ? 1 : light);
    v->bright = (unsigned char)bright;
    v->further = (unsigned char)further;
    v->mapped  = hw_view.bake ? 0 : 255;
@@ -3108,7 +3111,7 @@ static void hw_wall(hw_ctx_t *c, const hw_wallpos_t *w, int tex, int state,
    {
       unsigned r = layer ? HW_TEXREF(HW_TK_WALLBRIGHT, tex) : ref;
       int st = layer ? HW_ST_TRANS : state;
-      int li = layer ? 255 : light, br = (layer || glows) ? 255 : 0, al = layer ? 255 : alpha;
+      int li = layer ? 255 : light, br = layer ? HW_GLOWS : glows ? 255 : 0, al = layer ? 255 : alpha;
       float xa = w->x1, ya = w->y1, ta = 0.0f;
       int i;
       for (i = 0; i <= w->nsplit; i++)
@@ -3450,7 +3453,7 @@ static void hw_plane_fan(hw_ctx_t *c, const float *xy, int n, const sector_t *se
          float x = xy[i * 2], y = xy[i * 2 + 1], z = h;
          if (slope)
             z = HW_F(P_PlaneZatPoint(slope, (fixed_t)(x * 65536.0f), (fixed_t)(y * 65536.0f)));
-         hw_put(b + i, x, y, z, (x + ox) / tw, (-y + oy) / th, 255, 255, alpha);
+         hw_put(b + i, x, y, z, (x + ox) / tw, (-y + oy) / th, 255, HW_GLOWS, alpha);
       }
    }
 }
@@ -4162,7 +4165,7 @@ void HW_SceneThings(hw_ctx_t *c)
                light += R_DynLightBoost(fx >> FRACBITS, fy >> FRACBITS,
                      (fz + (thing->height >> 1)) >> FRACBITS);
             hw_voxel(c, vox, x, y, z, thing->angle, light,
-                  (thing->frame & FF_FULLBRIGHT) ? 255 : 0, dist);
+                  (thing->frame & FF_FULLBRIGHT) ? HW_GLOWS : 0, dist);
             continue;
          }
       }
@@ -4208,7 +4211,7 @@ void HW_SceneThings(hw_ctx_t *c)
          hue[1] = (float)(dl_tint_g >> DL_TINT_SHIFT) / (float)VID_CMAX_G;
          hue[2] = (float)(dl_tint_b >> DL_TINT_SHIFT) / (float)VID_CMAX_B;
       }
-      bright = (thing->frame & FF_FULLBRIGHT) ? 255 : 0;
+      bright = (thing->frame & FF_FULLBRIGHT) ? HW_GLOWS : 0;
       if (raven && (thing->flags & (MF_SHADOW | MF_ALTSHADOW)))
       {
          /* Heretic's ghosts and Hexen's smoke: see-through, not fuzzed */
@@ -4226,6 +4229,10 @@ void HW_SceneThings(hw_ctx_t *c)
          if (alpha > 255) alpha = 255;
          if (alpha < 0)   alpha = 0;
       }
+
+      /* seen through something it is a highlight no more, as in software */
+      if (bright && state != HW_ST_MASKED)
+         bright = 255;
 
       {
          const sector_t *sec = thing->subsector->sector;
@@ -4285,7 +4292,7 @@ void HW_SceneThings(hw_ctx_t *c)
             for (i = 0; i < 4; i++)
             {
                b[i] = v[i];
-               b[i].light = 255;
+               b[i].light = 1;               /* it glows */
                b[i].bright = 255;
                b[i].r = hw_view.cm[0]; b[i].g = hw_view.cm[1]; b[i].b = hw_view.cm[2];
             }
@@ -4547,7 +4554,7 @@ void HW_ScenePSprites(hw_ctx_t *c, float vx, float vy, float vw, float vh)
       x1 = x0 + ti->w * sxs;
       y1 = y0 + ti->h * sys;
       if (flip) { u0 = 1.0f; u1 = 0.0f; }
-      bright = (psp->state->frame & FF_FULLBRIGHT) ? 255 : 0;
+      bright = (psp->state->frame & FF_FULLBRIGHT) ? HW_GLOWS : 0;
       shade  = 255;
       if (pl->powers[pw_invisibility] > 4 * 32 || (pl->powers[pw_invisibility] & 8))
       {

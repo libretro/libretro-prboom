@@ -124,6 +124,15 @@ HZ_PRESS    ?= 3@200,8@280,8@360,8@440
 UI_DUMP   ?= 430,470,530,600
 UI_PRESS  ?= 3@100,8@140,8@180,8@220,8@260,3@400,3@440,2@500,2@560
 SAME      := "prboom-color_format=24bits (truecolor)" prboom-resolution=640x400
+# HDR10 frames, with a muzzle flash in the second, beside software's own:
+# with the glow at 2x for 8x it had 101 solid blocks unlike them, and with
+# the gamut a step off 5700 pixels of the status bar.  Software used to
+# draw the flash in stripes, and a floor half see-through before a portal
+# as noise.  A renderer that cannot start leaves software to draw HDR, and
+# one with no HDR in it draws the 24-bit frame it always did.
+HDR       := "prboom-color_format=30bits (HDR)" prboom-resolution=640x400
+HDR_ARGS  ?= frames=1262 dump=700,900,1018,1260 hdr=4 prboom-hdr_emissive=8x
+HDR_FAR   ?= 5
 
 all: hw_host
 
@@ -322,6 +331,37 @@ check: all
 	      $(SAME) press=$(UI_PRESS) prboom-renderer=$$r misses=0 against=check_uisw far=4 2>check.log >check_ui.txt \
 	      || { grep '^against' check_ui.txt; cat check.log; echo "FAILED: $$r with the menu and the automap"; exit 1; }; \
 	done; \
+	./hw_host $(CORE) $(IWAD) $(HDR_ARGS) out=check_hsw $(HDR) \
+	   prboom-renderer=software >check_hsw.txt 2>check.log \
+	   || { cat check.log; echo "FAILED: software reference, HDR"; exit 1; }; \
+	./hw_host $(CORE) check_horizon.m3u frames=402 dump=400 out=check_hosw $(HDR) hdr=1 press=$(PORTAL_PRESS) \
+	   prboom-renderer=software >/dev/null 2>check.log \
+	   || { cat check.log; echo "FAILED: software reference, HDR and horizons"; exit 1; }; \
+	for r in es3 es31 vulkan; do \
+	   VK_ICD_FILENAMES=$(LVP) ./hw_host $(CORE) $(IWAD) $(HDR_ARGS) out=check_hcmp $(HDR) \
+	      prboom-renderer=$$r prboom-render_threads=4 misses=0 against=check_hsw \
+	      bar=0 far=$(HDR_FAR) holes=16 solid=5 2>check.log >check_cmp.txt \
+	      || { grep '^against' check_cmp.txt; cat check.log; echo "FAILED: $$r, HDR"; exit 1; }; \
+	   grep -c '^against' check_cmp.txt | grep -q '^4$$' || { echo "FAILED: $$r compared too few HDR frames"; exit 1; }; \
+	   VK_ICD_FILENAMES=$(LVP) ./hw_host $(CORE) check_horizon.m3u frames=402 dump=400 out=check_hcmp \
+	      $(HDR) hdr=1 press=$(PORTAL_PRESS) prboom-renderer=$$r misses=0 against=check_hosw \
+	      $(HORIZON_ARGS) 2>check.log >check_cmp.txt \
+	      || { grep '^against' check_cmp.txt; cat check.log; echo "FAILED: $$r, HDR and horizons"; exit 1; }; \
+	done; \
+	VK_ICD_FILENAMES=$(LVP) ./hw_host $(CORE) $(IWAD) frames=$(FRAMES) out=check_hup $(HDR) hdr=1 \
+	   prboom-renderer=vulkan misses=0 upscale=480x300 2>check.log >check_up.txt \
+	   || { cat check.log; echo "FAILED: vulkan under the upscaler, HDR"; exit 1; }; \
+	grep -q '^upscaler: $(FRAMES) frames with inputs, 0 ' check_up.txt \
+	   || { echo "FAILED: HDR frames reached the upscaler without their inputs"; exit 1; }; \
+	./hw_host $(CORE) $(IWAD) $(HDR_ARGS) out=check_hno $(HDR) prboom-renderer=es3 without=glDrawElements \
+	   2>check.log >check_cmp.txt || { cat check.log; echo "FAILED: HDR, no renderer"; exit 1; }; \
+	grep '^frame' check_hsw.txt > check_a.txt; grep '^frame' check_cmp.txt > check_b.txt; \
+	cmp check_a.txt check_b.txt || { echo "FAILED: HDR with no renderer is not software's"; exit 1; }; \
+	./hw_host $(CORE) $(IWAD) frames=$(FRAMES) dump=$(DUMP) out=check_hno $(HDR) hdr=1 prboom-renderer=es2 \
+	   2>check.log | grep '^frame' > check_a.txt; \
+	./hw_host $(CORE) $(IWAD) frames=$(FRAMES) dump=$(DUMP) out=check_hno $(SAME) prboom-renderer=es2 \
+	   2>check.log | grep '^frame' > check_b.txt; \
+	cmp check_a.txt check_b.txt || { echo "FAILED: ES2, which has no HDR, does not draw its 24-bit frame"; exit 1; }; \
 	echo "hw_host: all renderers passed"
 
 # Direct3D: the Windows core under Wine, on Mesa's software rasterizers,
@@ -346,6 +386,7 @@ D3DHOST     = $(D3DWINE) frames=$(D3D_FRAMES) dump=$(D3D_DUMP)
 D3DLIGHT    = $(WINE) wine hw_host_d3d.exe $(DLL)
 D3DDIM_ARGS  ?= check_dim.m3u frames=602 dump=420,600 solid=5 shade=75
 D3DCMAP_ARGS ?= check_cmap.m3u frames=802 dump=600,800 solid=40
+D3DHDR_ARGS  ?= frames=902 dump=700,900 hdr=4 prboom-hdr_emissive=8x
 D3DMELT     = $(D3DWINE) frames=$(MELT_FRAMES) dump=$(MELT_DUMP) press=$(MELT_PRESS)
 
 hw_host_d3d.exe: hw_host.c hw_host_d3d.c hw_host_d3d.h
@@ -367,6 +408,14 @@ check-d3d: hw_host_d3d.exe
 	   [ $$m = dim ] && x="$(D3DDIM_ARGS)" || x="$(D3DCMAP_ARGS)"; \
 	   $(D3DLIGHT) $$x $(SAME) out=check_d$$m prboom-renderer=software >check_cmp.txt 2>check.log \
 	      || { cat check.log; echo "FAILED: software reference under Wine, $$m"; exit 1; }; \
+	done; \
+	$(D3DLIGHT) $(IWAD) $(D3DHDR_ARGS) $(HDR) out=check_dhsw prboom-renderer=software >check_cmp.txt 2>check.log \
+	   || { cat check.log; echo "FAILED: software reference under Wine, HDR"; exit 1; }; \
+	for r in $(filter-out d3d9,$(D3DS)); do \
+	   $(D3DLIGHT) $(IWAD) $(D3DHDR_ARGS) $(HDR) out=check_dhcmp prboom-renderer=$$r misses=0 against=check_dhsw \
+	      bar=0 far=$(HDR_FAR) holes=16 solid=5 >check_cmp.txt 2>check.log \
+	      || { grep '^against' check_cmp.txt; cat check.log; echo "FAILED: $$r, HDR"; exit 1; }; \
+	   grep -c '^against' check_cmp.txt | grep -q '^2$$' || { cat check.log; echo "FAILED: $$r compared too few HDR frames"; exit 1; }; \
 	done; \
 	for r in $(D3DS); do \
 	   k="kept=$(STORE_KEPT)"; [ $$r = d3d9 ] && k=; \

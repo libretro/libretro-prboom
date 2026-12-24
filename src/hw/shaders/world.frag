@@ -1,12 +1,17 @@
 #version 450
 /* world.frag: a texture of palette numbers through the game's own light
- * table, or one of colours as it is; times colour, the alpha test. */
+ * table, or one of colours as it is; times colour, the alpha test.
+ * With HDR the picture goes on to encode.frag, and what glows is drawn
+ * brighter than white. */
 layout(set = 0, binding = 0, std140) uniform Block
 {
    mat4 mvp;
    vec4 lightplane;
    vec4 params;      /* x: alpha reference; the table's: y: first row,
                       * z: a row, 0 to stay there; w: light added to all */
+#ifdef HDR
+   vec4 hdr;         /* x: how much brighter */
+#endif
 } u;
 layout(set = 1, binding = 0) uniform sampler2D u_tex;
 /* Direct3D has the two side by side (compile.sh) */
@@ -32,5 +37,11 @@ void main()
    float a = t.a * v_color.a;
    if (a < u.params.x)
       discard;
-   o_color = vec4(mix(t.rgb, m, v_light.w) * v_color.rgb, a);
+   vec3 c = mix(t.rgb, m, v_light.w) * v_color.rgb;
+#ifdef HDR
+   /* bright with a light level of 1, which nothing else has (HW_GLOWS) */
+   if (v_light.y > 0.5 && abs(v_light.x - 1.0) < 0.5)
+      c *= u.hdr.x;
+#endif
+   o_color = vec4(c, a);
 }

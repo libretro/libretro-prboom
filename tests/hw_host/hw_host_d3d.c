@@ -182,7 +182,9 @@ static int read11(unsigned char *rgb, unsigned w, unsigned h)
       ID3D11DeviceContext_CopyResource(ctx11, (ID3D11Resource *)to, (ID3D11Resource *)from);
       if (SUCCEEDED(hr = ID3D11DeviceContext_Map(ctx11, (ID3D11Resource *)to, 0, D3D11_MAP_READ, 0, &m)))
       {
-         for (y = 0; y < h && y < td.Height; y++)
+         for (y = 0; y < h && y < td.Height && td.Format == DXGI_FORMAT_R10G10B10A2_UNORM; y++)
+            host_hdr_row(rgb + (size_t)y * w * 3, (const char *)m.pData + (size_t)y * m.RowPitch, w);
+         for (y = 0; y < h && y < td.Height && td.Format != DXGI_FORMAT_R10G10B10A2_UNORM; y++)
             for (x = 0; x < w && x < td.Width; x++)
                memcpy(rgb + ((size_t)y * w + x) * 3,
                      (const char *)m.pData + (size_t)y * m.RowPitch + x * 4u, 3);
@@ -212,18 +214,21 @@ static ID3D12GraphicsCommandList *list12;
 static ID3D12Fence *fence12;
 static UINT64 fence12_value;
 static ID3D12Resource *tex12;
+static DXGI_FORMAT fmt12;
 static struct retro_hw_render_interface_d3d12 iface12;
 
 static void set_texture12(void *h, ID3D12Resource *t, DXGI_FORMAT f)
 {
-   (void)h; (void)f;
+   (void)h;
    tex12 = t;
+   fmt12 = f;
 }
 static void set_texture12_fenced(void *h, ID3D12Resource *t, DXGI_FORMAT f,
       ID3D12Fence *fence, UINT64 value)
 {
-   (void)h; (void)f;
+   (void)h;
    tex12 = t;
+   fmt12 = f;
    if (fence)
       ID3D12CommandQueue_Wait(queue12, fence, value);
 }
@@ -309,7 +314,7 @@ static int read12(unsigned char *rgb, unsigned w, unsigned h)
    memset(&src, 0, sizeof(src));
    dst.pResource = to;
    dst.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
-   dst.PlacedFootprint.Footprint.Format   = DXGI_FORMAT_R8G8B8A8_UNORM;
+   dst.PlacedFootprint.Footprint.Format   = fmt12;
    dst.PlacedFootprint.Footprint.Width    = w;
    dst.PlacedFootprint.Footprint.Height   = h;
    dst.PlacedFootprint.Footprint.Depth    = 1;
@@ -329,7 +334,9 @@ static int read12(unsigned char *rgb, unsigned w, unsigned h)
    }
    if (SUCCEEDED(hr) && map)
    {
-      for (y = 0; y < h; y++)
+      for (y = 0; y < h && fmt12 == DXGI_FORMAT_R10G10B10A2_UNORM; y++)
+         host_hdr_row(rgb + (size_t)y * w * 3, (const char *)map + (size_t)y * pitch, w);
+      for (y = 0; y < h && fmt12 != DXGI_FORMAT_R10G10B10A2_UNORM; y++)
          for (x = 0; x < w; x++)
             memcpy(rgb + ((size_t)y * w + x) * 3, (const char *)map + (size_t)y * pitch + x * 4u, 3);
       ID3D12Resource_Unmap(to, 0, NULL);

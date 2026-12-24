@@ -270,7 +270,9 @@ int host_vk_read(unsigned char *rgb, unsigned w, unsigned h)
    {
       px = (const unsigned char *)read_image(last.create_info.image, last.image_layout,
             VK_IMAGE_ASPECT_COLOR_BIT, w, h, 4, &buf, &mem);
-      for (i = 0; i < w * h; i++)
+      if (last.create_info.format == VK_FORMAT_A2B10G10R10_UNORM_PACK32)
+         host_hdr_row(rgb, px, w * h);
+      else for (i = 0; i < w * h; i++)
          memcpy(rgb + i * 3, px + i * 4, 3);
       vkDestroyBuffer(dev, buf, NULL);
       vkFreeMemory(dev, mem, NULL);

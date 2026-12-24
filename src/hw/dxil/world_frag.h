@@ -1,6 +1,6 @@
 /* world.frag - made by tools/hw_shaders/compile.sh, do not edit
  * built by: libdxcompiler.so: 1.9(dev;4946-9efbb6c3); libdxil.so: 1.9
- * source-sha256: 96c3538354f2685f05472aaa000c3c8621f094a2a84aaeae93160cb4e8c4ad93
+ * source-sha256: f9855a4e6d3801ce51ac14eaf5d8c44bbea0652c8b0dc7bf55375a25de3890d3
  */
 static const unsigned char dxil_world_frag[] = {
  0x44, 0x58, 0x42, 0x43, 0xd9, 0x4a, 0x51, 0xd6, 0xc9, 0xa9, 0x1e, 0x90, 0xa9, 0x0f, 0x08, 0x28,

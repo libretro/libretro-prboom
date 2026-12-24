@@ -25,6 +25,7 @@
 #include "../v_video.h"
 #include "../st_stuff.h"
 #include "../vid_mode.h"
+#include "../w_wad.h"
 #include "../d_player.h"
 #include "../config.h"
 #include "../p_sectorportal.h"
@@ -50,6 +51,7 @@ int  V_GetPaletteIndex(void);
 int  V_GetPaletteBlend(int *pal1, int *pal2, fixed_t *t);
 
 int hw_active;
+int hw_hdr;
 const hw_backend_t *hw_be;
 unsigned hw_caps;
 hw_view_t hw_view;
@@ -260,6 +262,38 @@ void HW_LevelLoaded(void)
    reset_pending = 1;
 }
 
+int HW_CanHDR(void)
+{
+   switch (HW_Renderer())
+   {
+      case HW_R_VULKAN:
+      case HW_R_D3D11:
+      case HW_R_D3D12:
+         return 1;
+      case HW_R_ES3:
+      case HW_R_ES31:
+         return !hw_gl_is_gles;     /* half floats to draw into are a matter of extensions there */
+      default:
+         break;
+   }
+   return 0;
+}
+
+/* What the software renderer's surface holds while the frontend takes
+ * HDR10: 24-bit colour as the renderer's 2D layer, and the frames
+ * themselves should it have to draw them after all. */
+static void hw_surface(int frames)
+{
+   int mode = frames ? VID_MODEHDR10 : VID_MODE8888;
+   if (!hw_hdr || vid_mode == mode)
+      return;
+   vid_mode = mode;
+   if (frames)
+      VID_BuildHDRTables();
+   if (W_CheckNumForName("PLAYPAL") >= 0)
+      V_UpdateTrueColorPalette();
+}
+
 void HW_ContextReset(void)
 {
    if (!hw_be)
@@ -270,12 +304,14 @@ void HW_ContextReset(void)
       hw_log("prboom: the %s renderer could not start\n", hw_be->name);
       context_up = 0;
       hw_active  = 0;
+      hw_surface(1);
       V_PaletteRefresh();
       ST_Redraw();
       return;
    }
    context_up = 1;
    hw_active  = 1;
+   hw_surface(0);
    still_w = still_h = 0;
    still_have = still_start = wipe_cut = 0;
    shown_w = shown_h = 0;
@@ -1314,6 +1350,37 @@ static void hw_wipe_draw(void)
    }
 }
 
+/* How encode.frag is to take the frame: VID_EncodeHDR10's numbers, which
+ * the frontend's sliders move. */
+static void hw_frame_grade(void)
+{
+   float *g = frame.grade;
+   double pw = vid_paper_white_nits, m = vid_max_nits;
+   int i;
+   for (i = 0; i < 3; i++)
+   {
+      double r = i == 0, gr = i == 1, b = i == 2;
+      VID_709To2020(&r, &gr, &b);
+      g[i * 4 + 0] = (float)r;
+      g[i * 4 + 1] = (float)gr;
+      g[i * 4 + 2] = (float)b;
+   }
+   g[3] = (float)pw;
+   if (m > pw)
+   {
+      g[7]  = (float)(0.5 * (pw + m));
+      g[11] = (float)(m - 0.5 * (pw + m));
+   }
+   else
+   {
+      /* no headroom, or none known: no roll-off */
+      g[7]  = 1.0e6f;
+      g[11] = 1.0f;
+   }
+   /* a power-up's or a torch's colormap is what the view is seen through */
+   frame.glow = hw_view.fullbright ? 1.0f : (float)VID_LinearToSRGB(VID_EmitScale());
+}
+
 static void hw_frame_tint(void)
 {
    float tint[4];
@@ -1495,6 +1562,8 @@ int HW_FinishFrame(const void *screen, unsigned width, unsigned height,
    frame.num_batches  = nb;
    frame.num_vertices = nv;
    frame.num_indices  = ni;
+   if (hw_hdr)
+      hw_frame_grade();
    hw_be->frame_end(&frame);
    frame_count++;
    scene_ready = 0;

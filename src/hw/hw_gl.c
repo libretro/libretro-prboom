@@ -104,6 +104,12 @@ typedef void         *GLsync;
 #define GL_COMPILE_STATUS 0x8B81
 #define GL_LINK_STATUS 0x8B82
 #define GL_FRAMEBUFFER 0x8D40
+#define GL_RENDERBUFFER 0x8D41
+#define GL_COLOR_ATTACHMENT0 0x8CE0
+#define GL_DEPTH_ATTACHMENT 0x8D00
+#define GL_DEPTH_COMPONENT24 0x81A6
+#define GL_FRAMEBUFFER_COMPLETE 0x8CD5
+#define GL_RGBA16F 0x881A
 #define GL_MAP_WRITE_BIT 0x0002
 #define GL_MAP_INVALIDATE_BUFFER_BIT 0x0008
 #define GL_MAP_PERSISTENT_BIT 0x0040
@@ -116,7 +122,7 @@ typedef void         *GLsync;
 
 #define GL_SLOTS 4
 
-enum { U_MVP = 0, U_PARAMS, U_LIGHTPLANE, U_TEX, U_MAP, U_COUNT };
+enum { U_MVP = 0, U_PARAMS, U_LIGHTPLANE, U_TEX, U_MAP, U_GLOW, U_COUNT };
 
 typedef struct gl_tex
 {
@@ -142,6 +148,12 @@ static struct
    unsigned cap_v, cap_i;
    GLuint store;              /* vertices kept from frame to frame */
    GLuint still[HW_STILLS];
+   /* with HDR: what is drawn into, and the program that encodes it into
+    * the frontend's framebuffer */
+   GLuint scene, scene_tex, scene_depth;
+   unsigned scene_w, scene_h;
+   GLuint encode, encode_vs, encode_fs;
+   GLint encode_grade, encode_tex;
    unsigned still_w, still_h;
    gl_tex_t *tex;
    unsigned ntex, tex_cap;
@@ -184,6 +196,9 @@ static const char *const glsl_fs[] =
 {
    "uniform sampler2D u_tex;\n",
    "uniform sampler2D u_map;\n",
+   "#ifdef HDR\n",
+   "uniform float u_glow;\n",
+   "#endif\n",
    "uniform vec4 u_params;\n",
    "VARY vec2 v_uv;\n",
    "VARY vec4 v_color;\n",
@@ -197,7 +212,39 @@ static const char *const glsl_fs[] =
    "   float a = t.a * v_color.a;\n",
    "   if (a < u_params.x)\n",
    "      discard;\n",
-   "   FRAG = vec4(mix(t.rgb, m, v_light.w) * v_color.rgb, a);\n",
+   "   vec3 c = mix(t.rgb, m, v_light.w) * v_color.rgb;\n",
+   "#ifdef HDR\n",
+   "   if (v_light.y > 0.5 && abs(v_light.x - 1.0) < 0.5)\n",
+   "      c *= u_glow;\n",
+   "#endif\n",
+   "   FRAG = vec4(c, a);\n",
+   "}\n",
+   NULL
+};
+
+/* shaders/screen.vert and encode.frag */
+static const char *const glsl_encode_vs[] =
+{
+   "void main()\n",
+   "{\n",
+   "   vec2 uv = vec2(float((gl_VertexID << 1) & 2), float(gl_VertexID & 2));\n",
+   "   gl_Position = vec4(uv * 2.0 - 1.0, 0.0, 1.0);\n",
+   "}\n",
+   NULL
+};
+
+static const char *const glsl_encode_fs[] =
+{
+   "uniform sampler2D u_scene;\n",
+   "uniform mat4 u_grade;\n",
+   "void main()\n",
+   "{\n",
+   "   vec3 c = pow(max(texelFetch(u_scene, ivec2(gl_FragCoord.xy), 0).rgb, vec3(0.0)), vec3(2.4)) * u_grade[0].w;\n",
+   "   vec3 l = u_grade[0].xyz * c.r + u_grade[1].xyz * c.g + u_grade[2].xyz * c.b;\n",
+   "   vec3 over = max(l - vec3(u_grade[1].w), vec3(0.0));\n",
+   "   l = max(min(l, vec3(u_grade[1].w)) + u_grade[2].w * (vec3(1.0) - exp(-over / u_grade[2].w)), vec3(0.0));\n",
+   "   vec3 y = pow(min(l / 10000.0, vec3(1.0)), vec3(0.1593017578125));\n",
+   "   FRAG = vec4(pow((vec3(0.8359375) + 18.8515625 * y) / (vec3(1.0) + 18.6875 * y), vec3(78.84375)), 1.0);\n",
    "}\n",
    NULL
 };
@@ -368,7 +415,7 @@ static int gl_build_glsl(void)
 {
    const char *pv, *pf;
    GLint ok = 0;
-   static const char *names[U_COUNT] = { "u_mvp", "u_params", "u_lightplane", "u_tex", "u_map" };
+   static const char *names[U_COUNT] = { "u_mvp", "u_params", "u_lightplane", "u_tex", "u_map", "u_glow" };
    int i;
 
    if (gl.mode == HW_R_ES2)
@@ -395,7 +442,9 @@ static int gl_build_glsl(void)
    else
    {
       pv = "#version 330 core\n#define ATTR in\n#define VARY out\n";
-      pf = "#version 330 core\n#define VARY in\n"
+      pf = hw_hdr ? "#version 330 core\n#define HDR\n#define VARY in\n"
+           "#define TEX texture\nout vec4 o_color;\n#define FRAG o_color\n"
+           : "#version 330 core\n#define VARY in\n"
            "#define TEX texture\nout vec4 o_color;\n#define FRAG o_color\n";
    }
    gl.vs = gl_shader(GL_VERTEX_SHADER, pv, glsl_vs);
@@ -421,6 +470,21 @@ static int gl_build_glsl(void)
    }
    for (i = 0; i < U_COUNT; i++)
       gl.uniform[i] = qglGetUniformLocation(gl.program, names[i]);
+   if (!hw_hdr)
+      return 1;
+   gl.encode_vs = gl_shader(GL_VERTEX_SHADER, pv, glsl_encode_vs);
+   gl.encode_fs = gl_shader(GL_FRAGMENT_SHADER, pf, glsl_encode_fs);
+   if (!gl.encode_vs || !gl.encode_fs)
+      return 0;
+   gl.encode = qglCreateProgram();
+   qglAttachShader(gl.encode, gl.encode_vs);
+   qglAttachShader(gl.encode, gl.encode_fs);
+   qglLinkProgram(gl.encode);
+   qglGetProgramiv(gl.encode, GL_LINK_STATUS, &ok);
+   if (!ok)
+      return 0;
+   gl.encode_grade = qglGetUniformLocation(gl.encode, "u_grade");
+   gl.encode_tex   = qglGetUniformLocation(gl.encode, "u_scene");
    return 1;
 }
 
@@ -561,7 +625,7 @@ static int gl_init(void)
    /* a mode the context cannot carry steps down to one it can */
    if (gl.mode == HW_R_ES31 || gl.mode == HW_R_ES3)
    {
-      if (gl.major < 3 || !qglGenVertexArrays || !qglMapBufferRange)
+      if (gl.major < 3 || !qglCreateShader || !qglGenVertexArrays || !qglMapBufferRange)
          gl.mode = HW_R_ES2;
    }
    if (gl.mode == HW_R_ES31)
@@ -578,6 +642,12 @@ static int gl_init(void)
    if (gl.mode == HW_R_GL1 && (gl.es || !qglVertexPointer))
       return 0;
    gl.core = (gl.mode == HW_R_ES3 || gl.mode == HW_R_ES31);
+   if (hw_hdr && (gl.es || !gl.core || !qglGenFramebuffers || !qglFramebufferRenderbuffer
+            || !qglRenderbufferStorage || !qglDrawArrays))
+   {
+      hw_log("prboom: this context cannot draw HDR\n");
+      return 0;
+   }
 
    hw_log("prboom: OpenGL %s (%s), drawing as %s\n", ver,
          (const char *)qglGetString(GL_RENDERER),
@@ -627,8 +697,8 @@ static int gl_set_stills(unsigned w, unsigned h)
       qglTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
       qglTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, clamp);
       qglTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, clamp);
-      qglTexImage2D(GL_TEXTURE_2D, 0, gl.es ? GL_RGBA : GL_RGBA8, (GLsizei)w, (GLsizei)h, 0,
-            GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+      qglTexImage2D(GL_TEXTURE_2D, 0, hw_hdr ? GL_RGBA16F : gl.es ? GL_RGBA : GL_RGBA8, (GLsizei)w, (GLsizei)h, 0,
+            GL_RGBA, hw_hdr ? GL_FLOAT : GL_UNSIGNED_BYTE, NULL);
    }
    qglBindTexture(GL_TEXTURE_2D, 0);
    gl.still_w = w;
@@ -641,6 +711,18 @@ static void gl_deinit(void)
    gl_tex_reset();
    if (gl.still[0])
       qglDeleteTextures(HW_STILLS, gl.still);
+   if (gl.scene)
+   {
+      qglDeleteFramebuffers(1, &gl.scene);
+      qglDeleteTextures(1, &gl.scene_tex);
+      qglDeleteRenderbuffers(1, &gl.scene_depth);
+   }
+   if (gl.encode)
+   {
+      qglDeleteProgram(gl.encode);
+      qglDeleteShader(gl.encode_vs);
+      qglDeleteShader(gl.encode_fs);
+   }
    free(gl.tex);
    gl.tex = NULL;
    gl.tex_cap = 0;
@@ -828,6 +910,46 @@ static void gl_store_copies(const hw_keep_t *k, unsigned n)
    qglBindBuffer(0x8F37, 0);
 }
 
+/* what is drawn into with HDR; the frame's size changed: an event */
+static int gl_scene_make(unsigned w, unsigned h)
+{
+   if (!gl.scene)
+   {
+      qglGenFramebuffers(1, &gl.scene);
+      qglGenTextures(1, &gl.scene_tex);
+      qglGenRenderbuffers(1, &gl.scene_depth);
+   }
+   qglBindTexture(GL_TEXTURE_2D, gl.scene_tex);
+   qglTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+   qglTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+   qglTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA16F, (GLsizei)w, (GLsizei)h, 0, GL_RGBA, GL_FLOAT, NULL);
+   qglBindRenderbuffer(GL_RENDERBUFFER, gl.scene_depth);
+   qglRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH_COMPONENT24, (GLsizei)w, (GLsizei)h);
+   qglBindRenderbuffer(GL_RENDERBUFFER, 0);
+   qglBindFramebuffer(GL_FRAMEBUFFER, gl.scene);
+   qglFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, gl.scene_tex, 0);
+   qglFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, gl.scene_depth);
+   gl.scene_w = w;
+   gl.scene_h = h;
+   return qglCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE;
+}
+
+/* the frame as HDR10, from what was drawn, into the frontend's framebuffer */
+static void gl_encode(const hw_frame_t *f)
+{
+   qglBindFramebuffer(GL_FRAMEBUFFER, (GLuint)hw_render_cb.get_current_framebuffer());
+   qglViewport(0, 0, (GLsizei)f->width, (GLsizei)f->height);
+   qglDisable(GL_DEPTH_TEST);
+   qglDisable(GL_BLEND);
+   qglDepthMask(0);
+   qglColorMask(1, 1, 1, 1);
+   qglUseProgram(gl.encode);
+   qglUniformMatrix4fv(gl.encode_grade, 1, 0, f->grade);
+   qglUniform1i(gl.encode_tex, 0);
+   qglBindTexture(GL_TEXTURE_2D, gl.scene_tex);
+   qglDrawArrays(GL_TRIANGLES, 0, 3);
+}
+
 static void gl_frame_end(const hw_frame_t *f)
 {
    const hw_vertex_t *base = NULL;
@@ -838,7 +960,14 @@ static void gl_frame_end(const hw_frame_t *f)
    GLsizei stride = (GLsizei)sizeof(hw_vertex_t);
 
 
-   if (qglBindFramebuffer)
+   if (hw_hdr)
+   {
+      if (gl.scene_w == f->width && gl.scene_h == f->height)
+         qglBindFramebuffer(GL_FRAMEBUFFER, gl.scene);
+      else if (!gl_scene_make(f->width, f->height))
+         return;
+   }
+   else if (qglBindFramebuffer)
       qglBindFramebuffer(GL_FRAMEBUFFER, (GLuint)hw_render_cb.get_current_framebuffer());
 
    /* the streams */
@@ -924,6 +1053,8 @@ static void gl_frame_end(const hw_frame_t *f)
       qglUseProgram(gl.program);
       qglUniform1i(gl.uniform[U_TEX], 0);
       qglUniform1i(gl.uniform[U_MAP], 1);
+      if (hw_hdr)
+         qglUniform1f(gl.uniform[U_GLOW], f->glow);
       qglEnableVertexAttribArray(0);
       qglEnableVertexAttribArray(1);
       qglEnableVertexAttribArray(2);
@@ -1000,6 +1131,9 @@ static void gl_frame_end(const hw_frame_t *f)
       qglBindTexture(GL_TEXTURE_2D, gl.still[f->grab - 1]);
       qglCopyTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 0, 0, (GLsizei)f->width, (GLsizei)f->height);
    }
+
+   if (hw_hdr && !f->unseen)
+      gl_encode(f);
 
    /* leave the context as a frontend expects to find it */
    qglDepthMask(1);

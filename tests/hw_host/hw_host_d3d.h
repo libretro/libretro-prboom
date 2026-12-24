@@ -12,4 +12,6 @@ int  host_d3d_stop(void);
 void host_d3d_negotiate(const void *negotiation);
 const struct retro_hw_render_interface *host_d3d_interface(void);
 int  host_d3d_read(unsigned char *rgb, unsigned w, unsigned h);
+/* hw_host.c: a row of HDR10 as the 8-bit pictures frames are measured as */
+void host_hdr_row(unsigned char *rgb, const void *row, unsigned w);
 #endif

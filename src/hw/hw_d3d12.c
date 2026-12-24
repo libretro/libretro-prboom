@@ -33,6 +33,8 @@
 #include "dxil/world_frag.h"
 #include "dxil/screen_vert.h"
 #include "dxil/mv_frag.h"
+#include "dxil/world_hdr_frag.h"
+#include "dxil/encode_frag.h"
 
 /* the interface ids, here so that no import library is needed for them */
 static const GUID dx12_IID_ID3D12Heap =
@@ -54,14 +56,21 @@ static const GUID dx12_IID_ID3D12Resource =
 
 #define DX12_SLOTS       8
 #define DX12_CB_STRIDE   256
-#define DX12_CB_BLOCKS   (HW_ST_COUNT * HW_VIEW_COUNT + 1)
+#define DX12_CB_BLOCKS   (HW_ST_COUNT * HW_VIEW_COUNT + 2)
 #define DX12_PSO_MV      HW_ST_COUNT
+#define DX12_PSO_ENC     (HW_ST_COUNT + 1)
+/* what is drawn into, and with HDR what is handed over */
+#define DX12_SCENE_FORMAT (hw_hdr ? DXGI_FORMAT_R16G16B16A16_FLOAT : DXGI_FORMAT_R8G8B8A8_UNORM)
+#define DX12_HDR_FORMAT  DXGI_FORMAT_R10G10B10A2_UNORM
 #define DX12_MAX_TEX     32768
 /* past the textures in the SRV heap: a depth buffer a slot, then the
  * stills, seen by each slot through views of its own */
 #define DX12_SRV_DEPTH(slot)    (DX12_MAX_TEX + (slot))
 #define DX12_SRV_STILL(slot, i) (DX12_MAX_TEX + DX12_SLOTS + (slot) * HW_STILLS + (i))
-#define DX12_SRV_COUNT          DX12_SRV_STILL(DX12_SLOTS, 0)
+#define DX12_SRV_SCENE(slot)    (DX12_SRV_STILL(DX12_SLOTS, 0) + (slot))
+#define DX12_SRV_COUNT          DX12_SRV_SCENE(DX12_SLOTS)
+/* each slot's in the RTV heap: the colour, the motion, the encoded */
+#define DX12_RTV(slot, i)       ((slot) * 3 + (i))
 #define DX12_STAGE_SIZE  (8u * 1024u * 1024u)
 #define DX12_HEAP_SIZE   (64u * 1024u * 1024u)
 
@@ -108,7 +117,7 @@ typedef struct dx12_slot
    ID3D12CommandAllocator *alloc;
    ID3D12GraphicsCommandList *list;
    dx12_buf_t vb, ib, cb;
-   ID3D12Resource *color, *depth, *mv;
+   ID3D12Resource *color, *depth, *mv, *out;    /* out: with HDR, color encoded */
    unsigned still_gen;     /* the stills its views are of */
    unsigned w, h;
    UINT64 fence_value;
@@ -121,7 +130,7 @@ static struct
    ID3D12CommandQueue *queue;
    int v2;
    ID3D12RootSignature *root;
-   ID3D12PipelineState *pso[HW_ST_COUNT + 1];
+   ID3D12PipelineState *pso[HW_ST_COUNT + 2];
    ID3D12DescriptorHeap *srv_heap, *samp_heap, *rtv_heap, *dsv_heap;
    UINT srv_size, samp_size, rtv_size, dsv_size;
    ID3D12Fence *fence;
@@ -291,7 +300,8 @@ static int dx12_pso(int which)
       { "TEXCOORD", 3, DXGI_FORMAT_R8G8B8A8_UNORM,  0, 24, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0 }
    };
    D3D12_GRAPHICS_PIPELINE_STATE_DESC d;
-   int mv = which == DX12_PSO_MV;
+   int enc = which == DX12_PSO_ENC;
+   int mv = which == DX12_PSO_MV || enc;     /* the one triangle of screen.vert */
    int depth = !mv && which != HW_ST_SKYBG && which != HW_ST_2D;
    int write = which == HW_ST_SKYMASK || which == HW_ST_OPAQUE || which == HW_ST_MASKED;
    int blend = which == HW_ST_TRANS || which == HW_ST_ADD || which == HW_ST_2D;
@@ -301,16 +311,18 @@ static int dx12_pso(int which)
    if (mv)
    {
       d.VS.pShaderBytecode = dxil_screen_vert; d.VS.BytecodeLength = sizeof(dxil_screen_vert);
-      d.PS.pShaderBytecode = dxil_mv_frag;     d.PS.BytecodeLength = sizeof(dxil_mv_frag);
-      d.RTVFormats[0] = DXGI_FORMAT_R16G16_FLOAT;
+      d.PS.pShaderBytecode = enc ? dxil_encode_frag : dxil_mv_frag;
+      d.PS.BytecodeLength  = enc ? sizeof(dxil_encode_frag) : sizeof(dxil_mv_frag);
+      d.RTVFormats[0] = enc ? DX12_HDR_FORMAT : DXGI_FORMAT_R16G16_FLOAT;
    }
    else
    {
       d.VS.pShaderBytecode = dxil_world_vert;  d.VS.BytecodeLength = sizeof(dxil_world_vert);
-      d.PS.pShaderBytecode = dxil_world_frag;  d.PS.BytecodeLength = sizeof(dxil_world_frag);
+      d.PS.pShaderBytecode = hw_hdr ? dxil_world_hdr_frag : dxil_world_frag;
+      d.PS.BytecodeLength  = hw_hdr ? sizeof(dxil_world_hdr_frag) : sizeof(dxil_world_frag);
       d.InputLayout.pInputElementDescs = elems;
       d.InputLayout.NumElements = 4;
-      d.RTVFormats[0] = DXGI_FORMAT_R8G8B8A8_UNORM;
+      d.RTVFormats[0] = DX12_SCENE_FORMAT;
       d.DSVFormat = DXGI_FORMAT_D32_FLOAT;
    }
    d.BlendState.RenderTarget[0].RenderTargetWriteMask =
@@ -433,7 +445,8 @@ static void dx12_target_bury(dx12_slot_t *s)
    dx12_bury(s->color);
    dx12_bury(s->depth);
    dx12_bury(s->mv);
-   s->color = s->depth = s->mv = NULL;
+   dx12_bury(s->out);
+   s->color = s->depth = s->mv = s->out = NULL;
    s->w = s->h = 0;
 }
 
@@ -450,9 +463,9 @@ static int dx12_target_make(dx12_slot_t *s, unsigned index, unsigned w, unsigned
    memset(&hp, 0, sizeof(hp));
    hp.Type = D3D12_HEAP_TYPE_DEFAULT;
    memset(&cv, 0, sizeof(cv));
-   cv.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+   cv.Format = DX12_SCENE_FORMAT;
    cv.Color[3] = 1.0f;
-   dx12_tex2d_desc(&rd, w, h, DXGI_FORMAT_R8G8B8A8_UNORM, D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET);
+   dx12_tex2d_desc(&rd, w, h, DX12_SCENE_FORMAT, D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET);
    if (FAILED(ID3D12Device_CreateCommittedResource(dx.dev, &hp, D3D12_HEAP_FLAG_NONE, &rd,
                dx.iface->required_state, &cv, &dx12_IID_ID3D12Resource, (void **)&s->color)))
       return 0;
@@ -471,8 +484,20 @@ static int dx12_target_make(dx12_slot_t *s, unsigned index, unsigned w, unsigned
       return 0;
    /* views: colour and motion in the RTV heap, depth in the DSV heap and,
     * as something to sample, past the textures in the SRV heap */
-   ID3D12Device_CreateRenderTargetView(dx.dev, s->color, NULL, dx12_cpu(dx.rtv_heap, dx.rtv_size, index * 2));
-   ID3D12Device_CreateRenderTargetView(dx.dev, s->mv, NULL, dx12_cpu(dx.rtv_heap, dx.rtv_size, index * 2 + 1));
+   ID3D12Device_CreateRenderTargetView(dx.dev, s->color, NULL, dx12_cpu(dx.rtv_heap, dx.rtv_size, DX12_RTV(index, 0)));
+   ID3D12Device_CreateRenderTargetView(dx.dev, s->mv, NULL, dx12_cpu(dx.rtv_heap, dx.rtv_size, DX12_RTV(index, 1)));
+   if (hw_hdr)
+   {
+      memset(&cv, 0, sizeof(cv));
+      cv.Format = DX12_HDR_FORMAT;
+      dx12_tex2d_desc(&rd, w, h, DX12_HDR_FORMAT, D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET);
+      if (FAILED(ID3D12Device_CreateCommittedResource(dx.dev, &hp, D3D12_HEAP_FLAG_NONE, &rd,
+                  dx.iface->required_state, &cv, &dx12_IID_ID3D12Resource, (void **)&s->out)))
+         return 0;
+      ID3D12Device_CreateRenderTargetView(dx.dev, s->out, NULL, dx12_cpu(dx.rtv_heap, dx.rtv_size, DX12_RTV(index, 2)));
+      ID3D12Device_CreateShaderResourceView(dx.dev, s->color, NULL,
+            dx12_cpu(dx.srv_heap, dx.srv_size, DX12_SRV_SCENE(index)));
+   }
    memset(&dsv, 0, sizeof(dsv));
    dsv.Format = DXGI_FORMAT_D32_FLOAT;
    dsv.ViewDimension = D3D12_DSV_DIMENSION_TEXTURE2D;
@@ -558,7 +583,7 @@ static int dx12_init(void)
       hw_log("prboom: Direct3D 12 root signature could not be made\n");
       return 0;
    }
-   for (i = 0; i <= HW_ST_COUNT; i++)
+   for (i = 0; i <= (hw_hdr ? DX12_PSO_ENC : DX12_PSO_MV); i++)
       if (!dx12_pso(i))
       {
          hw_log("prboom: Direct3D 12 would not take pipeline state %d\n", i);
@@ -566,7 +591,7 @@ static int dx12_init(void)
       }
    if (!dx12_heap(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, DX12_SRV_COUNT, 1, &dx.srv_heap, &dx.srv_size)
          || !dx12_heap(D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER, 4, 1, &dx.samp_heap, &dx.samp_size)
-         || !dx12_heap(D3D12_DESCRIPTOR_HEAP_TYPE_RTV, DX12_SLOTS * 2, 0, &dx.rtv_heap, &dx.rtv_size)
+         || !dx12_heap(D3D12_DESCRIPTOR_HEAP_TYPE_RTV, DX12_RTV(DX12_SLOTS, 0), 0, &dx.rtv_heap, &dx.rtv_size)
          || !dx12_heap(D3D12_DESCRIPTOR_HEAP_TYPE_DSV, DX12_SLOTS, 0, &dx.dsv_heap, &dx.dsv_size))
       return 0;
    for (i = 0; i < 2; i++)
@@ -645,7 +670,7 @@ static int dx12_set_stills(unsigned w, unsigned h)
    dx.still_h = h;
    memset(&hp, 0, sizeof(hp));
    hp.Type = D3D12_HEAP_TYPE_DEFAULT;
-   dx12_tex2d_desc(&rd, w, h, DXGI_FORMAT_R8G8B8A8_UNORM, D3D12_RESOURCE_FLAG_NONE);
+   dx12_tex2d_desc(&rd, w, h, DX12_SCENE_FORMAT, D3D12_RESOURCE_FLAG_NONE);
    for (i = 0; i < HW_STILLS; i++)
       if (FAILED(ID3D12Device_CreateCommittedResource(dx.dev, &hp, D3D12_HEAP_FLAG_NONE, &rd,
                   D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, NULL, &dx12_IID_ID3D12Resource,
@@ -686,7 +711,7 @@ static void dx12_deinit(void)
    }
    for (i = 0; i < dx.num_stages; i++)
       dx12_buf_bury(&dx.stages[i].b);
-   for (i = 0; i <= HW_ST_COUNT; i++)
+   for (i = 0; i <= DX12_PSO_ENC; i++)
       dx12_bury(dx.pso[i]);
    dx12_bury(dx.root);
    dx12_bury(dx.srv_heap);
@@ -931,8 +956,9 @@ static void dx12_frame_end(const hw_frame_t *f)
    dx12_slot_t *s = &dx.slot[dx.cur];
    ID3D12GraphicsCommandList *list = s->list;
    ID3D12DescriptorHeap *heaps[2];
-   D3D12_CPU_DESCRIPTOR_HANDLE rtv = dx12_cpu(dx.rtv_heap, dx.rtv_size, dx.cur * 2);
-   D3D12_CPU_DESCRIPTOR_HANDLE mvv = dx12_cpu(dx.rtv_heap, dx.rtv_size, dx.cur * 2 + 1);
+   D3D12_CPU_DESCRIPTOR_HANDLE rtv = dx12_cpu(dx.rtv_heap, dx.rtv_size, DX12_RTV(dx.cur, 0));
+   D3D12_CPU_DESCRIPTOR_HANDLE mvv = dx12_cpu(dx.rtv_heap, dx.rtv_size, DX12_RTV(dx.cur, 1));
+   D3D12_CPU_DESCRIPTOR_HANDLE outv = dx12_cpu(dx.rtv_heap, dx.rtv_size, DX12_RTV(dx.cur, 2));
    D3D12_CPU_DESCRIPTOR_HANDLE dsv = dx12_cpu(dx.dsv_heap, dx.dsv_size, dx.cur);
    D3D12_VERTEX_BUFFER_VIEW vbv, sbv;
    D3D12_INDEX_BUFFER_VIEW ibv;
@@ -997,6 +1023,7 @@ static void dx12_frame_end(const hw_frame_t *f)
          memcpy(blk + 16, f->lightplane[view], sizeof(float) * 4);
          blk[20] = dx12_alpha_ref(st);
          HW_FRAME_LIGHT(f, st, view, blk + 21);
+         blk[24] = f->glow;
       }
 
    dx12_transition(list, s->color, dx.iface->required_state, D3D12_RESOURCE_STATE_RENDER_TARGET);
@@ -1149,6 +1176,30 @@ static void dx12_frame_end(const hw_frame_t *f)
       hw_upscaler->set_inputs(hw_upscaler->handle, &dx.inputs);
    }
 
+   if (hw_hdr && !f->unseen)
+   {
+      /* the frame as HDR10, from what was drawn */
+      float *blk = (float *)((char *)s->cb.map + (HW_ST_COUNT * HW_VIEW_COUNT + 1) * DX12_CB_STRIDE);
+      memcpy(blk, f->grade, sizeof(float) * 16);
+      blk[16] = 2.0f; blk[17] = -2.0f; blk[18] = -1.0f; blk[19] = 1.0f;
+      dx12_transition(list, s->color, dx.iface->required_state, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+      dx12_transition(list, s->out, dx.iface->required_state, D3D12_RESOURCE_STATE_RENDER_TARGET);
+      ID3D12GraphicsCommandList_OMSetRenderTargets(list, 1, &outv, FALSE, NULL);
+      vp.TopLeftX = vp.TopLeftY = 0.0f;
+      vp.Width = (float)f->width; vp.Height = (float)f->height;
+      ID3D12GraphicsCommandList_RSSetViewports(list, 1, &vp);
+      ID3D12GraphicsCommandList_SetPipelineState(list, dx.pso[DX12_PSO_ENC]);
+      ID3D12GraphicsCommandList_SetGraphicsRootConstantBufferView(list, 0,
+            cb + (UINT64)((HW_ST_COUNT * HW_VIEW_COUNT + 1) * DX12_CB_STRIDE));
+      ID3D12GraphicsCommandList_SetGraphicsRootDescriptorTable(list, 1,
+            dx12_gpu(dx.srv_heap, dx.srv_size, DX12_SRV_SCENE(dx.cur)));
+      ID3D12GraphicsCommandList_SetGraphicsRootDescriptorTable(list, 2,
+            dx12_gpu(dx.samp_heap, dx.samp_size, 0));
+      ID3D12GraphicsCommandList_DrawInstanced(list, 3, 1, 0, 0);
+      dx12_transition(list, s->out, D3D12_RESOURCE_STATE_RENDER_TARGET, dx.iface->required_state);
+      dx12_transition(list, s->color, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, dx.iface->required_state);
+   }
+
    ID3D12GraphicsCommandList_Close(list);
    lists[0] = (ID3D12CommandList *)list;
    ID3D12CommandQueue_ExecuteCommandLists(dx.queue, 1, lists);
@@ -1158,10 +1209,12 @@ static void dx12_frame_end(const hw_frame_t *f)
       return;
    dx.shown = dx.cur;
    if (dx.v2)
-      dx.iface->set_texture_fenced(dx.iface->handle, s->color, DXGI_FORMAT_R8G8B8A8_UNORM,
+      dx.iface->set_texture_fenced(dx.iface->handle, hw_hdr ? s->out : s->color,
+            hw_hdr ? DX12_HDR_FORMAT : DXGI_FORMAT_R8G8B8A8_UNORM,
             dx.fence, s->fence_value);
    else
-      dx.iface->set_texture(dx.iface->handle, s->color, DXGI_FORMAT_R8G8B8A8_UNORM);
+      dx.iface->set_texture(dx.iface->handle, hw_hdr ? s->out : s->color,
+            hw_hdr ? DX12_HDR_FORMAT : DXGI_FORMAT_R8G8B8A8_UNORM);
 }
 
 const hw_backend_t hw_backend_d3d12 =

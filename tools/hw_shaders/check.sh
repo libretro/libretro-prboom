@@ -21,8 +21,10 @@ for h in "$out"/spirv/*.h "$out"/dxbc/*.h "$out"/dxil/*.h "$out"/d3dbc/*.h; do
 done
 # every renderer has what it includes
 for need in spirv/world_vert.h spirv/world_frag.h spirv/screen_vert.h spirv/mv_frag.h \
-            dxbc/world_vert.h dxbc/world_frag.h \
+            spirv/world_hdr_frag.h spirv/encode_frag.h \
+            dxbc/world_vert.h dxbc/world_frag.h dxbc/screen_vert.h dxbc/world_hdr_frag.h dxbc/encode_frag.h \
             dxil/world_vert.h dxil/world_frag.h dxil/screen_vert.h dxil/mv_frag.h \
+            dxil/world_hdr_frag.h dxil/encode_frag.h \
             d3dbc/world_vert.h d3dbc/world_frag.h; do
 	[ -f "$out/$need" ] || { echo "MISSING  $need"; fail=1; }
 done

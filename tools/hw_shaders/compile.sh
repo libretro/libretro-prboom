@@ -70,8 +70,11 @@ echo "$variants" | while read -r name file stage profile; do
 	fi
 	emit "$tmp/$name.spv" "spirv_$name" "$out/spirv/$name.h" "$file" "$glslang_by"
 
+	# Direct3D takes the second texture beside the first
+	glslangValidator -V --target-env vulkan1.0 -DMAP_BINDING=1 -S "$stage" -o "$tmp/$name.d3d.spv" "$src/$file" > "$tmp/log" 2>&1 \
+		|| { echo "$name: GLSL to SPIR-V failed"; cat "$tmp/log"; exit 1; }
 	for sm in 50 60; do
-		spirv-cross --hlsl --shader-model $sm --output "$tmp/$name.sm$sm.hlsl" "$tmp/$name.spv" > "$tmp/log" 2>&1 \
+		spirv-cross --hlsl --shader-model $sm --output "$tmp/$name.sm$sm.hlsl" "$tmp/$name.d3d.spv" > "$tmp/log" 2>&1 \
 			|| { echo "$name: SPIR-V to HLSL (SM $sm) failed"; cat "$tmp/log"; exit 1; }
 	done
 
@@ -86,7 +89,7 @@ echo "$variants" | while read -r name file stage profile; do
 	# Direct3D 9 draws only the world pair
 	case $name in
 		world_*)
-			spirv-cross --hlsl --shader-model 30 --output "$tmp/$name.sm30.hlsl" "$tmp/$name.spv" > "$tmp/log" 2>&1 \
+			spirv-cross --hlsl --shader-model 30 --output "$tmp/$name.sm30.hlsl" "$tmp/$name.d3d.spv" > "$tmp/log" 2>&1 \
 				|| { echo "$name: SPIR-V to HLSL (SM 3.0) failed"; cat "$tmp/log"; exit 1; }
 			"$VKD3D" -x hlsl -b d3dbc -p "${profile}_3_0" -e main -o "$tmp/$name.d3dbc" "$tmp/$name.sm30.hlsl" > "$tmp/log" 2>&1 \
 				|| { echo "$name: HLSL to D3DBC failed"; cat "$tmp/log"; exit 1; }

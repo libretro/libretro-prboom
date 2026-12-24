@@ -433,8 +433,7 @@ static void dx11_block(const hw_frame_t *f, int state, int view)
       memcpy(blk, f->mvp[view], sizeof(float) * 16);
       memcpy(blk + 16, f->lightplane[view], sizeof(float) * 4);
       blk[20] = ref;
-      blk[21] = view != HW_VIEW_2D ? f->invuln : 0.0f;
-      blk[22] = blk[23] = 0.0f;
+      HW_FRAME_LIGHT(f, state, view, blk + 21);
       ID3D11DeviceContext_Unmap(dx.ctx, (ID3D11Resource *)dx.cbuf, 0);
    }
 }
@@ -483,6 +482,9 @@ static void dx11_frame_end(const hw_frame_t *f)
    ID3D11DeviceContext_VSSetConstantBuffers(dx.ctx, 0, 1, &dx.cbuf);
    ID3D11DeviceContext_PSSetConstantBuffers(dx.ctx, 0, 1, &dx.cbuf);
    ID3D11DeviceContext_RSSetState(dx.ctx, dx.raster);
+   if (f->map && f->map <= dx.ntex)
+      ID3D11DeviceContext_PSSetShaderResources(dx.ctx, 1, 1, &dx.tex[f->map - 1].srv);
+   ID3D11DeviceContext_PSSetSamplers(dx.ctx, 1, 1, &dx.sampler[1][0]);
    vp.MinDepth = 0.0f;
    vp.MaxDepth = 1.0f;
 

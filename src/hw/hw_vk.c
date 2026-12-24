@@ -684,7 +684,7 @@ static int vk_init(void)
    VkDescriptorSetLayoutBinding b;
    VkDescriptorSetLayoutCreateInfo li;
    VkPipelineLayoutCreateInfo pl;
-   VkDescriptorSetLayout sets[2];
+   VkDescriptorSetLayout sets[3];
    VkDescriptorPoolCreateInfo dpi;
    VkDescriptorPoolSize sizes[2];
    VkShaderModule wv, wf, sv, mf;
@@ -734,10 +734,10 @@ static int vk_init(void)
    if (qvkCreateDescriptorSetLayout(vk.dev, &li, NULL, &vk.set_tex) != VK_SUCCESS)
       return 0;
    sets[0] = vk.set_ubo;
-   sets[1] = vk.set_tex;
+   sets[1] = sets[2] = vk.set_tex;     /* the light table has a set of its own */
    memset(&pl, 0, sizeof(pl));
    pl.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
-   pl.setLayoutCount = 2;
+   pl.setLayoutCount = 3;
    pl.pSetLayouts = sets;
    if (qvkCreatePipelineLayout(vk.dev, &pl, NULL, &vk.layout) != VK_SUCCESS)
       return 0;
@@ -1287,8 +1287,7 @@ static void vk_frame_end(const hw_frame_t *f)
          memcpy(blk, f->mvp[view], sizeof(float) * 16);
          memcpy(blk + 16, f->lightplane[view], sizeof(float) * 4);
          blk[20] = vk_alpha_ref(st);
-         blk[21] = view != HW_VIEW_2D ? f->invuln : 0.0f;
-         blk[22] = blk[23] = 0.0f;
+         HW_FRAME_LIGHT(f, st, view, blk + 21);
       }
 
    memset(clear, 0, sizeof(clear));
@@ -1311,6 +1310,10 @@ static void vk_frame_end(const hw_frame_t *f)
    qvkCmdBindIndexBuffer(cmd, s->ib.buf, 0, VK_INDEX_TYPE_UINT32);
    vp.minDepth = 0.0f;
    vp.maxDepth = 1.0f;
+   i = f->map && f->map <= vk.ntex ? f->map : 1;
+   if (vk.ntex)
+      qvkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, vk.layout, 2, 1,
+            &vk.tex[i - 1].set, 0, NULL);
 
    for (i = 0; i < f->num_batches; i++)
    {

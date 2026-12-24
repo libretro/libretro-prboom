@@ -1,8 +1,9 @@
 /*
  * hw_tex.c: the hardware renderers' textures.
  *
- * Wall textures, flats and patches become 32-bit textures through
- * palette 0.  A level's are made when it loads (HW_TexLevel); one asked
+ * Wall textures, flats and patches become 32-bit textures: palette
+ * numbers for the light table to look up (hw_make_map), or through
+ * palette 0 for a renderer that has no use for one.  A level's are made when it loads (HW_TexLevel); one asked
  * for later is made where it is first drawn and counted as a miss
  * (hw_tex_misses), which the test hosts gate at 0.
  */
@@ -14,6 +15,7 @@
 #include "../u_voxel.h"
 #include "../doomstat.h"
 #include "../r_data.h"
+#include "../r_main.h"
 #include "../r_patch.h"
 #include "../r_state.h"
 #include "../r_sky.h"
@@ -33,6 +35,7 @@
 unsigned hw_tex_misses;
 
 extern int usegamma;
+extern int firstcolormaplump;  /* r_data.c */
 extern const uint8_t gammatable[5 * 256];
 /* p_spec.c, p_switch.c */
 int P_HWAnimRange(int i, int *istexture, int *base, int *num);
@@ -47,13 +50,16 @@ static unsigned *wall_bright, *flat_bright;      /* handles, by number */
 static const unsigned char bright_key = 0;       /* stands for "the bright layer" in xlat_tab */
 static int wall_n, flat_n, lump_n;
 static unsigned char pal_rgb[256][3];
+static unsigned char texel[256][3];              /* what a palette number is in a texture */
 static unsigned char pal_all[14][256][3];
 static int pal_count;
 static unsigned char *scratch, *scratch2;
 static unsigned scratch_size;
 static unsigned long tex_bytes;
 static int in_level_load;
-static unsigned white_tex;
+static unsigned white_tex, none_tex;             /* white, and what stands for a missing one */
+static unsigned map_tex;
+static int map_rows, map_n;
 static const char *making_kind = "texture";
 static int making_num;
 
@@ -186,7 +192,7 @@ static unsigned hw_from_rpatch(const rpatch_t *p, unsigned flags, const unsigned
       const rcolumn_t *col = &p->columns[x];
       for (y = 0; y < h; y++)
       {
-         const unsigned char *rgb = pal_rgb[xlat ? xlat[col->pixels[y]] : col->pixels[y]];
+         const unsigned char *rgb = texel[xlat ? xlat[col->pixels[y]] : col->pixels[y]];
          unsigned char *d = out + ((size_t)y * w + x) * 4;
          d[0] = rgb[0]; d[1] = rgb[1]; d[2] = rgb[2]; d[3] = 0;
       }
@@ -260,7 +266,7 @@ static void hw_make_flat(int n)
       return;
    for (i = 0; i < dim * dim; i++)
    {
-      const unsigned char *rgb = pal_rgb[src[i]];
+      const unsigned char *rgb = texel[src[i]];
       out[i * 4 + 0] = rgb[0];
       out[i * 4 + 1] = rgb[1];
       out[i * 4 + 2] = rgb[2];
@@ -310,7 +316,7 @@ static void hw_make_voxel(int n)
       unsigned char *to = out + ((size_t)(s / w) * band * w + (s % w)) * 4;
       for (k = 0; k < sl->zleng && k < band; k++, to += (size_t)w * 4)
       {
-         const unsigned char *rgb = pal_rgb[vox->pal_remap[sl->col[k]]];
+         const unsigned char *rgb = texel[vox->pal_remap[sl->col[k]]];
          to[0] = rgb[0]; to[1] = rgb[1]; to[2] = rgb[2]; to[3] = 255;
       }
    }
@@ -397,7 +403,7 @@ static unsigned hw_bright_upload(const rpatch_t *p, const unsigned char *mask, u
       const rcolumn_t *col = &p->columns[x];
       for (y = 0; y < h; y++)
       {
-         const unsigned char *rgb = pal_rgb[col->pixels[y]];
+         const unsigned char *rgb = texel[col->pixels[y]];
          unsigned char *d = out + ((size_t)y * w + x) * 4;
          d[0] = rgb[0]; d[1] = rgb[1]; d[2] = rgb[2];
          d[3] = mask[x * h + y] ? 255 : 0;
@@ -435,7 +441,7 @@ static void hw_make_flat_bright(int n)
    src = (const unsigned char *)W_CacheLumpNum(firstflat + n);
    for (i = 0; i < 4096; i++)
    {
-      const unsigned char *rgb = pal_rgb[src[i]];
+      const unsigned char *rgb = texel[src[i]];
       out[i * 4 + 0] = rgb[0]; out[i * 4 + 1] = rgb[1]; out[i * 4 + 2] = rgb[2];
       out[i * 4 + 3] = mask[i] ? 255 : 0;
    }
@@ -479,6 +485,66 @@ const hw_texinfo_t *HW_TexLumpBright(int lump)
    return NULL;
 }
 
+/* --- the light table ----------------------------------------------------
+ * Every colormap there is, as colours: 256 across, and for each 32 rows of
+ * light and the inverse one.  The renderer looks a texel's palette number
+ * up in it and so gives the colour software does, between two rows as
+ * light falls between them. */
+#define MAP_ROWS 33
+#define MAP_TALL 2048
+
+static void hw_make_map(void)
+{
+   unsigned char *out, *to;
+   int n, row, i;
+   map_tex = 0;
+   map_n = numcolormaps < 1 ? 1 : numcolormaps;
+   if (map_n > MAP_TALL / MAP_ROWS)
+      map_n = MAP_TALL / MAP_ROWS;
+   map_rows = (int)hw_pot((unsigned)(map_n * MAP_ROWS));
+   to = out = (unsigned char *)calloc((size_t)map_rows, 256 * 4);
+   if (!out)
+      return;
+   for (n = 0; n < map_n; n++)
+   {
+      /* a map may come without the inverse row */
+      int lump = colormaps[n] == colormaps[0] ? W_GetNumForName("COLORMAP") : firstcolormaplump + n;
+      int rows = W_LumpLength(lump) / 256;
+      for (row = 0; row < MAP_ROWS; row++)
+      {
+         const unsigned char *from = (const unsigned char *)colormaps[n] + (row < rows ? row : rows - 1) * 256;
+         for (i = 0; i < 256; i++, to += 4)
+         {
+            memcpy(to, pal_rgb[from[i]], 3);
+            to[3] = 255;
+         }
+      }
+   }
+   map_tex = hw_be->tex_create(256, (unsigned)map_rows, out, HW_TEX_LINEAR);
+   free(out);
+}
+
+unsigned HW_TexMap(void) { return map_tex; }
+
+int HW_MapAt(const unsigned char *full, const unsigned char *fixed, float at[2])
+{
+   int n, row = 0, found = 0;
+   for (n = 0; n < map_n && !found; n++)
+      if (full == (const unsigned char *)colormaps[n])
+      {
+         row   = n * MAP_ROWS;
+         found = 1;
+      }
+   if (fixed && full)
+   {
+      long k = (long)(fixed - full) / 256;
+      row += k < 0 ? 0 : k >= MAP_ROWS ? MAP_ROWS - 1 : (int)k;
+   }
+   at[0] = ((float)row + 0.5f) / (float)(map_rows > 0 ? map_rows : 1);
+   at[1] = fixed ? 0.0f : 1.0f / (float)(map_rows > 0 ? map_rows : 1);
+   return found;
+}
+
 /* A Boom colormap as a colour the scene is multiplied by: the line
  * through the origin that best takes palette 0 to what the map makes of
  * it, per channel. */
@@ -508,44 +574,44 @@ unsigned HW_TexHandle(unsigned texref)
    {
       case HW_TK_WALL:
          if (n <= 0 || n >= wall_n)
-            return white_tex;
+            return none_tex;
          if (!wall_tab[n].handle)
             hw_make_wall(n);
-         return wall_tab[n].handle ? wall_tab[n].handle : white_tex;
+         return wall_tab[n].handle ? wall_tab[n].handle : none_tex;
       case HW_TK_FLAT:
          if (n < 0 || n >= flat_n)
-            return white_tex;
+            return none_tex;
          if (!flat_tab[n].handle)
             hw_make_flat(n);
-         return flat_tab[n].handle ? flat_tab[n].handle : white_tex;
+         return flat_tab[n].handle ? flat_tab[n].handle : none_tex;
       case HW_TK_LUMP:
       {
          const hw_texinfo_t *t = HW_TexLump(n);
-         return t ? t->handle : white_tex;
+         return t ? t->handle : none_tex;
       }
       case HW_TK_HANDLE:
-         return n ? (unsigned)n : white_tex;
+         return n ? (unsigned)n : none_tex;
       case HW_TK_WALLBRIGHT:
          if (n <= 0 || n >= wall_n)
-            return white_tex;
+            return none_tex;
          if (!wall_bright[n])
          {
             hw_make_wall(n);
             hw_make_wall_bright(n);
          }
-         return wall_bright[n] ? wall_bright[n] : white_tex;
+         return wall_bright[n] ? wall_bright[n] : none_tex;
       case HW_TK_VOXEL:
          if (n < 0 || n >= voxel_n)
-            return white_tex;
+            return none_tex;
          if (!voxel_tex[n])
             hw_make_voxel(n);
-         return voxel_tex[n] ? voxel_tex[n] : white_tex;
+         return voxel_tex[n] ? voxel_tex[n] : none_tex;
       case HW_TK_FLATBRIGHT:
          if (n < 0 || n >= flat_n)
-            return white_tex;
+            return none_tex;
          if (!flat_bright[n])
             hw_make_flat_bright(n);
-         return flat_bright[n] ? flat_bright[n] : white_tex;
+         return flat_bright[n] ? flat_bright[n] : none_tex;
       default:
          break;
    }
@@ -624,6 +690,27 @@ void HW_TexInit(void)
    memset(xlat_tab, 0, sizeof(xlat_tab));
    hw_be->tex_reset();
    white_tex = hw_be->tex_create(1, 1, white, HW_TEX_REPEAT);
+   none_tex  = white_tex;
+   memcpy(texel, pal_rgb, sizeof(texel));
+   if (!(hw_caps & HW_CAP_VERTEX_LIGHT))
+   {
+      int i, best = 0, sum = -1;
+      unsigned char one[4];
+      for (i = 0; i < 256; i++)
+      {
+         int s = pal_rgb[i][0] + pal_rgb[i][1] + pal_rgb[i][2];
+         texel[i][0] = texel[i][1] = texel[i][2] = (unsigned char)i;
+         if (s > sum)
+         {
+            sum  = s;
+            best = i;
+         }
+      }
+      one[0] = one[1] = one[2] = (unsigned char)best;
+      one[3] = 255;
+      none_tex = hw_be->tex_create(1, 1, one, HW_TEX_REPEAT);
+      hw_make_map();
+   }
 }
 
 void HW_TexFree(void)

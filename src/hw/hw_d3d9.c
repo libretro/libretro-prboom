@@ -398,6 +398,14 @@ static void dx9_frame_end(const hw_frame_t *f)
    IDirect3DDevice9_SetPixelShader(dx.dev, dx.ps);
    IDirect3DDevice9_SetSamplerState(dx.dev, 0, D3DSAMP_MIPFILTER, D3DTEXF_NONE);
    IDirect3DDevice9_SetSamplerState(dx.dev, 0, D3DSAMP_SRGBTEXTURE, FALSE);
+   IDirect3DDevice9_SetTexture(dx.dev, 1, (IDirect3DBaseTexture9 *)
+         (f->map && f->map <= dx.ntex ? dx.tex[f->map - 1].tex : NULL));
+   IDirect3DDevice9_SetSamplerState(dx.dev, 1, D3DSAMP_MIPFILTER, D3DTEXF_NONE);
+   IDirect3DDevice9_SetSamplerState(dx.dev, 1, D3DSAMP_SRGBTEXTURE, FALSE);
+   IDirect3DDevice9_SetSamplerState(dx.dev, 1, D3DSAMP_MINFILTER, D3DTEXF_LINEAR);
+   IDirect3DDevice9_SetSamplerState(dx.dev, 1, D3DSAMP_MAGFILTER, D3DTEXF_LINEAR);
+   IDirect3DDevice9_SetSamplerState(dx.dev, 1, D3DSAMP_ADDRESSU, D3DTADDRESS_CLAMP);
+   IDirect3DDevice9_SetSamplerState(dx.dev, 1, D3DSAMP_ADDRESSV, D3DTADDRESS_CLAMP);
    /* vertex constants: c0-c3 the matrix by columns, c4 the light plane,
     * c5 half a pixel in clip space; pixel constant c0 the parameters */
 
@@ -409,8 +417,7 @@ static void dx9_frame_end(const hw_frame_t *f)
          float p[4], hp[4];
          p[0] = b->state == HW_ST_MASKED ? 0.5f
             : (b->state == HW_ST_TRANS || b->state == HW_ST_ADD || b->state == HW_ST_2D) ? 1.0f / 255.0f : 0.0f;
-         p[1] = b->view != HW_VIEW_2D ? f->invuln : 0.0f;
-         p[2] = p[3] = 0.0f;
+         HW_FRAME_LIGHT(f, b->state, b->view, p + 1);
          if (b->view != HW_VIEW_2D)
          {
             vp.X = (DWORD)f->vp_x; vp.Y = (DWORD)f->vp_y;
@@ -454,6 +461,7 @@ static void dx9_frame_end(const hw_frame_t *f)
    }
    IDirect3DDevice9_EndScene(dx.dev);
    IDirect3DDevice9_SetTexture(dx.dev, 0, NULL);
+   IDirect3DDevice9_SetTexture(dx.dev, 1, NULL);
    if (f->grab)
       dx9_still_copy(f->grab - 1, dx.cur);
    IDirect3DSurface9_Release(surf);

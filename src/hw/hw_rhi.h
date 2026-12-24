@@ -24,7 +24,7 @@ typedef struct hw_vertex
    unsigned char r, g, b, a;
    unsigned char light, bright;
    unsigned char further;   /* map units its light falls off by, on top of its distance */
-   unsigned char pad;
+   unsigned char mapped;    /* 255: its texture is palette numbers, for the light table */
 } hw_vertex_t;
 
 enum hw_state
@@ -102,7 +102,13 @@ typedef struct hw_frame
    unsigned width, height;        /* the image handed to the frontend */
    int vp_x, vp_y, vp_w, vp_h;    /* 3D view inside it, top-left origin */
    float mvp[HW_VIEW_COUNT][16];  /* column-major, by view */
-   float invuln;                  /* 1: inverse greyscale */
+   /* the light table: 256 colours a row, 32 rows for the light levels and
+    * one inverse for each colormap (HW_MapAt).  Of light: the first row
+    * and a row, in the texture's height, and what is added to every light
+    * level but the 2D view's. */
+   unsigned map;
+   float light[3];
+   float light_sky;               /* the sky's row */
    /* distance for the light: dot((x, y, z, 1), lightplane) */
    float lightplane[HW_VIEW_COUNT][4];
    const hw_batch_t *batches;
@@ -126,6 +132,14 @@ typedef struct hw_frame
    float reproj[16];
    float jitter_x, jitter_y;      /* pixels, already in mvp[0] */
 } hw_frame_t;
+
+/* the shaders' params but the first, for a state in a view */
+#define HW_FRAME_LIGHT(f, state, view, to) \
+   do { \
+      (to)[0] = (state) == HW_ST_SKYBG ? (f)->light_sky : (f)->light[0]; \
+      (to)[1] = (f)->light[1]; \
+      (to)[2] = (view) != HW_VIEW_2D ? (f)->light[2] : 0.0f; \
+   } while (0)
 
 typedef struct hw_backend
 {

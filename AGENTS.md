@@ -136,12 +136,23 @@ list of batches; a renderer (`hw_gl.c`, `hw_vk.c`, `hw_d3d9.c`,
 - **Never read the frame's vertices back.** They may be mapped GPU
   memory. What needs a second look is made in plain memory and copied
   once, as sprites are (`spr_v`).
-- **One light formula, in five places.** `world.frag` (and its bytecode),
-  the GLSL and the ARB program in `hw_gl.c`, `HW_LightFactor` and
-  `light_dark` must say the same. It is software's average: 64 levels on
-  walls and sprites, 16 on planes, and a plane lit as 8 units further
-  away than it is (`hw_vertex_t.further`), since software rounds its
-  distance up to the next 16.
+- **Light goes through the game's own table.** World textures hold
+  palette numbers, and the shader looks each up in a texture of every
+  colormap's 32 rows and inverse row (`hw_make_map`), so a dark blue goes
+  black where software's does and a Boom colormap, invulnerability and
+  the torch are the row they start at (`HW_MapAt`), nothing the vertices
+  know of. A gun's flash is a parameter too, so the store holds through
+  all of them. A vertex says its texture is numbers (`mapped`); the 2D
+  layer, the stills and plain white are colours. GL 1.x has no table: it
+  has textures of colours, light baked in the vertices, and a colormap
+  as a tint.
+- **One light formula.** `world.frag` (and its bytecode), the GLSL and
+  the ARB program in `hw_gl.c`, `HW_LightFactor` and `light_dark` must
+  say the same. It is software's average: 64 levels on walls and
+  sprites, 16 on planes, half a row darker for the fractions software
+  drops, and a plane lit as 8 units further away than it is
+  (`hw_vertex_t.further`), since software rounds its distance up to the
+  next 16.
 - **What the view sees goes on the automap.** `hw_seg_clip` sets
   `ML_MAPPED` as the software renderer's wall drawing does.
 - **The floor is one mesh, and the walls stand on it.** A subsector's
@@ -215,8 +226,7 @@ objects rebuilt: the Makefile tracks no headers.
 What the hardware renderers do not draw yet, and software does: horizon
 portals (Sector_SetPortal types 3 and 4, Line_Horizon) and HDR output
 (Color Format's HDR entry gives way to 24-bit while a hardware renderer
-draws). A Boom colormap is drawn as the colour that best
-fits it, not through the map itself. Each is a renderer feature to add
+draws). Each is a renderer feature to add
 behind the same line, not a reason to fall back to software mid-frame.
 
 The temporal upscaler's motion vectors are previous position minus

@@ -607,8 +607,41 @@ static int is_map_part(const char *n)
    return (n[0] == 'E' && n[2] == 'M' && !n[4]) || !strncmp(n, "MAP", 3);
 }
 
-/* a PWAD of an IWAD's sprites or maps, changed (mksink=, mkdim=); arg is
- * <iwad>=<path> */
+static void put16(unsigned char *at, int v)
+{
+   at[0] = (unsigned char)v;
+   at[1] = (unsigned char)(v >> 8);
+}
+
+/* gives each sector of a map, by a two-sided line with nothing in its
+ * middle, itself for its deep water (242), with the colormap MYMAP: seen
+ * through that and otherwise as it was.  dir is the map's LINEDEFS in the directory. */
+static void map_through(unsigned char *wad, const unsigned char *dir)
+{
+   uint32_t lp, ln, sp, sn, cp, cn, i, k;
+   memcpy(&lp, dir, 4);           memcpy(&ln, dir + 4, 4);
+   memcpy(&sp, dir + 16, 4);      memcpy(&sn, dir + 20, 4);
+   memcpy(&cp, dir + 16 * 6, 4);  memcpy(&cn, dir + 16 * 6 + 4, 4);
+   for (k = 0; k < cn / 26; k++)
+      for (i = 0; i + 14 <= ln; i += 14)
+      {
+         unsigned char *l = wad + lp + i, *s;
+         unsigned side = l[10] | (unsigned)l[11] << 8;
+         if (l[6] || l[7] || (l[12] & l[13]) == 0xff || (side + 1) * 30 > sn)
+            continue;
+         s = wad + sp + side * 30;
+         if ((s[28] | (unsigned)s[29] << 8) != k || s[20] != '-')
+            continue;
+         put16(l + 6, 242);
+         put16(l + 8, 5000 + (int)k);
+         put16(wad + cp + k * 26 + 24, 5000 + (int)k);
+         memcpy(s + 20, "MYMAP\0\0", 8);
+         break;
+      }
+}
+
+/* a PWAD of an IWAD's sprites or maps, changed (mksink= and the rest in
+ * main); arg is <iwad>=<path> */
 static int wad_from(char *arg, int maps)
 {
    char *out = strrchr(arg, '=');
@@ -629,7 +662,7 @@ static int wad_from(char *arg, int maps)
       return 2;
    memcpy(&n, wad + 4, 4);
    memcpy(&dirp, wad + 8, 4);
-   dir = (unsigned char *)calloc(n, 16);
+   dir = (unsigned char *)calloc(n + 3, 16);
    fseek(f, 12, SEEK_SET);
    for (k = 0; k < n; k++)
    {
@@ -658,7 +691,17 @@ static int wad_from(char *arg, int maps)
          v = (int16_t)(v - 14);
          memcpy(wad + pos + 6, &v, 2);
       }
-      if (maps && !strcmp(name, "SECTORS"))
+      if (maps == 2 && !strcmp(name, "THINGS"))
+         for (i = 0; i + 10 <= len; i += 10)
+         {
+            unsigned char *t = wad + pos + i + 6;
+            int type = t[0] | t[1] << 8;
+            if (type == 2007 || type == 2008 || type == 2014 || type == 2015)
+               put16(t, 2022);
+         }
+      if (maps == 3 && !strcmp(name, "LINEDEFS"))
+         map_through(wad, e);
+      if (maps == 1 && !strcmp(name, "SECTORS"))
          for (i = 0; i + 26 <= len; i += 26)
          {
             v = 104;
@@ -668,6 +711,28 @@ static int wad_from(char *arg, int maps)
       at += len;
       if (!strcmp(name, "S_END"))
          break;
+   }
+   for (k = 0; maps == 3 && k < n; k++)
+   {
+      /* the game's light table, with the palette end to end, as MYMAP */
+      static const char names[3][9] = { "C_START", "MYMAP", "C_END" };
+      unsigned char *e = wad + dirp + k * 16;
+      uint32_t pos, len, i;
+      if (memcmp(e + 8, "COLORMAP", 8))
+         continue;
+      memcpy(&pos, e, 4);
+      memcpy(&len, e + 4, 4);
+      for (i = 0; i < 3; i++, put++)
+      {
+         uint32_t some = i == 1 ? len : 0;
+         memcpy(dir + put * 16, &at, 4);
+         memcpy(dir + put * 16 + 4, &some, 4);
+         memcpy(dir + put * 16 + 8, names[i], 8);
+         if (some)
+            for (; some; some--, at++)
+               fputc(wad[pos + ((len - some) ^ 255u)], f);
+      }
+      break;
    }
    fwrite(dir, 16, put, f);
    fseek(f, 0, SEEK_SET);
@@ -756,11 +821,19 @@ int main(int argc, char **argv)
     * lower than it was and 24 to the left, so that what stands on a
     * floor reaches well below it, as some WADs' pickups do, and what is
     * by a wall into the wall.
-    * mkdim=<iwad>=<path>: one of its maps, every sector at light 104 */
+    * mkdim=<iwad>=<path>: one of its maps, every sector at light 104.
+    * mkinvuln=<iwad>=<path>: with clips, shells and bonuses turned to
+    * invulnerability.
+    * mkcmap=<iwad>=<path>: with every sector seen through a Boom colormap
+    * that turns the palette end to end */
    if (argc == 2 && !strncmp(argv[1], "mksink=", 7) && strrchr(argv[1] + 7, '='))
       return wad_from(argv[1] + 7, 0);
    if (argc == 2 && !strncmp(argv[1], "mkdim=", 6) && strrchr(argv[1] + 6, '='))
       return wad_from(argv[1] + 6, 1);
+   if (argc == 2 && !strncmp(argv[1], "mkinvuln=", 9) && strrchr(argv[1] + 9, '='))
+      return wad_from(argv[1] + 9, 2);
+   if (argc == 2 && !strncmp(argv[1], "mkcmap=", 7) && strrchr(argv[1] + 7, '='))
+      return wad_from(argv[1] + 7, 3);
    /* mkglow=<path>: writes a PWAD whose GLDEFS makes common floors,
     * ceilings and wall textures of the first episode glow, for the run
     * with glowing flats and walls */

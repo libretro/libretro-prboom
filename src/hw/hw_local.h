@@ -44,6 +44,8 @@ typedef struct hw_prim
 
 #define HW_KEEP_CTX 17         /* contexts that may build */
 #define HW_VIEW_NEAR 4.0f
+/* the distance the weapon is lit for: level 240 - 4 n is row n there */
+#define HW_PSP_AHEAD 2560.0f
 #define HW_IN_STORE 0x80000000u  /* in hw_prim_t.first: of the store */
 
 /* A prim kept from frame to frame: seen from the side of the point p
@@ -97,7 +99,8 @@ typedef struct hw_view
    int extralight;
    int fullbright;          /* light amplification */
    int bake;                /* HW_CAP_VERTEX_LIGHT */
-   unsigned char cm[3];     /* the view's Boom colormap, as a colour */
+   int flash;               /* extralight in levels, where the renderer adds it */
+   unsigned char cm[3];     /* the view's Boom colormap, as a colour, where it is not in the light table */
 } hw_view_t;
 
 extern hw_view_t hw_view;
@@ -129,6 +132,10 @@ const hw_texinfo_t *HW_TexLump(int lump);      /* main thread: makes on a miss *
 struct mobj_s;
 const unsigned char *HW_ThingXlat(const struct mobj_s *mo);
 const hw_texinfo_t *HW_TexLumpXlat(int lump, const unsigned char *xlat);
+/* the light table, and where in it a view with these colormaps starts
+ * and how far a row is; 0 when it has not got them */
+unsigned HW_TexMap(void);
+int HW_MapAt(const unsigned char *full, const unsigned char *fixed, float at[2]);
 void HW_ColormapTint(const unsigned char *cm, unsigned char rgb[3]);
 void HW_TexSize(unsigned texref, float *w, float *h); /* any thread */
 void HW_TintForPalette(int pal, float rgba[4]);

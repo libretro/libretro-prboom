@@ -2520,7 +2520,7 @@ static void hw_put_further(hw_vertex_t *v, float x, float y, float z, float tu, 
    if (light < 0)   light = 0;
    light = (light + 3) & ~3;
    if (light > 255) light = 255;
-   if (hw_view.fullbright)
+   if (hw_view.fullbright && hw_view.bake)
       bright = 255;
    if (hw_view.bake && !bright)
    {
@@ -2545,7 +2545,7 @@ static void hw_put_further(hw_vertex_t *v, float x, float y, float z, float tu, 
    v->light  = (unsigned char)light;
    v->bright = (unsigned char)bright;
    v->further = (unsigned char)further;
-   v->pad     = 0;
+   v->mapped  = hw_view.bake ? 0 : 255;
 }
 
 static void hw_put(hw_vertex_t *v, float x, float y, float z, float tu, float tv,
@@ -2624,7 +2624,7 @@ static float light_dark(float level, float dist)
       level = 255.0f;
    if (dist < 1.0f)
       dist = 1.0f;
-   dark = 60.25f - level * 0.25f - 1280.0f / dist;
+   dark = 60.5f - level * 0.25f - 1280.0f / dist;
    return dark < 0.0f ? 0.0f : dark > 31.0f ? 31.0f : dark;
 }
 
@@ -2638,6 +2638,7 @@ static int hw_light_fan(hw_ctx_t *c, unsigned ref, const hw_lvert_t *b, int m,
 {
    hw_vertex_t *v, *t = NULL;
    int j;
+   light += hw_view.flash;
    /* never at the cost of the scene itself: the last quarter of the
     * frame's room is left to it */
    if (c->vcount + (unsigned)m * 2u > c->vcap - c->vcap / 4
@@ -2670,6 +2671,7 @@ static int hw_light_fan(hw_ctx_t *c, unsigned ref, const hw_lvert_t *b, int m,
          continue;
       hw_put(t + j, b[j].x + nx * LIGHT_LIFT, b[j].y + ny * LIGHT_LIFT,
             b[j].z + nz * LIGHT_LIFT, 0.0f, 0.0f, 255, 255, 255);
+      t[j].mapped = 0;
       for (ch = 0; ch < 3; ch++)
       {
          unsigned char *to = ch == 0 ? &t[j].r : ch == 1 ? &t[j].g : &t[j].b;
@@ -3878,6 +3880,24 @@ static int hw_sprite_cols(float *pull, int *upto, float x, float y, float x0, fl
    return bx;
 }
 
+/* A quad `to` ahead, lit as one `from` ahead: by whole units in the
+ * vertices, and the rest in its colour. */
+static void hw_quad_light(hw_vertex_t *v, float from, float to)
+{
+   int   i, further = 0;
+   float k;
+   if (!hw_view.bake && from > to)
+      further = from - to < 255.0f ? (int)(from - to) : 255;
+   k = HW_LightFactor(v->light, from) / HW_LightFactor(v->light, to + (float)further);
+   for (i = 0; i < 4; i++)
+   {
+      v[i].further = (unsigned char)further;
+      v[i].r = (unsigned char)((float)v[i].r * k + 0.5f);
+      v[i].g = (unsigned char)((float)v[i].g * k + 0.5f);
+      v[i].b = (unsigned char)((float)v[i].b * k + 0.5f);
+   }
+}
+
 /* strip i of a sprite between two of its rows */
 static void hw_sprite_strip(hw_vertex_t *v, const hw_sprow_t *r, float wall, float x0, float y0,
       float x1, float y1, float u0, float u1, int light, int bright, int alpha)
@@ -3897,16 +3917,8 @@ static void hw_sprite_strip(hw_vertex_t *v, const hw_sprow_t *r, float wall, flo
    if (pull < 1.0f && !bright && !hw_view.fullbright)
    {
       /* lit as the rest of it, and not as what is nearer */
-      float d = (x0 - hw_view.x) * hw_view.fx + (y0 - hw_view.y) * hw_view.fy, k;
-      if (light < 0)   light = 0;
-      if (light > 255) light = 255;
-      k = HW_LightFactor(light, d) / HW_LightFactor(light, d * pull);
-      for (i = 0; i < 4; i++)
-      {
-         v[i].r = (unsigned char)((float)v[i].r * k + 0.5f);
-         v[i].g = (unsigned char)((float)v[i].g * k + 0.5f);
-         v[i].b = (unsigned char)((float)v[i].b * k + 0.5f);
-      }
+      float d = (x0 - hw_view.x) * hw_view.fx + (y0 - hw_view.y) * hw_view.fy;
+      hw_quad_light(v, d, d * pull);
    }
 }
 
@@ -3926,18 +3938,15 @@ static float hw_quad_at(const hw_vertex_t *v, float *box)
 /* draws a quad as far ahead as `to` and not `from`, looking the same */
 static void hw_quad_pull(hw_vertex_t *v, float from, float to)
 {
-   float k = to / from, shade = 1.0f;
+   float k = to / from;
    int   i;
    if (!hw_view.bake && !v->bright)
-      shade = HW_LightFactor(v->light, from) / HW_LightFactor(v->light, to);
+      hw_quad_light(v, from + (float)v->further, to);
    for (i = 0; i < 4; i++)
    {
       v[i].x = hw_view.x + (v[i].x - hw_view.x) * k;
       v[i].y = hw_view.y + (v[i].y - hw_view.y) * k;
       v[i].z = hw_view.z + (v[i].z - hw_view.z) * k;
-      v[i].r = (unsigned char)((float)v[i].r * shade + 0.5f);
-      v[i].g = (unsigned char)((float)v[i].g * shade + 0.5f);
-      v[i].b = (unsigned char)((float)v[i].b * shade + 0.5f);
    }
 }
 
@@ -4388,7 +4397,7 @@ void HW_ScenePSprites(hw_ctx_t *c, float vx, float vy, float vw, float vh)
 
    if (!pl || !pl->mo)
       return;
-   light = pl->mo->subsector->sector->lightlevel + (hw_view.extralight << 4);
+   light = pl->mo->subsector->sector->lightlevel + (hw_view.extralight << 4) + hw_view.flash;
    /* 320x200 over the 4:3 part of the view */
    k   = 2.0f * HW_F(focallength) / (float)(viewwidth > 0 ? viewwidth : 1);
    if (k > 1.0f || k <= 0.0f)
@@ -4470,6 +4479,12 @@ void HW_ScenePSprites(hw_ctx_t *c, float vx, float vy, float vw, float vh)
             if (band < 0)  band = 0;
             if (band > 31) band = 31;
             l = (unsigned char)(255 - band * 255 / 32);
+            if (!hw_view.bake)
+            {
+               /* what HW_PSP_AHEAD makes that band */
+               v[j].light = (unsigned char)(240 - band * 4);
+               continue;
+            }
             v[j].r = v[j].g = v[j].b = l;
             v[j].bright = 255;
          }

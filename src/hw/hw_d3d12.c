@@ -355,8 +355,9 @@ typedef HRESULT (WINAPI *dx12_serialize_t)(const D3D12_ROOT_SIGNATURE_DESC *,
 
 static int dx12_root_serialized(void)
 {
-   D3D12_ROOT_PARAMETER params[3];
-   D3D12_DESCRIPTOR_RANGE srv, samp;
+   D3D12_ROOT_PARAMETER params[4];
+   D3D12_DESCRIPTOR_RANGE srv, samp, map;
+   D3D12_STATIC_SAMPLER_DESC linear;
    D3D12_ROOT_SIGNATURE_DESC rd;
    ID3DBlob *blob = NULL, *err = NULL;
    HMODULE d3d12;
@@ -392,9 +393,25 @@ static int dx12_root_serialized(void)
    params[2].DescriptorTable.NumDescriptorRanges = 1;
    params[2].DescriptorTable.pDescriptorRanges = &samp;
    params[2].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
+   /* the light table: t1 and s1 of the shaders' set 2 */
+   map = srv;
+   map.BaseShaderRegister = 1;
+   map.RegisterSpace      = 2;
+   params[3] = params[1];
+   params[3].DescriptorTable.pDescriptorRanges = &map;
+   memset(&linear, 0, sizeof(linear));
+   linear.Filter   = D3D12_FILTER_MIN_MAG_LINEAR_MIP_POINT;
+   linear.AddressU = linear.AddressV = linear.AddressW = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
+   linear.ComparisonFunc   = D3D12_COMPARISON_FUNC_NEVER;
+   linear.MaxLOD           = D3D12_FLOAT32_MAX;
+   linear.ShaderRegister   = 1;
+   linear.RegisterSpace    = 2;
+   linear.ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
    memset(&rd, 0, sizeof(rd));
-   rd.NumParameters = 3;
+   rd.NumParameters = 4;
    rd.pParameters = params;
+   rd.NumStaticSamplers = 1;
+   rd.pStaticSamplers = &linear;
    rd.Flags = D3D12_ROOT_SIGNATURE_FLAG_ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT;
    if (FAILED(serialize(&rd, D3D_ROOT_SIGNATURE_VERSION_1, &blob, &err)) || !blob)
    {
@@ -979,8 +996,7 @@ static void dx12_frame_end(const hw_frame_t *f)
          memcpy(blk, f->mvp[view], sizeof(float) * 16);
          memcpy(blk + 16, f->lightplane[view], sizeof(float) * 4);
          blk[20] = dx12_alpha_ref(st);
-         blk[21] = view != HW_VIEW_2D ? f->invuln : 0.0f;
-         blk[22] = blk[23] = 0.0f;
+         HW_FRAME_LIGHT(f, st, view, blk + 21);
       }
 
    dx12_transition(list, s->color, dx.iface->required_state, D3D12_RESOURCE_STATE_RENDER_TARGET);
@@ -1017,6 +1033,9 @@ static void dx12_frame_end(const hw_frame_t *f)
    ID3D12GraphicsCommandList_RSSetScissorRects(list, 1, &sc);
    vp.MinDepth = 0.0f;
    vp.MaxDepth = 1.0f;
+   if (dx.ntex)
+      ID3D12GraphicsCommandList_SetGraphicsRootDescriptorTable(list, 3,
+            dx12_gpu(dx.srv_heap, dx.srv_size, f->map && f->map <= dx.ntex ? f->map - 1 : 0));
 
    for (i = 0; i < f->num_batches; i++)
    {

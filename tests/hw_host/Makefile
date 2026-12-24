@@ -102,9 +102,15 @@ SINK_SOLID  ?= 5
 # as if held far off and walls in 16 light levels, the frames had 40 to
 # 280 solid blocks unlike software's and 112 to 194 blocks of the view
 # lighter or darker.  Now 0, and 55 at most.
-DIM_DUMP    ?= 420,600,800,950,1260,1400
-DIM_SOLID   ?= 5
-DIM_SHADE   ?= 75
+DIM_ARGS    ?= dump=420,600,800,950,1260,1400 solid=5 shade=75
+# invulnerability, and a Boom colormap that turns the palette end to end:
+# through the light table they are software's to a few blocks; as a tint
+# and a greyscale they had 223 to 538 and 5760 to 9249 unlike it.  GL 1.x
+# has no table and sits both out.  The colormap changes nothing the store
+# keeps: without that, 27 subsectors a frame came from it and not 74.
+INVULN_ARGS ?= dump=800,1000,1200,1400 solid=5 shade=40
+INVULN_KEPT ?= 60
+CMAP_ARGS   ?= dump=600,800,1200,1400 solid=40
 # a state loaded as the game starts, at 120 frames a second, where a
 # frame is drawn before the first tic: the status bar must be whole
 HZ_PRESS    ?= 3@200,8@280,8@360,8@440
@@ -204,16 +210,21 @@ check: all
 	      against=check_ssw bar=0 far=16 solid=$(SINK_SOLID) 2>check.log >check_cmp.txt \
 	      || { grep '^against' check_cmp.txt; cat check.log; echo "FAILED: $$r, sunk sprites"; exit 1; }; \
 	done; \
-	./hw_host mkdim=$(IWAD)=check_dim.wad; \
-	printf '%s\n%s\n' "$(abspath $(IWAD))" check_dim.wad > check_dim.m3u; \
-	./hw_host $(CORE) check_dim.m3u frames=1402 dump=$(DIM_DUMP) out=check_isw $(SAME) \
-	   prboom-renderer=software >/dev/null 2>check.log \
-	   || { cat check.log; echo "FAILED: software reference, dim rooms"; exit 1; }; \
-	for r in gl1 arb2 es2 es3 es31 vulkan; do \
-	   VK_ICD_FILENAMES=$(LVP) ./hw_host $(CORE) check_dim.m3u frames=1402 dump=$(DIM_DUMP) out=check_icmp \
-	      $(SAME) prboom-renderer=$$r prboom-render_threads=4 misses=0 \
-	      against=check_isw bar=0 solid=$(DIM_SOLID) shade=$(DIM_SHADE) 2>check.log >check_cmp.txt \
-	      || { grep '^against' check_cmp.txt; cat check.log; echo "FAILED: $$r, dim rooms"; exit 1; }; \
+	for m in dim invuln cmap; do \
+	   ./hw_host mk$$m=$(IWAD)=check_$$m.wad; \
+	   printf '%s\n%s\n' "$(abspath $(IWAD))" check_$$m.wad > check_$$m.m3u; \
+	   case $$m in dim) x="$(DIM_ARGS)";; invuln) x="$(INVULN_ARGS)";; *) x="$(CMAP_ARGS)";; esac; \
+	   ./hw_host $(CORE) check_$$m.m3u frames=1402 $$x out=check_isw $(SAME) \
+	      prboom-renderer=software >/dev/null 2>check.log \
+	      || { cat check.log; echo "FAILED: software reference, $$m"; exit 1; }; \
+	   for r in gl1 arb2 es2 es3 es31 vulkan; do \
+	      k=; [ $$m$$r = invulnvulkan ] && k="kept=$(INVULN_KEPT)"; \
+	      [ $$m$$r = invulngl1 ] || [ $$m$$r = cmapgl1 ] && continue; \
+	      VK_ICD_FILENAMES=$(LVP) ./hw_host $(CORE) check_$$m.m3u frames=1402 $$x out=check_icmp \
+	         $(SAME) prboom-renderer=$$r prboom-render_threads=4 misses=0 \
+	         against=check_isw bar=0 $$k 2>check.log >check_cmp.txt \
+	         || { grep '^against' check_cmp.txt; cat check.log; echo "FAILED: $$r, $$m"; exit 1; }; \
+	   done; \
 	done; \
 	mkdir -p check_hz; echo "uncapped_framerate 11" > check_hz/prboom.cfg; \
 	printf '%s\n' "$(abspath $(IWAD))" > check_hz.m3u; \
@@ -311,8 +322,11 @@ D3D_DUMP   ?= 1260,1400,1540
 D3DS       ?= d3d9 d3d11 d3d12
 D3DWINE     = $(WINE) wine hw_host_d3d.exe $(DLL) $(IWAD) $(SAME)
 D3DHOST     = $(D3DWINE) frames=$(D3D_FRAMES) dump=$(D3D_DUMP)
-# the light of a dim room, which each renderer has a shader of its own for
-D3DDIM      = $(WINE) wine hw_host_d3d.exe $(DLL) check_dim.m3u $(SAME) frames=602 dump=420,600
+# the light of a dim room and a colormap, which each renderer has a shader
+# of its own for
+D3DLIGHT    = $(WINE) wine hw_host_d3d.exe $(DLL)
+D3DDIM_ARGS  ?= check_dim.m3u frames=602 dump=420,600 solid=5 shade=75
+D3DCMAP_ARGS ?= check_cmap.m3u frames=802 dump=600,800 solid=40
 D3DMELT     = $(D3DWINE) frames=$(MELT_FRAMES) dump=$(MELT_DUMP) press=$(MELT_PRESS)
 
 hw_host_d3d.exe: hw_host.c hw_host_d3d.c hw_host_d3d.h
@@ -328,10 +342,13 @@ check-d3d: hw_host_d3d.exe
 	   || { cat check.log; echo "FAILED: software reference under Wine"; exit 1; }; \
 	$(D3DMELT) out=check_dmsw prboom-renderer=software >check_cmp.txt 2>check.log \
 	   || { cat check.log; echo "FAILED: software reference under Wine, the melt"; exit 1; }; \
-	$(WINE) wine hw_host_d3d.exe mkdim=$(IWAD)=check_dim.wad 2>check.log; \
-	printf '%s\n%s\n' "$(IWAD)" check_dim.wad > check_dim.m3u; \
-	$(D3DDIM) out=check_disw prboom-renderer=software >check_cmp.txt 2>check.log \
-	   || { cat check.log; echo "FAILED: software reference under Wine, dim rooms"; exit 1; }; \
+	for m in dim cmap; do \
+	   $(WINE) wine hw_host_d3d.exe mk$$m=$(IWAD)=check_$$m.wad 2>check.log; \
+	   printf '%s\n%s\n' "$(IWAD)" check_$$m.wad > check_$$m.m3u; \
+	   [ $$m = dim ] && x="$(D3DDIM_ARGS)" || x="$(D3DCMAP_ARGS)"; \
+	   $(D3DLIGHT) $$x $(SAME) out=check_d$$m prboom-renderer=software >check_cmp.txt 2>check.log \
+	      || { cat check.log; echo "FAILED: software reference under Wine, $$m"; exit 1; }; \
+	done; \
 	for r in $(D3DS); do \
 	   k="kept=$(STORE_KEPT)"; [ $$r = d3d9 ] && k=; \
 	   $(D3DHOST) out=check_dcmp prboom-renderer=$$r prboom-render_threads=4 \
@@ -342,17 +359,21 @@ check-d3d: hw_host_d3d.exe
 	   $(D3DMELT) out=check_dmcmp prboom-renderer=$$r misses=0 against=check_dmsw bar=0 far=$(MELT_FAR) \
 	      >check_cmp.txt 2>check.log \
 	      || { grep '^against' check_cmp.txt; cat check.log; echo "FAILED: $$r, the melt"; exit 1; }; \
-	   $(D3DDIM) out=check_dicmp prboom-renderer=$$r misses=0 against=check_disw bar=0 solid=$(DIM_SOLID) \
-	      shade=$(DIM_SHADE) >check_cmp.txt 2>check.log \
-	      || { grep '^against' check_cmp.txt; cat check.log; echo "FAILED: $$r, dim rooms"; exit 1; }; \
+	   for m in dim cmap; do \
+	      [ $$m = dim ] && x="$(D3DDIM_ARGS)" || x="$(D3DCMAP_ARGS)"; \
+	      $(D3DLIGHT) $$x $(SAME) out=check_dicmp prboom-renderer=$$r misses=0 against=check_d$$m bar=0 \
+	         >check_cmp.txt 2>check.log \
+	         || { grep '^against' check_cmp.txt; cat check.log; echo "FAILED: $$r, $$m"; exit 1; }; \
+	   done; \
 	done; \
 	echo "hw_host: Direct3D passed"
 
 clean:
 	rm -f hw_host hw_host_d3d.exe d3d12.dll d3d12core.dll check_*.ppm check_*.txt check.log check_nopnames.wad \
-	   check_sink.wad check_sink.m3u check_dim.wad check_dim.m3u check_hz.m3u check_hz.state \
+	   check_sink.wad check_sink.m3u check_dim.wad check_dim.m3u \
+	   check_invuln.wad check_invuln.m3u check_cmap.wad check_cmap.m3u check_hz.m3u check_hz.state \
 	   check_lights.wad check_lights.m3u check_glow.wad check_glow.m3u \
 	   check_vox.wad check_vox.m3u check_portal.wad check_portal.m3u
-	rm -rf check_wine check_sink check_dim check_hz check_nopnames check_lights check_glow check_vox check_portal
+	rm -rf check_wine check_sink check_dim check_invuln check_cmap check_hz check_nopnames check_lights check_glow check_vox check_portal
 
 .PHONY: all check check-d3d clean

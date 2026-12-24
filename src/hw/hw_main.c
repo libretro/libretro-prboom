@@ -157,7 +157,7 @@ float HW_LightFactor(int light, float dist)
    if (light < 0)   light = 0;
    light = (light + 3) & ~3;
    if (light > 255) light = 255;
-   level = 60.25f - (float)light * 0.25f - 1280.0f / dist;
+   level = 60.5f - (float)light * 0.25f - 1280.0f / dist;
    if (level < 0.0f)  level = 0.0f;
    if (level > 31.0f) level = 31.0f;
    return 1.0f - level * (1.0f / 32.0f);
@@ -652,16 +652,27 @@ void HW_RenderPlayerView(player_t *player)
    frame.lightplane[HW_VIEW_3D][1] = hw_view.fy;
    frame.lightplane[HW_VIEW_3D][2] = 0.0f;
    frame.lightplane[HW_VIEW_3D][3] = -(hw_view.fx * hw_view.x + hw_view.fy * hw_view.y);
-   hw_view.extralight = extralight;
    hw_view.fullbright = fixedcolormap != NULL;
    hw_view.bake = (hw_caps & HW_CAP_VERTEX_LIGHT) != 0;
+   /* a gun's flash lights everything alike: the renderer's to add, where
+    * it does light */
+   hw_view.extralight = hw_view.bake ? extralight : 0;
+   hw_view.flash      = hw_view.bake ? 0 : extralight << 4;
+   frame.light[2]     = (float)hw_view.flash;
+   memset(frame.lightplane[HW_VIEW_2D], 0, sizeof(frame.lightplane[0]));
+   frame.lightplane[HW_VIEW_2D][3] = HW_PSP_AHEAD;
+   frame.map = HW_TexMap();
    /* a Boom colormap the view is in (deep water, a tinted sector) */
    hw_view.cm[0] = hw_view.cm[1] = hw_view.cm[2] = 255;
-   if (!fixedcolormap && fullcolormap && colormaps && fullcolormap != colormaps[0])
+   if (!HW_MapAt(fullcolormap, fixedcolormap, frame.light)
+         && !fixedcolormap && fullcolormap && colormaps && fullcolormap != colormaps[0])
       HW_ColormapTint(fullcolormap, hw_view.cm);
-   frame.invuln = (fixedcolormap && player->powers[pw_invulnerability] > 0
-         && (player->powers[pw_invulnerability] > 4 * 32
-            || (player->powers[pw_invulnerability] & 8))) ? 1.0f : 0.0f;
+   {
+      float at[2];
+      /* the sky keeps out of invulnerability, as in Doom */
+      HW_MapAt(fullcolormap, comp[comp_skymap] ? NULL : fixedcolormap, at);
+      frame.light_sky = at[0];
+   }
 
    sx = (float)frame.width  / (float)SCREENWIDTH;
    sy = (float)frame.height / (float)SCREENHEIGHT;
@@ -690,8 +701,7 @@ void HW_RenderPlayerView(player_t *player)
    }
    /* Walls and planes come from the renderer's store while nothing about
     * the view itself is in their vertices. */
-   HW_KeepBegin(ctx, HW_KEEP_CTX, cap_store && !hw_view.bake && !hw_view.fullbright
-         && !hw_view.extralight && hw_view.cm[0] == 255 && hw_view.cm[1] == 255
+   HW_KeepBegin(ctx, HW_KEEP_CTX, cap_store && !hw_view.bake && hw_view.cm[0] == 255 && hw_view.cm[1] == 255
          && hw_view.cm[2] == 255);
    HW_SceneCollect();
 
@@ -868,7 +878,7 @@ static void hw_quad2d(unsigned texref, float x0, float y0, float x1, float y1,
       v[i].g = (unsigned char)(rgba[1] * 255.0f);
       v[i].b = (unsigned char)(rgba[2] * 255.0f);
       v[i].a = (unsigned char)(rgba[3] * 255.0f);
-      v[i].light = 255; v[i].bright = 255; v[i].further = v[i].pad = 0;
+      v[i].light = 255; v[i].bright = 255; v[i].further = v[i].mapped = 0;
    }
 }
 
@@ -1052,7 +1062,7 @@ static void hw_overlay_draw(void)
          v[i].u = i >= 2 ? 1.0f : 0.0f;
          v[i].v = (float)row / (float)overlay_h;
          v[i].r = v[i].g = v[i].b = v[i].a = 255;
-         v[i].light = 255; v[i].bright = 255; v[i].further = v[i].pad = 0;
+         v[i].light = 255; v[i].bright = 255; v[i].further = v[i].mapped = 0;
       }
    }
 }
@@ -1264,7 +1274,7 @@ static void hw_still_quad(unsigned texref, float x0, float y0, float x1, float y
       v[i].u = right ? u1 : u0;
       v[i].v = low ? v1 : v0;
       v[i].r = v[i].g = v[i].b = v[i].a = 255;
-      v[i].light = 255; v[i].bright = 255; v[i].further = v[i].pad = 0;
+      v[i].light = 255; v[i].bright = 255; v[i].further = v[i].mapped = 0;
    }
 }
 

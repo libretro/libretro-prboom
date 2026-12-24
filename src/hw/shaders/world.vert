@@ -13,12 +13,12 @@ layout(set = 0, binding = 0, std140) uniform Block
 {
    mat4 mvp;
    vec4 lightplane;
-   vec4 params;      /* x: alpha reference, y: inverse greyscale */
+   vec4 params;
 } u;
 
 layout(location = 0) out vec2 v_uv;
 layout(location = 1) out vec4 v_color;
-layout(location = 2) out vec3 v_light;
+layout(location = 2) out vec4 v_light;
 
 void main()
 {
@@ -26,5 +26,5 @@ void main()
    gl_Position = u.mvp * p;
    v_uv    = a_uv;
    v_color = a_color;
-   v_light = vec3(a_light.x * 255.0, a_light.y, dot(p, u.lightplane) + a_light.z * 255.0);
+   v_light = vec4(a_light.x * 255.0, a_light.y, dot(p, u.lightplane) + a_light.z * 255.0, a_light.w);
 }

@@ -44,6 +44,7 @@ typedef char          GLchar;
 typedef ptrdiff_t     GLsizeiptr;
 typedef ptrdiff_t     GLintptr;
 typedef void         *GLsync;
+typedef uint64_t      GLuint64;
 
 #define GL_TRIANGLES 0x0004
 #define GL_DEPTH_BUFFER_BIT 0x0100
@@ -118,6 +119,10 @@ typedef void         *GLsync;
 #define GL_MAP_PERSISTENT_BIT 0x0040
 #define GL_MAP_COHERENT_BIT 0x0080
 #define GL_SYNC_GPU_COMMANDS_COMPLETE 0x9117
+#define GL_SYNC_FLUSH_COMMANDS_BIT 0x0001
+#define GL_TIMEOUT_EXPIRED 0x911B
+#define GL_CONTEXT_PROFILE_MASK 0x9126
+#define GL_CONTEXT_CORE_PROFILE_BIT 0x0001
 
 #define GLF(ret, name, args) static ret (GLAPI_CALL *q##name) args;
 #include "hw_gl_funcs.h"
@@ -163,7 +168,7 @@ static struct
    gl_tex_t *tex;
    unsigned ntex, tex_cap;
    unsigned width, height;
-   unsigned overruns;
+   unsigned skipped;
 } gl;
 
 enum hw_renderer hw_gl_mode = HW_R_ES2;
@@ -796,6 +801,17 @@ static int gl_set_capacity(unsigned nv, unsigned ni, unsigned ns)
    return gl.cpu_v && gl.cpu_i;
 }
 
+/* whether the context is a core profile's, which has none of what the
+ * modes below ES3 draw with */
+static int gl_core_profile(void)
+{
+   GLint mask = 0;
+   if (gl.es || gl.major < 3 || (gl.major == 3 && gl.minor < 2))
+      return 0;
+   qglGetIntegerv(GL_CONTEXT_PROFILE_MASK, &mask);
+   return (mask & GL_CONTEXT_CORE_PROFILE_BIT) != 0;
+}
+
 static int gl_init(void)
 {
    const char *ver;
@@ -821,11 +837,19 @@ static int gl_init(void)
    if (gl.mode == HW_R_ES31 || gl.mode == HW_R_ES3)
    {
       if (gl.major < 3 || !qglCreateShader || !qglGenVertexArrays || !qglMapBufferRange)
+      {
+         if (gl_core_profile())
+         {
+            hw_log("prboom: this core profile context lacks what ES3 draws with\n");
+            return 0;
+         }
          gl.mode = HW_R_ES2;
+      }
    }
    if (gl.mode == HW_R_ES31)
    {
       gl.have_storage = qglBufferStorage && qglFenceSync
+         && qglClientWaitSync && qglDeleteSync
          && ((!gl.es && (gl.major > 4 || (gl.major == 4 && gl.minor >= 4)))
                || gl_has_ext(gl.es ? "GL_EXT_buffer_storage" : "GL_ARB_buffer_storage"));
    }
@@ -936,8 +960,8 @@ static void gl_deinit(void)
    }
    if (gl.vao)
       qglDeleteVertexArrays(1, &gl.vao);
-   if (gl.overruns)
-      hw_log("prboom: gl stream slots reused before the GPU was done: %u\n", gl.overruns);
+   if (gl.skipped)
+      hw_log("prboom: gl frames not drawn for want of a stream slot: %u\n", gl.skipped);
    memset(&gl, 0, sizeof(gl));
 }
 
@@ -995,16 +1019,22 @@ static int gl_frame_begin(unsigned width, unsigned height,
    gl.height = height;
    if (gl.vmap[0])
    {
-      /* the slot the GPU finished with longest ago; a fence is looked
-       * at, never waited for */
-      gl.slot = (gl.slot + 1) % GL_SLOTS;
-      if (gl.fence[gl.slot])
+      /* the slot drawn from longest ago; its fence is looked at, never
+       * waited for, and while the GPU still reads it no frame is drawn.
+       * The flush is for a frontend that presents nothing meanwhile:
+       * without it the fence might never get to the GPU. */
+      unsigned slot = (gl.slot + 1) % GL_SLOTS;
+      if (gl.fence[slot])
       {
-         if (qglClientWaitSync(gl.fence[gl.slot], 0, 0) == 0x911B /* GL_TIMEOUT_EXPIRED */)
-            gl.overruns++;
-         qglDeleteSync(gl.fence[gl.slot]);
-         gl.fence[gl.slot] = NULL;
+         if (qglClientWaitSync(gl.fence[slot], GL_SYNC_FLUSH_COMMANDS_BIT, 0) == GL_TIMEOUT_EXPIRED)
+         {
+            gl.skipped++;
+            return 0;
+         }
+         qglDeleteSync(gl.fence[slot]);
+         gl.fence[slot] = NULL;
       }
+      gl.slot = slot;
       *vertices = (hw_vertex_t *)gl.vmap[gl.slot];
       *indices  = (unsigned *)gl.imap[gl.slot];
       return 1;

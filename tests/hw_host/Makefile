@@ -140,6 +140,12 @@ SAME      := "prboom-color_format=24bits (truecolor)" prboom-resolution=640x400
 HDR       := "prboom-color_format=30bits (HDR)" prboom-resolution=640x400
 HDR_ARGS  ?= frames=1262 dump=700,900,1018,1260 hdr=4 prboom-hdr_emissive=8x
 HDR_FAR   ?= 5
+# the GPU behind for a while, over a pickup's message: ES3.1 used to write
+# the stream it was still reading.  A frame with no stream free is not
+# drawn, and the first one after, 1022, is the one a run with no stall
+# draws: it used to have the message over the one before it.
+BUSY       ?= 1000-1021
+BUSY_DUMP  ?= 1022,1040
 
 all: hw_host
 
@@ -249,6 +255,25 @@ check: all
 	         against=check_isw bar=0 $$k 2>check.log >check_cmp.txt \
 	         || { grep '^against' check_cmp.txt; cat check.log; echo "FAILED: $$r, $$m"; exit 1; }; \
 	   done; \
+	done; \
+	for b in none $(BUSY); do \
+	   x="busy=$$b"; [ $$b = none ] && x=; \
+	   ./hw_host $(CORE) $(IWAD) frames=1042 dump=$(BUSY_DUMP) out=check_busy $(SAME) \
+	      prboom-renderer=es31 misses=0 $$x 2>check.log >check_cmp.txt \
+	      || { cat check.log; echo "FAILED: ES3.1, frames the GPU is behind for: $$b"; exit 1; }; \
+	   [ $$b = none ] && mv check_cmp.txt check_a.txt; \
+	done; \
+	cmp check_a.txt check_cmp.txt || { echo "FAILED: frames after the GPU was behind are not those without"; exit 1; }; \
+	./hw_host $(CORE) $(IWAD) frames=$(FRAMES) dump=$(DUMP) out=check_nocore $(SAME) \
+	   prboom-renderer=software 2>check.log >check_cmp.txt \
+	   || { cat check.log; echo "FAILED: software reference, a context ES3 cannot use"; exit 1; }; \
+	grep '^frame' check_cmp.txt > check_a.txt; \
+	for r in es3 es31; do \
+	   ./hw_host $(CORE) $(IWAD) frames=$(FRAMES) dump=$(DUMP) out=check_nocore $(SAME) \
+	      prboom-renderer=$$r without=glMapBufferRange 2>check.log >check_cmp.txt \
+	      || { cat check.log; echo "FAILED: $$r on a core context it cannot use"; exit 1; }; \
+	   grep '^frame' check_cmp.txt | cmp - check_a.txt \
+	      || { echo "FAILED: $$r on a core context it cannot use does not leave software to draw"; exit 1; }; \
 	done; \
 	mkdir -p check_hz; echo "uncapped_framerate 11" > check_hz/prboom.cfg; \
 	printf '%s\n' "$(abspath $(IWAD))" > check_hz.m3u; \

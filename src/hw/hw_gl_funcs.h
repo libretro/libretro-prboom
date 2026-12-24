@@ -94,5 +94,5 @@ GLF(void, glCopyBufferSubData, (GLenum, GLenum, GLintptr, GLintptr, GLsizeiptr))
 /* buffer storage, sync */
 GLF(void, glBufferStorage, (GLenum, GLsizeiptr, const void *, GLbitfield))
 GLF(GLsync, glFenceSync, (GLenum, GLbitfield))
-GLF(GLenum, glClientWaitSync, (GLsync, GLbitfield, unsigned long))
+GLF(GLenum, glClientWaitSync, (GLsync, GLbitfield, GLuint64))
 GLF(void, glDeleteSync, (GLsync))

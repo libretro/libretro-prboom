@@ -72,7 +72,9 @@ Doom.
   slot is written again only once that fence has signalled. The sync
   index is not a sign of it: the frontend holds it still while it skips
   frames (fast-forward), and its `wait_sync_index` does not wait. With
-  no slot free the frame is not drawn. The lane holds the index for 4
+  no slot free the frame is not drawn; what the 2D layer had written for
+  it stays marked for the next. OpenGL's persistent stream (ES3.1) goes
+  by the same rule (`busy=` in the lane). The lane holds the index for 4
   and 50 frames under the validation layer. Direct3D 12 does the same
   with its fence's completed value. Direct3D 9 and 11 take the context
   lock. deko3d goes by its fences for what a frame writes, but its images

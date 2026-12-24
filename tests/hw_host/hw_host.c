@@ -12,10 +12,14 @@
  *           [misses=N] [upscale=WxH] [press=id@frame[+held],...]
  *           [against=prefix] [bar=N] [far=N] [holes=N] [driver=vulkan]
  *           [rows=N] [drawn=N] [kept=N] [without=function]
- *           [again=1] [load=file@frame] [save=file@frame]
+ *           [busy=first-last] [again=1] [load=file@frame] [save=file@frame]
  *           [driver=deko3d] [lose=frame]     hw_host_dk, deko3d alone:
  *                               the context goes there and comes again
  *           [option=value ...]
+ *
+ * busy= has the GPU stay behind for those frames: a fence looked at is
+ * not signalled.  Exits 3 when the core lets go of one, which is to
+ * write what the GPU still reads, and when it looks without a flush.
  *
  * Exits 3 when the core reports more textures made on the draw path, or
  * more stream spills, than misses= allows.
@@ -184,10 +188,57 @@ static void core_log(enum retro_log_level level, const char *fmt, ...)
 static uintptr_t get_fbo(void) { return fbo; }
 /* without=<function>: one the context is to be without */
 static const char *without;
+/* busy=<first>-<last>: the frames in which no fence has signalled */
+static unsigned busy_first = ~0u, busy_last, busy_seen, busy_lost, busy_unflushed;
+static GLsync busy_sync[16];
+static PFNGLCLIENTWAITSYNCPROC real_wait_sync;
+static PFNGLDELETESYNCPROC real_delete_sync;
+
+static GLenum APIENTRY host_wait_sync(GLsync sync, GLbitfield flags, GLuint64 timeout)
+{
+   unsigned i;
+   if (!(flags & GL_SYNC_FLUSH_COMMANDS_BIT))
+      busy_unflushed++;
+   for (i = 0; i < 16 && busy_sync[i] != sync; i++);
+   if (frame_no < busy_first || frame_no > busy_last)
+   {
+      if (i < 16)
+         busy_sync[i] = NULL;
+      return real_wait_sync(sync, flags, timeout);
+   }
+   busy_seen++;
+   if (i == 16)
+      for (i = 0; i < 15 && busy_sync[i]; i++);
+   busy_sync[i] = sync;
+   return GL_TIMEOUT_EXPIRED;
+}
+
+static void APIENTRY host_delete_sync(GLsync sync)
+{
+   unsigned i;
+   for (i = 0; sync && i < 16; i++)
+      if (busy_sync[i] == sync)
+      {
+         busy_sync[i] = NULL;
+         busy_lost++;
+      }
+   real_delete_sync(sync);
+}
+
 static retro_proc_address_t get_proc(const char *sym)
 {
    if (without && !strcmp(sym, without))
       return NULL;
+   if (busy_first != ~0u && !strcmp(sym, "glClientWaitSync"))
+   {
+      real_wait_sync = (PFNGLCLIENTWAITSYNCPROC)eglGetProcAddress(sym);
+      return (retro_proc_address_t)host_wait_sync;
+   }
+   if (busy_first != ~0u && !strcmp(sym, "glDeleteSync"))
+   {
+      real_delete_sync = (PFNGLDELETESYNCPROC)eglGetProcAddress(sym);
+      return (retro_proc_address_t)host_delete_sync;
+   }
    return (retro_proc_address_t)eglGetProcAddress(sym);
 }
 #endif
@@ -1233,6 +1284,8 @@ int main(int argc, char **argv)
 #ifndef HOST_D3D
       else if (!strncmp(argv[i], "without=", 8))
          without = argv[i] + 8;
+      else if (!strncmp(argv[i], "busy=", 5))
+         sscanf(argv[i] + 5, "%u-%u", &busy_first, &busy_last);
 #endif
       else if (!strcmp(argv[i], "driver=vulkan"))
          driver_vulkan = 1;
@@ -1424,6 +1477,12 @@ int main(int argc, char **argv)
    if (have_hw && hw.context_type != RETRO_HW_CONTEXT_VULKAN && gl_errors)
    {
       fprintf(stderr, "hw_host: %u GL errors\n", gl_errors);
+      rc = 3;
+   }
+   if (busy_first != ~0u && (!busy_seen || busy_lost || busy_unflushed))
+   {
+      fprintf(stderr, "hw_host: fences looked at while busy %u, let go of unsignalled %u, looked at with no flush %u\n",
+            busy_seen, busy_lost, busy_unflushed);
       rc = 3;
    }
 #endif

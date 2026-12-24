@@ -386,6 +386,7 @@ load a game need an IWAD: `IWAD=<path to freedoom1.wad>`.
 - `run_state` - Always Run: gamepad and keyboard moving alike, the toggle
   kept as the menu's setting, and save states leaving it alone.
 - `hdr_negotiate`, `hdr_rolloff` - HDR negotiation and tone mapping.
+- `opl` - the music chip's fast path makes the samples its template does.
 - `sound`, `sound_unit` - the audio handed to the frontend, and the
   mixer's kernel by itself.
 - `sc55`, `sc88` - the SC-55 and SC-88 MIDI synths.

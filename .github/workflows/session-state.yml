@@ -39,6 +39,7 @@ jobs:
       - name: Sound lanes
         run: |
           make -C tests/sound_unit check
+          make -C tests/opl check
           make -C tests/sound check IWAD=$PWD/tests/load_no_frame/freedoom1.wad
 
       - name: A loaded state plays on as the saved run did
@@ -53,6 +54,8 @@ jobs:
           make -C tests/sound_unit clean
           make -C tests/sound_unit all CC=i686-w64-mingw32-gcc
           make -C tests/sound_unit clean
+          make -C tests/opl all CC=x86_64-w64-mingw32-gcc
+          make -C tests/opl clean
 
       - name: Rebuild under ASan/UBSan
         run: |

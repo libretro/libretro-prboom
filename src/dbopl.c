@@ -131,6 +131,10 @@ static inline Bit32u Chip__ForwardNoise(Chip *self);
 static Channel* Channel__BlockTemplate(Channel *self, Chip* chip,
                                 Bit32u samples, Bit32s* output,
                                 SynthMode mode );
+#if ( DBOPL_WAVE == WAVE_TABLEMUL )
+static Channel* Channel__Block2(Channel *self, Chip* chip,
+                                Bit32u samples, Bit32s* output, int am );
+#endif
 #define BLOCK_TEMPLATE(mode) \
     static Channel* Channel__BlockTemplate_ ## mode(Channel *self, Chip* chip, \
                                              Bit32u samples, Bit32s* output) \
@@ -138,8 +142,21 @@ static Channel* Channel__BlockTemplate(Channel *self, Chip* chip,
        return Channel__BlockTemplate(self, chip, samples, output, mode); \
     }
 
+#if ( DBOPL_WAVE == WAVE_TABLEMUL )
+static Channel* Channel__BlockTemplate_sm2AM(Channel *self, Chip* chip,
+                                Bit32u samples, Bit32s* output)
+{
+  return Channel__Block2(self, chip, samples, output, TRUE);
+}
+static Channel* Channel__BlockTemplate_sm2FM(Channel *self, Chip* chip,
+                                Bit32u samples, Bit32s* output)
+{
+  return Channel__Block2(self, chip, samples, output, FALSE);
+}
+#else
 BLOCK_TEMPLATE(sm2AM)
 BLOCK_TEMPLATE(sm2FM)
+#endif
 BLOCK_TEMPLATE(sm3AM)
 BLOCK_TEMPLATE(sm3FM)
 BLOCK_TEMPLATE(sm3FMFM)
@@ -920,6 +937,96 @@ static inline void Channel__GeneratePercussion(Channel *self, Chip* chip,
     output[0] += sample;
   }
 }
+
+#if ( DBOPL_WAVE == WAVE_TABLEMUL )
+/* The envelope one sample on, and on for as many after it, up to `most` in
+ * all, as leave its volume and state alone.  Returns how many, and what the
+ * wave is multiplied by for all of them. */
+static Bit32u Operator__ForwardRun(Operator *self, Bit32u most, Bit32s *mul ) {
+  Bitu vol = self->currentLevel + (self->volHandler)(self);
+  Bit32u add = 0, quiet = 0;
+  int still = TRUE;
+  *mul = ENV_SILENT( vol ) ? 0 : MulTable[ vol >> ENV_EXTRA ];
+  if ( !--most )
+    return 1;
+  switch ( self->state ) {
+  case ATTACK:
+    add = self->attackAdd;
+    break;
+  case DECAY:
+    add   = self->decayAdd;
+    still = self->volume < self->sustainLevel;
+    break;
+  case SUSTAIN:
+    if ( self->reg20 & MASK_SUSTAIN )
+      break;
+    /* fall through */
+  case RELEASE:
+    add   = self->releaseAdd;
+    still = self->volume < ENV_MAX;
+    break;
+  default:
+    break;
+  }
+  if ( still ) {
+    quiet = add ? ( RATE_MASK - self->rateIndex ) / add : most;
+    if ( quiet > most )
+      quiet = most;
+    self->rateIndex += quiet * add;
+  }
+  return quiet + 1;
+}
+
+/* A channel of two operators, mono: what sm2AM and sm2FM would do in the
+ * template, sample for sample, a stretch of steady volumes at a time. */
+static Channel* Channel__Block2(Channel *self, Chip* chip,
+                                Bit32u samples, Bit32s* output, int am ) {
+  Operator *op0 = &self->op[0], *op1 = &self->op[1];
+  const Bit16s *wave0 = op0->waveBase, *wave1 = op1->waveBase;
+  Bit32u mask0 = op0->waveMask, mask1 = op1->waveMask;
+  Bit32u index0 = op0->waveIndex, index1 = op1->waveIndex;
+  Bit32u add0, add1, run0 = 0, run1 = 0;
+  Bit32s old0 = self->old[0], old1 = self->old[1], mul0 = 0, mul1 = 0;
+  Bit8u feedback = self->feedback;
+
+  if ( Operator__Silent( op1 ) && ( !am || Operator__Silent( op0 ) ) ) {
+    self->old[0] = self->old[1] = 0;
+    return self + 1;
+  }
+  Operator__Prepare( op0, chip );
+  Operator__Prepare( op1, chip );
+  add0 = op0->waveCurrent;
+  add1 = op1->waveCurrent;
+  while ( samples ) {
+    Bit32u i, n;
+    if ( !run0 )
+      run0 = Operator__ForwardRun( op0, samples, &mul0 );
+    if ( !run1 )
+      run1 = Operator__ForwardRun( op1, samples, &mul1 );
+    n = run0 < run1 ? run0 : run1;
+    for ( i = 0; i < n; i++ ) {
+      Bit32u mod = (Bit32u)( old0 + old1 ) >> feedback;
+      old0 = old1;
+      index0 += add0;
+      index1 += add1;
+      old1 = ( wave0[ ( ( index0 >> WAVE_SH ) + mod ) & mask0 ] * mul0 ) >> MUL_SH;
+      if ( am )
+        output[ i ] += old0 + ( ( wave1[ ( index1 >> WAVE_SH ) & mask1 ] * mul1 ) >> MUL_SH );
+      else
+        output[ i ] += ( wave1[ ( ( index1 >> WAVE_SH ) + (Bit32u)old0 ) & mask1 ] * mul1 ) >> MUL_SH;
+    }
+    output  += n;
+    samples -= n;
+    run0    -= n;
+    run1    -= n;
+  }
+  op0->waveIndex = index0;
+  op1->waveIndex = index1;
+  self->old[0]   = old0;
+  self->old[1]   = old1;
+  return self + 1;
+}
+#endif
 
 Channel* Channel__BlockTemplate(Channel *self, Chip* chip,
                                 Bit32u samples, Bit32s* output,

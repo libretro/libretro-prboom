@@ -539,6 +539,9 @@ static void R_AddPolyLines(polyobj_t *poly)
   }
 }
 
+/* how far 3D floors have moved frontsector's planes together */
+fixed_t r_slab_floor, r_slab_ceil;
+
 static void R_Subsector(int num)
 {
   int         count;
@@ -570,7 +573,9 @@ static void R_Subsector(int num)
    * the visplane, reusing the ordinary floor/ceiling path; the slab's other
    * face is drawn separately by the thickside pass.  Pick the topmost slab
    * below the view for the floor and the lowest slab above it for the
-   * ceiling so a stack resolves to the nearest surfaces. */
+   * ceiling so a stack resolves to the nearest surfaces.  The walls'
+   * textures still hang from the sector's own planes (r_slab_*). */
+  r_slab_floor = r_slab_ceil = 0;
   if (frontsector->ffloors)
   {
     const ffloor_t *ff;
@@ -609,13 +614,21 @@ static void R_Subsector(int num)
       }
       if (floorff)
       {
+        /* the control sector's ceiling is the slab's top */
+        r_slab_floor        = bestfloor - frontsector->floorheight;
         tempsec.floorheight = bestfloor;
-        tempsec.floorpic    = floorff->model->floorpic;
+        tempsec.floorpic    = floorff->model->ceilingpic;
+        tempsec.floor_xoffs = floorff->model->ceiling_xoffs;
+        tempsec.floor_yoffs = floorff->model->ceiling_yoffs;
       }
       if (ceilff)
       {
+        r_slab_ceil           = frontsector->ceilingheight - bestceil;
         tempsec.ceilingheight = bestceil;
-        tempsec.ceilingpic    = ceilff->model->ceilingpic;
+        tempsec.ceilingpic    = ceilff->model->floorpic;
+        tempsec.ceiling_xoffs = ceilff->model->floor_xoffs;
+        tempsec.ceiling_yoffs = ceilff->model->floor_yoffs;
+        ceilinglightlevel     = ceilff->model->lightlevel;
       }
     }
   }
@@ -711,12 +724,14 @@ static void R_Subsector(int num)
     if (ncand > 0)
     {
       waterplane = R_FindWaterPlane(candh[0],
-                                    cand[0]->model->floorpic,
-                                    cand[0]->model->lightlevel);
+                                    cand[0]->model->ceilingpic,
+                                    cand[0]->model->lightlevel,
+                                    cand[0]->type == FFLOOR_SWIMMABLE);
       for (j = 1; j < ncand; j++)
         morewater[nmorewater++] = R_FindWaterPlane(candh[j],
-                                    cand[j]->model->floorpic,
-                                    cand[j]->model->lightlevel);
+                                    cand[j]->model->ceilingpic,
+                                    cand[j]->model->lightlevel,
+                                    cand[j]->type == FFLOOR_SWIMMABLE);
     }
   }
 

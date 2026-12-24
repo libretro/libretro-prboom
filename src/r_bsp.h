@@ -38,6 +38,7 @@ extern seg_t    *curline;
 extern side_t   *sidedef;
 extern line_t   *linedef;
 extern sector_t *frontsector;
+extern fixed_t r_slab_floor, r_slab_ceil;
 extern sector_t *backsector;
 
 /* old code -- killough:

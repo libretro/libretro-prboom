@@ -73,6 +73,9 @@ PORTAL_FAR   ?= 2
 # to end one half's window where the other's begins.
 HORIZON_ARGS ?= bar=0 far=2 holes=40 solid=5
 PORTAL_PRESS ?= 3@100,8@140,8@180,8@220
+# still, then a 3D floor on its way down and arrived
+SLAB_PRESS ?= $(PORTAL_PRESS),8@400
+SLAB_DUMP  ?= 390,412,420,480
 # a new game, then the menu opened and shut and the automap opened and
 # shut: the 2D layer must follow, and the automap must have the lines the
 # view saw
@@ -325,6 +328,18 @@ check: all
 	      || { grep '^against' check_cmp.txt; cat check.log; echo "FAILED: $$r, slopes"; exit 1; }; \
 	   [ $$r = gl1 ] || awk '/store: /{ n = $$3 } END { exit n < 200 }' check.log \
 	      || { cat check.log; echo "FAILED: $$r does not keep slopes in the store"; exit 1; }; \
+	done; \
+	./hw_host mkslab=check_slab.wad; \
+	printf '%s\n%s\n' "$(abspath $(IWAD))" check_slab.wad > check_slab.m3u; \
+	./hw_host $(CORE) check_slab.m3u frames=482 dump=$(SLAB_DUMP) out=check_bsw $(SAME) press=$(SLAB_PRESS) \
+	   prboom-renderer=software >/dev/null 2>check.log \
+	   || { cat check.log; echo "FAILED: software reference, 3D floors"; exit 1; }; \
+	for r in gl1 arb2 es2 es3 es31 vulkan; do \
+	   VK_ICD_FILENAMES=$(LVP) ./hw_host $(CORE) check_slab.m3u frames=482 dump=$(SLAB_DUMP) out=check_bcmp \
+	      $(SAME) press=$(SLAB_PRESS) prboom-renderer=$$r misses=0 against=check_bsw \
+	      bar=0 far=1 holes=3 solid=2 2>check.log >check_cmp.txt \
+	      || { grep '^against' check_cmp.txt; cat check.log; echo "FAILED: $$r, 3D floors"; exit 1; }; \
+	   grep -c '^against' check_cmp.txt | grep -q '^4$$' || { echo "FAILED: $$r compared too few frames"; exit 1; }; \
 	done; \
 	./hw_host mkportal=check_portal.wad; \
 	printf '%s\n%s\n' "$(abspath $(IWAD))" check_portal.wad > check_portal.m3u; \
@@ -582,7 +597,8 @@ clean:
 	   check_invuln.wad check_invuln.m3u check_cmap.wad check_cmap.m3u check_hz.m3u check_hz.state \
 	   check_lights.wad check_lights.m3u check_glow.wad check_glow.m3u \
 	   check_vox.wad check_vox.m3u check_portal.wad check_portal.m3u check_slope.wad check_slope.m3u \
+	   check_slab.wad check_slab.m3u \
 	   check_horizon.wad check_horizon.m3u
-	rm -rf check_wine check_sink check_dim check_invuln check_cmap check_hz check_nopnames check_lights check_glow check_vox check_portal check_horizon check_slope
+	rm -rf check_wine check_sink check_dim check_invuln check_cmap check_hz check_nopnames check_lights check_glow check_vox check_portal check_horizon check_slope check_slab
 
 .PHONY: all check check-d3d check-deko3d check-deko3d-san clean

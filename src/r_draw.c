@@ -926,6 +926,11 @@ void R_WaterDarkenSpan(int y, int x1, int x2, int surf_y)
    uint16_t *dest = drawvars.short_topleft + y * SURFACE_SHORT_PITCH + x1;
    int n = x2 - x1 + 1;
    int depth = y - surf_y, keep, bl;
+   if (VID_TRUECOLOR)
+   {
+      R_WaterDarkenSpanTC(y, x1, x2, surf_y);
+      return;
+   }
    if (n <= 0) return;
    if (!water_lut_ready) R_BuildWaterLUT();
    if (depth < 0) depth = 0;
@@ -983,6 +988,11 @@ void R_WaterSurfaceBand(int x, int yl, int yh, int surf_line, int band_h)
 {
    uint16_t *dest = drawvars.short_topleft + yl * SURFACE_SHORT_PITCH + x;
    int y;
+   if (VID_TRUECOLOR)
+   {
+      R_WaterSurfaceBandTC(x, yl, yh, surf_line, band_h);
+      return;
+   }
    for (y = yl; y <= yh; y++, dest += SURFACE_SHORT_PITCH)
    {
       int row = y - surf_line;          /* 0 at the surface line, grows down */
@@ -1023,6 +1033,11 @@ void R_WaterSurfaceLift(int x, int y0, int y1, int bandtop)
    uint16_t *dest = drawvars.short_topleft + y0 * SURFACE_SHORT_PITCH + x;
    int span = y1 - bandtop + 1;
    int y;
+   if (VID_TRUECOLOR)
+   {
+      R_WaterSurfaceLiftTC(x, y0, y1, bandtop);
+      return;
+   }
    if (span < 1) span = 1;
    for (y = y0; y <= y1; y++, dest += SURFACE_SHORT_PITCH)
    {
@@ -1049,6 +1064,11 @@ void R_WaterDarkenColumn(int x, int yl, int yh, int surf_y)
 {
    uint16_t *dest = drawvars.short_topleft + yl * SURFACE_SHORT_PITCH + x;
    int y, depth;
+   if (VID_TRUECOLOR)
+   {
+      R_WaterDarkenColumnTC(x, yl, yh, surf_y);
+      return;
+   }
    if (!water_lut_ready) R_BuildWaterLUT();
    for (y = yl; y <= yh; y++, dest += SURFACE_SHORT_PITCH)
    {

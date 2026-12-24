@@ -1020,7 +1020,7 @@ visplane_t *R_FindPlane(fixed_t height, int picnum, int lightlevel,
  * floor), so it is allocated fresh; a swimmable sector has at most one per
  * subsector, span-extended across that subsector's segs by R_CheckPlane.
  */
-visplane_t *R_FindWaterPlane(fixed_t height, int picnum, int lightlevel)
+visplane_t *R_FindWaterPlane(fixed_t height, int picnum, int lightlevel, int water)
 {
    visplane_t *check = new_visplane(visplane_hash(picnum, lightlevel, height));
 
@@ -1033,7 +1033,7 @@ visplane_t *R_FindWaterPlane(fixed_t height, int picnum, int lightlevel)
    check->yoffs = 0;
    check->slope = NULL;
    check->modified = 0;
-   check->translucent = 1;
+   check->translucent = water ? 2 : 1;
    check->skybox = -1;
    check->portal = 0;
    check->wallglow = 0;
@@ -1435,8 +1435,9 @@ static void R_DoDrawPlane(visplane_t *pl)
           * the water level is clearly visible -- brightest at the surface line,
           * easing to a gentle blue floor in the depths.  Uses the plane's own
           * per-column span, so the lit surface is consistent across the whole
-          * opening (no per-wall-seg approximation). */
-         if (pl->translucent)
+          * opening (no per-wall-seg approximation).  A pane of glass is
+          * not water, and keeps its colour. */
+         if (pl->translucent == 2)
          {
             extern void R_WaterSurfaceLift(int x, int y0, int y1, int bandtop);
             int xx;

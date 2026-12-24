@@ -903,8 +903,8 @@ static void R_SetupFrame (player_t *player)
       {
         view_underwater = 1;
         view_underwater_color = VID_TRUECOLOR
-                                ? R_FlatAverageColorTC(ff->model->floorpic)
-                                : (uint32_t)R_FlatAverageColor565(ff->model->floorpic);
+                                ? R_FlatAverageColorTC(ff->model->ceilingpic)
+                                : (uint32_t)R_FlatAverageColor565(ff->model->ceilingpic);
         break;
       }
     }

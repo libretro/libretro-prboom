@@ -681,7 +681,7 @@ void R_RenderThickSides(drawseg_t *ds)
          dcvars.yl        = yl;
          dcvars.yh        = yh;
          dcvars.iscale    = 0xffffffffu / (unsigned) spryscale;
-         dcvars.texturemid = top - viewz;
+         dcvars.texturemid = top - viewz + (cs ? cs->rowoffset : 0);
          dcvars.texheight = texheight;
          dcvars.z         = spryscale;
          dcvars.colormap     = R_ColourMap(light, spryscale);
@@ -1556,12 +1556,12 @@ void R_StoreWallRange(const int start, const int stop)
 
       if (linedef->flags & ML_DONTPEGBOTTOM)
       {         // bottom of texture at bottom
-         fixed_t vtop = frontsector->floorheight +
+         fixed_t vtop = frontsector->floorheight - r_slab_floor +
             textureheight[sidedef->midtexture];
          rw_midtexturemid = vtop - viewz;
       }
       else        // top of texture at top
-         rw_midtexturemid = worldtop;
+         rw_midtexturemid = worldtop + r_slab_ceil;
 
       rw_midtexturemid += FixedMod(sidedef->rowoffset, textureheight[midtexture]);
 
@@ -1698,7 +1698,7 @@ void R_StoreWallRange(const int start, const int stop)
       {
          toptexture = texturetranslation[sidedef->toptexture];
          toptexheight = (linedef->r_flags & RF_TOP_TILE) ? 0 : textureheight[toptexture] >> FRACBITS;
-         rw_toptexturemid = linedef->flags & ML_DONTPEGTOP ? worldtop :
+         rw_toptexturemid = linedef->flags & ML_DONTPEGTOP ? worldtop + r_slab_ceil :
             backsector->ceilingheight+textureheight[sidedef->toptexture]-viewz;
          rw_toptexturemid += FixedMod(sidedef->rowoffset, textureheight[toptexture]);
       }
@@ -1707,7 +1707,7 @@ void R_StoreWallRange(const int start, const int stop)
       {
          bottomtexture = texturetranslation[sidedef->bottomtexture];
          bottomtexheight = (linedef->r_flags & RF_BOT_TILE) ? 0 : textureheight[bottomtexture] >> FRACBITS;
-         rw_bottomtexturemid = linedef->flags & ML_DONTPEGBOTTOM ? worldtop :
+         rw_bottomtexturemid = linedef->flags & ML_DONTPEGBOTTOM ? worldtop + r_slab_ceil :
             worldlow;
          rw_bottomtexturemid += FixedMod(sidedef->rowoffset, textureheight[bottomtexture]);
       }
@@ -1724,7 +1724,8 @@ void R_StoreWallRange(const int start, const int stop)
    // calculate rw_offset (only needed for textured lines)
    segtextured = midtexture | toptexture | bottomtexture | maskedtexture;
 
-   if (segtextured)
+   /* so do the sides of the 3D floors behind it, drawn later */
+   if (segtextured || ffloorseg)
    {
       rw_offset = FixedMul (hyp, -finesine[offsetangle >>ANGLETOFINESHIFT]);
 

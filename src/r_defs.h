@@ -515,7 +515,7 @@ typedef struct visplane
   const secplane_t *slope;      /* tilted plane (NULL = horizontal) */
   fixed_t xoffs, yoffs;         // killough 2/28/98: Support scrolling flats
   byte modified;              // set when a seg actually writes a span here
-  byte translucent;           // 3D-floor water surface: blend 50/50 on draw
+  byte translucent;           // see-through 3D floor: blend 50/50 on draw; 2: water
   int skybox;                 /* per-sector 3D skybox index, or -1 (default) */
   byte wallglow;              /* a GLDEFS-glowing wall line pools onto this plane */
   int portal;                 /* stacked-sector portal id: 0 none, +(sec+1)

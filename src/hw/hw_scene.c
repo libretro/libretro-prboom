@@ -4298,10 +4298,8 @@ void HW_SceneThings(hw_ctx_t *c)
             }
          }
       }
-      /* the hue, added over the sprite through its own texture: the
-       * nearest a renderer that only multiplies a texture comes to the
-       * flat colour the software renderer adds */
-      if (shade && state != HW_ST_ADD && !hw_view.fullbright
+      /* the hue, one flat colour added over the whole of the sprite */
+      if (shade && !bright && state != HW_ST_ADD && !hw_view.fullbright
             && hue[0] + hue[1] + hue[2] > 0.01f)
       {
          if (HW_Alloc(c, HW_TEXREF(HW_TK_HANDLE, ti->handle),
@@ -4313,6 +4311,7 @@ void HW_SceneThings(hw_ctx_t *c)
             for (i = 0; i < 4; i++)
             {
                float g;
+               t[i].mapped = HW_SHAPE;
                g = hue[0] > 1.0f ? 1.0f : hue[0];
                t[i].r = (unsigned char)(g * (float)hw_view.cm[0] + 0.5f);
                g = hue[1] > 1.0f ? 1.0f : hue[1];

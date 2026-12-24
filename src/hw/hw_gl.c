@@ -60,6 +60,8 @@ typedef void         *GLsync;
 #define GL_DITHER 0x0BD0
 #define GL_BLEND 0x0BE2
 #define GL_SCISSOR_TEST 0x0C11
+#define GL_FUNC_ADD 0x8006
+#define GL_MAX 0x8008
 #define GL_UNPACK_ALIGNMENT 0x0CF5
 #define GL_TEXTURE_2D 0x0DE1
 #define GL_UNSIGNED_BYTE 0x1401
@@ -212,10 +214,16 @@ static const char *const glsl_fs[] =
    "   float a = t.a * v_color.a;\n",
    "   if (a < u_params.x)\n",
    "      discard;\n",
-   "   vec3 c = mix(t.rgb, m, v_light.w) * v_color.rgb;\n",
+   "   vec3 c = mix(t.rgb, m, v_light.w);\n",
+   "   if (abs(v_light.w - 0.5) < 0.25)\n",
+   "      c = vec3(1.0);\n",
+   "   c *= v_color.rgb;\n",
    "#ifdef HDR\n",
    "   if (v_light.y > 0.5 && abs(v_light.x - 1.0) < 0.5)\n",
+   "   {\n",
    "      c *= u_glow;\n",
+   "      a *= 1.0078125;\n",
+   "   }\n",
    "#endif\n",
    "   FRAG = vec4(c, a);\n",
    "}\n",
@@ -239,7 +247,8 @@ static const char *const glsl_encode_fs[] =
    "uniform mat4 u_grade;\n",
    "void main()\n",
    "{\n",
-   "   vec3 c = pow(max(texelFetch(u_scene, ivec2(gl_FragCoord.xy), 0).rgb, vec3(0.0)), vec3(2.4)) * u_grade[0].w;\n",
+   "   vec4 s = texelFetch(u_scene, ivec2(gl_FragCoord.xy), 0);\n",
+   "   vec3 c = pow(clamp(s.rgb, vec3(0.0), vec3(s.a > 1.00390625 ? 100.0 : 1.0)), vec3(2.4)) * u_grade[0].w;\n",
    "   vec3 l = u_grade[0].xyz * c.r + u_grade[1].xyz * c.g + u_grade[2].xyz * c.b;\n",
    "   vec3 over = max(l - vec3(u_grade[1].w), vec3(0.0));\n",
    "   l = max(min(l, vec3(u_grade[1].w)) + u_grade[2].w * (vec3(1.0) - exp(-over / u_grade[2].w)), vec3(0.0));\n",
@@ -296,6 +305,10 @@ static const char *const arb_fs[] =
    "MAD l.x, t.x, 0.99609375, 0.001953125;\n",
    "TEX m, l, texture[1], 2D;\n",
    "LRP t.rgb, fragment.texcoord[1].w, m, t;\n",
+   "SUB l.x, fragment.texcoord[1].w, 0.5;\n",
+   "ABS l.x, l.x;\n",
+   "SUB l.x, l.x, 0.25;\n",
+   "CMP t.rgb, l.x, 1.0, t;\n",
    "MUL result.color.rgb, t, fragment.color;\n",
    "MOV result.color.a, t.a;\n",
    "END\n",
@@ -643,7 +656,7 @@ static int gl_init(void)
       return 0;
    gl.core = (gl.mode == HW_R_ES3 || gl.mode == HW_R_ES31);
    if (hw_hdr && (gl.es || !gl.core || !qglGenFramebuffers || !qglFramebufferRenderbuffer
-            || !qglRenderbufferStorage || !qglDrawArrays))
+            || !qglRenderbufferStorage || !qglDrawArrays || !qglBlendEquationSeparate))
    {
       hw_log("prboom: this context cannot draw HDR\n");
       return 0;
@@ -850,6 +863,8 @@ static void gl_set_state(int state)
    {
       qglEnable(GL_BLEND);
       qglBlendFunc(GL_SRC_ALPHA, state == HW_ST_ADD ? GL_ONE : GL_ONE_MINUS_SRC_ALPHA);
+      if (hw_hdr)
+         qglBlendEquationSeparate(GL_FUNC_ADD, GL_MAX);   /* what glows stays marked */
    }
    else
       qglDisable(GL_BLEND);
@@ -1132,6 +1147,8 @@ static void gl_frame_end(const hw_frame_t *f)
       qglCopyTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 0, 0, (GLsizei)f->width, (GLsizei)f->height);
    }
 
+   if (hw_hdr)
+      qglBlendEquationSeparate(GL_FUNC_ADD, GL_FUNC_ADD);
    if (hw_hdr && !f->unseen)
       gl_encode(f);
 

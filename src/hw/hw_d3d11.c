@@ -242,7 +242,7 @@ static int dx11_init(void)
       bl.RenderTarget[0].BlendOp = D3D11_BLEND_OP_ADD;
       bl.RenderTarget[0].SrcBlendAlpha = D3D11_BLEND_ONE;
       bl.RenderTarget[0].DestBlendAlpha = D3D11_BLEND_ONE;
-      bl.RenderTarget[0].BlendOpAlpha = D3D11_BLEND_OP_ADD;
+      bl.RenderTarget[0].BlendOpAlpha = hw_hdr ? D3D11_BLEND_OP_MAX : D3D11_BLEND_OP_ADD;   /* what glows stays marked */
       if (i == 1 || i == 2)
       {
          bl.RenderTarget[0].BlendEnable = TRUE;

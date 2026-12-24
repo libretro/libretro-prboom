@@ -48,6 +48,9 @@ typedef struct hw_prim
  * and in HDR above white.  The vertices have it as a light level of 1,
  * which means nothing to what is bright and else never occurs. */
 #define HW_GLOWS 2
+/* hw_vertex_t.mapped of what is drawn in one colour through a texture's
+ * holes; OpenGL 1.x multiplies the texture all the same */
+#define HW_SHAPE 128
 /* the distance the weapon is lit for: level 240 - 4 n is row n there */
 #define HW_PSP_AHEAD 2560.0f
 #define HW_IN_STORE 0x80000000u  /* in hw_prim_t.first: of the store */

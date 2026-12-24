@@ -69,6 +69,7 @@ GLF(void, glUniform1f, (GLint, GLfloat))
 GLF(void, glEnableVertexAttribArray, (GLuint))
 GLF(void, glDisableVertexAttribArray, (GLuint))
 GLF(void, glVertexAttribPointer, (GLuint, GLint, GLenum, GLboolean, GLsizei, const void *))
+GLF(void, glBlendEquationSeparate, (GLenum, GLenum))
 /* 3.0 */
 GLF(void, glBindFramebuffer, (GLenum, GLuint))
 GLF(void, glGenFramebuffers, (GLsizei, GLuint *))

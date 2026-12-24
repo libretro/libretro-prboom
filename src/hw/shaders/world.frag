@@ -37,11 +37,17 @@ void main()
    float a = t.a * v_color.a;
    if (a < u.params.x)
       discard;
-   vec3 c = mix(t.rgb, m, v_light.w) * v_color.rgb;
+   vec3 c = mix(t.rgb, m, v_light.w);
+   if (abs(v_light.w - 0.5) < 0.25)
+      c = vec3(1.0);          /* its shape alone (HW_SHAPE) */
+   c *= v_color.rgb;
 #ifdef HDR
    /* bright with a light level of 1, which nothing else has (HW_GLOWS) */
    if (v_light.y > 0.5 && abs(v_light.x - 1.0) < 0.5)
+   {
       c *= u.hdr.x;
+      a *= 1.0078125;         /* lets encode.frag know */
+   }
 #endif
    o_color = vec4(c, a);
 }

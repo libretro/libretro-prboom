@@ -42,8 +42,10 @@ LONG      ?= 2032
 LONG_DUMP ?= 1260,1400,1540,1890,2030
 # with a light on the player, the monsters and their shots: without the
 # lights drawn the frames are 105 and 155 per mille away from software's,
-# with them 69 at most, and that is a monster's sprite seen close
-LIGHT_FAR ?= 85
+# with their hue put through a sprite's own texture 66, as OpenGL 1.x
+# still does, and with it flat over the sprite 8 at most
+LIGHT_FAR     ?= 12
+LIGHT_FAR_GL1 ?= 85
 # with floors, ceilings and wall textures that glow: without the glow
 # drawn the first frame is 85 per mille away from software's, with it 3
 # at most.  A pool on a ledge seen edge-on is a row of bright pixels
@@ -209,9 +211,10 @@ check: all
 	   prboom-renderer=software >/dev/null 2>check.log \
 	   || { cat check.log; echo "FAILED: software reference, dynamic lights"; exit 1; }; \
 	for r in gl1 arb2 es2 es3 es31 vulkan; do \
+	   [ $$r = gl1 ] && x=$(LIGHT_FAR_GL1) || x=$(LIGHT_FAR); \
 	   VK_ICD_FILENAMES=$(LVP) ./hw_host $(CORE) check_lights.m3u frames=$(LONG) dump=$(LONG_DUMP) out=check_lcmp \
 	      $(SAME) prboom-renderer=$$r prboom-render_threads=4 misses=0 \
-	      against=check_lsw bar=0 far=$(LIGHT_FAR) holes=8 2>check.log >check_cmp.txt \
+	      against=check_lsw bar=0 far=$$x holes=8 2>check.log >check_cmp.txt \
 	      || { grep '^against' check_cmp.txt; cat check.log; echo "FAILED: $$r against the software renderer, dynamic lights"; exit 1; }; \
 	   grep -c '^against' check_cmp.txt | grep -q '^5$$' || { echo "FAILED: $$r compared too few frames"; exit 1; }; \
 	done; \
@@ -386,6 +389,7 @@ D3DHOST     = $(D3DWINE) frames=$(D3D_FRAMES) dump=$(D3D_DUMP)
 D3DLIGHT    = $(WINE) wine hw_host_d3d.exe $(DLL)
 D3DDIM_ARGS  ?= check_dim.m3u frames=602 dump=420,600 solid=5 shade=75
 D3DCMAP_ARGS ?= check_cmap.m3u frames=802 dump=600,800 solid=40
+D3DLIGHTS_ARGS ?= check_lights.m3u frames=2032 dump=1890,2030 far=$(LIGHT_FAR)
 D3DHDR_ARGS  ?= frames=902 dump=700,900 hdr=4 prboom-hdr_emissive=8x
 D3DMELT     = $(D3DWINE) frames=$(MELT_FRAMES) dump=$(MELT_DUMP) press=$(MELT_PRESS)
 
@@ -402,10 +406,11 @@ check-d3d: hw_host_d3d.exe
 	   || { cat check.log; echo "FAILED: software reference under Wine"; exit 1; }; \
 	$(D3DMELT) out=check_dmsw prboom-renderer=software >check_cmp.txt 2>check.log \
 	   || { cat check.log; echo "FAILED: software reference under Wine, the melt"; exit 1; }; \
-	for m in dim cmap; do \
-	   $(WINE) wine hw_host_d3d.exe mk$$m=$(IWAD)=check_$$m.wad 2>check.log; \
+	for m in dim cmap lights; do \
+	   [ $$m = lights ] && x=check_lights.wad || x=$(IWAD)=check_$$m.wad; \
+	   $(WINE) wine hw_host_d3d.exe mk$$m=$$x 2>check.log; \
 	   printf '%s\n%s\n' "$(IWAD)" check_$$m.wad > check_$$m.m3u; \
-	   [ $$m = dim ] && x="$(D3DDIM_ARGS)" || x="$(D3DCMAP_ARGS)"; \
+	   case $$m in dim) x="$(D3DDIM_ARGS)";; cmap) x="$(D3DCMAP_ARGS)";; *) x="$(D3DLIGHTS_ARGS)";; esac; \
 	   $(D3DLIGHT) $$x $(SAME) out=check_d$$m prboom-renderer=software >check_cmp.txt 2>check.log \
 	      || { cat check.log; echo "FAILED: software reference under Wine, $$m"; exit 1; }; \
 	done; \
@@ -427,8 +432,8 @@ check-d3d: hw_host_d3d.exe
 	   $(D3DMELT) out=check_dmcmp prboom-renderer=$$r misses=0 against=check_dmsw bar=0 far=$(MELT_FAR) \
 	      >check_cmp.txt 2>check.log \
 	      || { grep '^against' check_cmp.txt; cat check.log; echo "FAILED: $$r, the melt"; exit 1; }; \
-	   for m in dim cmap; do \
-	      [ $$m = dim ] && x="$(D3DDIM_ARGS)" || x="$(D3DCMAP_ARGS)"; \
+	   for m in dim cmap lights; do \
+	      case $$m in dim) x="$(D3DDIM_ARGS)";; cmap) x="$(D3DCMAP_ARGS)";; *) x="$(D3DLIGHTS_ARGS)";; esac; \
 	      $(D3DLIGHT) $$x $(SAME) out=check_dicmp prboom-renderer=$$r misses=0 against=check_d$$m bar=0 \
 	         >check_cmp.txt 2>check.log \
 	         || { grep '^against' check_cmp.txt; cat check.log; echo "FAILED: $$r, $$m"; exit 1; }; \

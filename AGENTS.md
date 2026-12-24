@@ -188,9 +188,10 @@ a wall or a plane a light reaches is drawn again over it, added, with
 the surface's texture and, in the vertex colours, the brightness the
 raised light level is worth; a coloured light's hue goes on once more
 untextured. The patch is cut into squares so the colours follow the
-falloff. No renderer knows of it. A sprite takes the boost and the hue
-through its own texture, which is paler than the flat colour software
-adds.
+falloff. No renderer knows of it. A sprite takes the boost, and the hue as
+one flat colour over all of it (`HW_SHAPE`: the texture's holes and the
+vertex's colour), but for a full-bright one, as in software. OpenGL 1.x
+has no such thing and puts the hue through the texture.
 
 GLDEFS glow goes the same way (`hw_glow_wall`, `hw_glow_plane`): a
 glowing flat's fade up the walls of its sector and a glowing wall's
@@ -229,7 +230,9 @@ HDR10 (`hw_hdr`, set as the pixel format is negotiated and only for a
 renderer `HW_CanHDR` names): the scene is drawn in the same gamma-coded
 colour as ever, but into half floats, where 1 is paper white and what
 glows goes above it (`HW_GLOWS`: a vertex lit so is multiplied by
-`hw_frame_t.glow`). One pass over the finished frame, `encode.frag`, is
+`hw_frame_t.glow`). It leaves an alpha a little above 1, which blending
+keeps (its alpha takes the greater), and all else ends at paper white,
+however many lights fall on it. One pass over the finished frame, `encode.frag`, is
 software's `VID_EncodeHDR10`: colour boost, roll-off, PQ. The frontend is
 handed that pass's 10-bit image. The 2D layer stays 24-bit, so
 `vid_mode` is `VID_MODE8888` while such a renderer draws; `hw_surface`

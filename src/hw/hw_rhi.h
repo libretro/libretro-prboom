@@ -24,7 +24,8 @@ typedef struct hw_vertex
    unsigned char r, g, b, a;
    unsigned char light, bright;
    unsigned char further;   /* map units its light falls off by, on top of its distance */
-   unsigned char mapped;    /* 255: its texture is palette numbers, for the light table */
+   unsigned char mapped;    /* 255: its texture is palette numbers, for the light table;
+                             * HW_SHAPE: only the texture's shape counts, in the vertex's colour */
 } hw_vertex_t;
 
 enum hw_state

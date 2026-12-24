@@ -332,7 +332,7 @@ static int dx12_pso(int which)
    d.BlendState.RenderTarget[0].BlendOp = D3D12_BLEND_OP_ADD;
    d.BlendState.RenderTarget[0].SrcBlendAlpha = D3D12_BLEND_ONE;
    d.BlendState.RenderTarget[0].DestBlendAlpha = D3D12_BLEND_ONE;
-   d.BlendState.RenderTarget[0].BlendOpAlpha = D3D12_BLEND_OP_ADD;
+   d.BlendState.RenderTarget[0].BlendOpAlpha = hw_hdr ? D3D12_BLEND_OP_MAX : D3D12_BLEND_OP_ADD;   /* what glows stays marked */
    d.BlendState.RenderTarget[0].LogicOp = D3D12_LOGIC_OP_NOOP;
    if (blend)
    {

@@ -489,7 +489,7 @@ static int vk_pipeline(int which, VkShaderModule vs, VkShaderModule fs)
       att.colorBlendOp = VK_BLEND_OP_ADD;
       att.srcAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
       att.dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
-      att.alphaBlendOp = VK_BLEND_OP_ADD;
+      att.alphaBlendOp = hw_hdr ? VK_BLEND_OP_MAX : VK_BLEND_OP_ADD;   /* what glows stays marked */
    }
    memset(&cb, 0, sizeof(cb));
    cb.sType = VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO;

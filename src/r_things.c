@@ -1125,6 +1125,7 @@ static void R_DrawVisSprite(vissprite_t *vis, int x1, int x2)
   fixed_t  frac;
   const rpatch_t *patch;
   const uint8_t  *sprmask;
+  const uint8_t  *xlat = NULL;
   R_DrawColumn_f colfunc;
   draw_column_vars_t dcvars;
   enum draw_filter_type_e filter;
@@ -1182,12 +1183,12 @@ static void R_DrawVisSprite(vissprite_t *vis, int x1, int x2)
        * unset vissprite slot can never feed a wild pointer to the column
        * drawer. */
       colfunc = R_GetDrawColumnFunc(RDC_PIPELINE_TRANSLATED, filter, filterz);
-      dcvars.translation = vis->xlat;
+      dcvars.translation = xlat = vis->xlat;
     }
     else if (vis->mobjflags & MF_TRANSLATION)
     {
       colfunc = R_GetDrawColumnFunc(RDC_PIPELINE_TRANSLATED, filter, filterz);
-      dcvars.translation = translationtables - 256 +
+      dcvars.translation = xlat = translationtables - 256 +
         ((vis->mobjflags & MF_TRANSLATION) >> (MF_TRANSSHIFT-8) );
     }
     else
@@ -1213,8 +1214,10 @@ static void R_DrawVisSprite(vissprite_t *vis, int x1, int x2)
     /* Opaque + point + square edges takes the direct path; the raven
      * shadow modes blend in the column flushers even on the standard
      * pipeline, so they stay on the machinery along with fuzz,
-     * translated, filtered, and sloped-edge sprites. */
-    int run_cls = R_WallColumnKernelClass(colfunc);
+     * filtered, and sloped-edge sprites.  A translated one has its
+     * translation put into the colour table. */
+    int run_cls = R_WallColumnKernelClass(xlat
+        ? R_GetDrawColumnFunc(RDC_PIPELINE_STANDARD, filter, filterz) : colfunc);
 
     if ((run_cls == 1 || run_cls == 2) &&
         !sprmask &&
@@ -1234,7 +1237,22 @@ static void R_DrawVisSprite(vissprite_t *vis, int x1, int x2)
       uint32_t tinted_lutTC[256];
       /* the table below is not the colormap's own: no column may go through
        * the batcher, which draws with that */
-      int own_lut = (vis->tint_r | vis->tint_g | vis->tint_b) != 0;
+      int tinted = (vis->tint_r | vis->tint_g | vis->tint_b) != 0;
+      int own_lut = tinted;
+
+      if (xlat)
+      {
+         int i;
+         if (tc)
+            for (i = 0; i < 256; i++)
+               tinted_lutTC[i] = lutTC[xlat[i]];
+         else
+            for (i = 0; i < 256; i++)
+               tinted_lut[i] = lut[xlat[i]];
+         lut = tc ? NULL : tinted_lut;
+         lutTC = tc ? tinted_lutTC : NULL;
+         own_lut = 1;
+      }
 
       /* Coloured light: tint the composed LUT once for the whole sprite, then
        * route every column through the direct writer so only opaque texels
@@ -1257,7 +1275,7 @@ static void R_DrawVisSprite(vissprite_t *vis, int x1, int x2)
          lutTC = tinted_lutTC;
          own_lut = 1;
       }
-      else if (own_lut)
+      else if (tinted)
       {
          if (tc)
          {

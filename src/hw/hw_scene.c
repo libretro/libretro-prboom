@@ -1818,9 +1818,9 @@ void HW_SceneLevel(void)
  * for it.  A 3D floor's shape and look are those of its control sector
  * and count for the sectors it is in, and deep water is what
  * R_FakeFlat makes of it, seen from where the view is: above it, under
- * it or over the ceiling.  Portals and polyobjects are not kept, nor is anything on a frame whose vertices carry more than
- * the level: a gun's flash, a colormap.  Dynamic lights and what
- * glows draw the kept vertices again. */
+ * it or over the ceiling.  Portals and polyobjects are not kept, nor is
+ * anything on a frame whose vertices carry more than the level: a
+ * colormap.  Dynamic lights and what glows draw the kept vertices again. */
 typedef struct
 {
    fixed_t fh, ch, fx, fy, cx, cy;

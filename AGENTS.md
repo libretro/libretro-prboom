@@ -101,8 +101,9 @@ Doom.
   have changed every row. Anything that writes `screens[0]` directly
   during plain play must call `V_MarkAll`, or its pixels never reach the
   screen. The status bar is drawn by its delta path on plain frames.
-  A row is converted, compared and stored in one pass
-  (`hw_overlay_row`), and the layer is drawn over the frame only where a
+  A row is first compared as the software screen has it
+  (`hw_overlay_look`), and only the part that differs is made into texels
+  (`hw_overlay_row`); the layer is drawn over the frame only where a
   row has something on it (`hw_overlay_draw`): a view with nothing over
   it costs the GPU no blended pixel. The core reports the rows drawn and
   `tests/hw_host` holds them down (`drawn=`).
@@ -133,7 +134,7 @@ Doom.
   segs). **Anything new that `hw_seg`, `hw_wall` or `hw_plane` reads must
   be in those counts**, or turn the store off (`HW_KeepBegin`) or the
   subsector away (`odd`), as portals,
-  polyobjects, a gun's flash and colormaps do. A
+  polyobjects and colormaps do. A
   frame writes the store only by copies from its own stream, made on the
   GPU after its draws, so no frame in flight sees it change and nothing
   waits. The lane draws the demos with and without it and the frames must

@@ -76,6 +76,9 @@ static unsigned *frame_i;
 static int frame_started, frame_ok;
 static hw_frame_t frame;
 static unsigned overlay_tex, overlay_w, overlay_h;
+static unsigned char *overlay_held;     /* the software screen's rows overlay_rgba was made of */
+static unsigned overlay_bytes;
+static unsigned char overlay_row[MAX_SCREENHEIGHT];   /* 0: not held, else HW_ROW_HELD, _DRAWN */
 static uint32_t *overlay_rgba;     /* the texture's texels, bytes R,G,B,A */
 /* a 16-bit pixel's channels as the bytes of a texel */
 static uint32_t overlay_r5[32], overlay_g6[64], overlay_b5[32];
@@ -240,6 +243,8 @@ static int hw_set_capacity(unsigned nv, unsigned nstore)
 static void hw_overlay_free(void)
 {
    free(overlay_rgba);
+   free(overlay_held);
+   overlay_held = NULL;
    overlay_rgba = NULL;
    overlay_tex  = 0;
    overlay_w = overlay_h = 0;
@@ -952,6 +957,7 @@ static void hw_quad2d(unsigned texref, float x0, float y0, float x1, float y1,
 #endif
 #define HW_ROW_DRAWN   1u   /* something but the key is on the row */
 #define HW_ROW_CHANGED 2u   /* its texels are not what they were */
+#define HW_ROW_HELD    4u
 
 static void hw_overlay_tables(void)
 {
@@ -1003,6 +1009,35 @@ static unsigned hw_overlay_row(uint32_t *d, const void *src, unsigned w)
    return (drawn ? HW_ROW_DRAWN : 0) | (diff ? HW_ROW_CHANGED : 0);
 }
 
+/* A row that may have been written.  Most were with what was there
+ * before, a status bar above all: those are found by their own pixels,
+ * and of the others only the part that differs is made again. */
+static unsigned hw_overlay_look(unsigned y, const unsigned char *src)
+{
+   size_t bytes = (size_t)overlay_w * overlay_bytes;
+   unsigned char *held = overlay_held + (size_t)y * bytes;
+   uint32_t *d = overlay_rgba + (size_t)y * overlay_w;
+   size_t lo = 0, hi = bytes;
+   unsigned x, got;
+   if (overlay_row[y])
+   {
+      if (!memcmp(held, src, bytes))
+         return overlay_row[y] & HW_ROW_DRAWN;
+      while (lo + 64 < hi && !memcmp(held + lo, src + lo, 64))
+         lo += 64;
+      while (hi > lo + 64 && !memcmp(held + hi - 64, src + hi - 64, 64))
+         hi -= 64;
+      /* the ends are whole pixels: hi may be off 64, but never off one */
+   }
+   memcpy(held + lo, src + lo, hi - lo);
+   x   = (unsigned)(lo / overlay_bytes);
+   got = hw_overlay_row(d + x, src + lo, (unsigned)((hi - lo) / overlay_bytes));
+   if (!(got & HW_ROW_DRAWN) && hi - lo < bytes)
+      got |= hw_overlay_row(d, src, overlay_w) & HW_ROW_DRAWN;
+   overlay_row[y] = (unsigned char)(HW_ROW_HELD | (got & HW_ROW_DRAWN));
+   return got;
+}
+
 /* The software screen as a texture.  Only the rows written since the last
  * frame are looked at (v_row_marks), and of those only the ones whose
  * pixels came out different are sent to the renderer; a frame of plain
@@ -1010,14 +1045,18 @@ static unsigned hw_overlay_row(uint32_t *d, const void *src, unsigned w)
 static void hw_overlay_update(const void *screen, unsigned w, unsigned h, unsigned pitch)
 {
    unsigned y, run0 = 0, run = 0;
-   if (!overlay_tex || overlay_w != w || overlay_h != h)
+   if (!overlay_tex || overlay_w != w || overlay_h != h || overlay_bytes != (unsigned)vid_pixelbytes)
    {
       hw_overlay_tables();
       free(overlay_rgba);
       overlay_rgba = (uint32_t *)calloc((size_t)w * h, sizeof(uint32_t));
+      free(overlay_held);
+      overlay_bytes = (unsigned)vid_pixelbytes;
+      overlay_held  = (unsigned char *)malloc((size_t)w * h * overlay_bytes);
+      memset(overlay_row, 0, sizeof(overlay_row));
       overlay_w = w;
       overlay_h = h;
-      overlay_tex = overlay_rgba
+      overlay_tex = overlay_rgba && overlay_held
          ? hw_be->tex_create(w, h, (const unsigned char *)overlay_rgba, 0) : 0;
       memset(overlay_unkeyed, 1, sizeof(overlay_unkeyed));
       V_MarkAll();
@@ -1032,8 +1071,7 @@ static void hw_overlay_update(const void *screen, unsigned w, unsigned h, unsign
       if (v_row_marks[y])
       {
          v_row_marks[y]     = 0;
-         got = hw_overlay_row(overlay_rgba + (size_t)y * w,
-               (const unsigned char *)screen + (size_t)y * pitch, w);
+         got = hw_overlay_look(y, (const unsigned char *)screen + (size_t)y * pitch);
          overlay_unkeyed[y] = (unsigned char)(got & HW_ROW_DRAWN);
       }
       if (got & HW_ROW_CHANGED)

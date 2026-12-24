@@ -36,6 +36,7 @@ typedef struct hw_prim
    unsigned char state;
    unsigned char view;
    float order;             /* translucent: distance; 2D: sequence */
+   unsigned key_hi, key_lo; /* where it sorts, made when the frame is gathered */
 } hw_prim_t;
 
 /* one per thread that builds: its slice of the frame's vertex stream */

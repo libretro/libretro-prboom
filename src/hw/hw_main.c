@@ -1040,37 +1040,49 @@ static void hw_prim_sort(const hw_prim_t **list, const hw_prim_t **spare, unsign
       memcpy((void *)list, (const void *)from, sizeof(list[0]) * n);
 }
 
+/* A float as a word that sorts as it does. */
+static unsigned hw_order_bits(float order)
+{
+   union { float f; unsigned u; } w;
+   w.f = order + 0.0f;        /* -0 is 0 */
+   return (w.u & 0x80000000u) ? ~w.u : w.u | 0x80000000u;
+}
+
+/* Where a prim sorts, in two words: the sky first, then the skybox
+ * scene whole, then the view's opaque part, each portal's scene and its
+ * window's seal, what the view blends over them all, and the 2D layer;
+ * in each of those by state, and then what is blended from the back,
+ * the 2D layer and the sky as they were drawn, and the rest by view and
+ * texture. */
+static void hw_prim_key(hw_prim_t *p)
+{
+   unsigned hi = ((unsigned)hw_prim_rank(p) << 16) | ((unsigned)p->state << 8);
+   switch (p->state)
+   {
+      case HW_ST_TRANS:
+      case HW_ST_ADD:
+         p->key_lo = ~hw_order_bits(p->order);
+         break;
+      case HW_ST_2D:
+      case HW_ST_SKYBG:
+         p->key_lo = hw_order_bits(p->order);
+         break;
+      default:
+         hi |= p->view;
+         p->key_lo = p->texref;
+         break;
+   }
+   p->key_hi = hi;
+}
+
 static int hw_prim_cmp(const void *pa, const void *pb)
 {
    const hw_prim_t *a = *(const hw_prim_t * const *)pa;
    const hw_prim_t *b = *(const hw_prim_t * const *)pb;
-   /* the sky first, then the skybox scene whole, then the view's opaque
-    * part, each portal's scene and its window's seal, what the view
-    * blends over them all, and the 2D layer */
-   int ra = hw_prim_rank(a), rb = hw_prim_rank(b);
-   if (ra != rb)
-      return ra - rb;
-   if (a->state != b->state)
-      return (int)a->state - (int)b->state;
-   switch (a->state)
-   {
-      case HW_ST_TRANS:
-      case HW_ST_ADD:
-         if (a->order != b->order)
-            return a->order > b->order ? -1 : 1;
-         break;
-      case HW_ST_2D:
-      case HW_ST_SKYBG:
-         if (a->order != b->order)
-            return a->order < b->order ? -1 : 1;
-         break;
-      default:
-         if (a->view != b->view)
-            return (int)a->view - (int)b->view;
-         if (a->texref != b->texref)
-            return a->texref < b->texref ? -1 : 1;
-         break;
-   }
+   if (a->key_hi != b->key_hi)
+      return a->key_hi < b->key_hi ? -1 : 1;
+   if (a->key_lo != b->key_lo)
+      return a->key_lo < b->key_lo ? -1 : 1;
    return a->first < b->first ? -1 : a->first > b->first ? 1 : 0;
 }
 
@@ -1134,7 +1146,10 @@ int HW_FinishFrame(const void *screen, unsigned width, unsigned height,
    {
       unsigned k;
       for (k = 0; k < ctx[i].nprims; k++)
+      {
+         hw_prim_key(&ctx[i].prims[k]);
          prim_sorted[n++] = &ctx[i].prims[k];
+      }
       hw_stream_spills += ctx[i].spills;
       if (ctx[i].vcount)
       {

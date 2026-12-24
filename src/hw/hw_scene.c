@@ -1805,9 +1805,31 @@ static int clip_visible(unsigned from, unsigned to)
 
 static unsigned hw_angle(fixed_t x, fixed_t y)
 {
-   double a = atan2((double)y - (double)viewy, (double)x - (double)viewx);
-   if (a < 0.0)
-      a += 2.0 * M_PI;
+   /* Not the angle but near it, within a quarter of a degree: all that
+    * is asked of it is that it grows as the angle does, with no step,
+    * and that the way back is half a turn on.  The eighth of a turn
+    * about an axis is the line z (pi/4 + 0.273 (1 - |z|)), z the lesser
+    * of the two over the greater, and the other seven are it turned. */
+   double dx = (double)x - (double)viewx, dy = (double)y - (double)viewy;
+   double ax = dx < 0.0 ? -dx : dx, ay = dy < 0.0 ? -dy : dy, a, z;
+   if (ax == 0.0 && ay == 0.0)
+      return 0;
+   if (ax >= ay)
+   {
+      z = ay / ax;
+      a = z * (0.25 * M_PI + 0.273 * (1.0 - z));
+   }
+   else
+   {
+      z = ax / ay;
+      a = 0.5 * M_PI - z * (0.25 * M_PI + 0.273 * (1.0 - z));
+   }
+   if (dx < 0.0)
+      a = M_PI - a;
+   if (dy < 0.0)
+      a = 2.0 * M_PI - a;
+   if (a >= 2.0 * M_PI)
+      a = 0.0;
    return (unsigned)(a * (4294967296.0 / (2.0 * M_PI)));
 }
 
@@ -2098,9 +2120,18 @@ static void hw_put(hw_vertex_t *v, float x, float y, float z, float tu, float tv
    }
    v->x = x; v->y = y; v->z = z;
    v->u = tu; v->v = tv;
-   v->r = (unsigned char)((c * hw_view.cm[0] + 127) / 255);
-   v->g = (unsigned char)((c * hw_view.cm[1] + 127) / 255);
-   v->b = (unsigned char)((c * hw_view.cm[2] + 127) / 255);
+   if (c == 255)
+   {
+      v->r = (unsigned char)hw_view.cm[0];
+      v->g = (unsigned char)hw_view.cm[1];
+      v->b = (unsigned char)hw_view.cm[2];
+   }
+   else
+   {
+      v->r = (unsigned char)((c * hw_view.cm[0] + 127) / 255);
+      v->g = (unsigned char)((c * hw_view.cm[1] + 127) / 255);
+      v->b = (unsigned char)((c * hw_view.cm[2] + 127) / 255);
+   }
    v->a = (unsigned char)alpha;
    v->light  = (unsigned char)light;
    v->bright = (unsigned char)bright;

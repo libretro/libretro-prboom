@@ -1681,6 +1681,7 @@ int HW_FinishFrame(const void *screen, unsigned width, unsigned height,
 
    last_tex = 0;
    last_ref = ~0u;
+   frame.views = 0;
    for (i = 0, p = n ? prim_sorted[i++] : NULL; p;
          p = p->next ? p->next : i < n ? prim_sorted[i++] : NULL)
    {
@@ -1719,6 +1720,7 @@ int HW_FinishFrame(const void *screen, unsigned width, unsigned height,
          else
             last_tex = HW_TexHandle(p->texref);
          b = &batches[nb++];
+         frame.views |= 1u << p->view;
          b->tex   = last_tex;
          b->state = p->state;
          b->view  = p->view;

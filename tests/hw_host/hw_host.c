@@ -903,6 +903,179 @@ static int wad_from(char *arg, int maps)
    return 0;
 }
 
+/* mkyard=<path>: writes a PWAD whose E1M1 is a yard under the sky, seen
+ * from its west end, made of cells of a grid.  Around it are what
+ * software draws in ways of its own: to the south a hedge, a sector shut
+ * at 24 whose top is seen over an unpegged wall; next to it a wall as low
+ * as the sky with a tall building behind, which it hides; and to the
+ * north a niche with neither a step nor a lintel of texture.  The far
+ * end has a sky of its own, a line's upper texture (271).  The niche's
+ * floor is a wall texture, its walls one 72 wide, and a barrel before it
+ * is in a frame it has no picture for. */
+#define YARD_X 4
+#define YARD_Y 4
+static const short yard_x[YARD_X + 1] = { 0, 256, 384, 512, 640 };
+static const short yard_y[YARD_Y + 1] = { 0, 96, 192, 288, 384 };
+/* each cell's sector: 0 the yard, 1 the hedge, 2 the building, 3 the niche,
+ * 4 the far end */
+static const signed char yard_cell[YARD_X][YARD_Y] = {
+   { 0, 0, 0, 0 }, { 1, -1, 0, 3 }, { -1, 2, 0, -1 }, { -1, -1, 4, -1 } };
+static struct
+{
+   unsigned char node[4096];
+   int n, nodes, subs, leaf[YARD_X * YARD_Y], seg[YARD_X][YARD_Y];
+} yard;
+
+static void yard_put(uint32_t v, int bytes)
+{
+   memcpy(yard.node + yard.n, &v, (size_t)bytes);
+   yard.n += bytes;
+}
+
+/* The cells of a rectangle as a tree: -1 it has none, a subsector (made
+ * when `make` is 0) with the top bit set, or a node. */
+static int64_t yard_tree(int x0, int y0, int x1, int y1, int make)
+{
+   int64_t a, b;
+   int across = x1 - x0 >= y1 - y0, at = across ? (x0 + x1) / 2 : (y0 + y1) / 2, i;
+   if (x1 - x0 == 1 && y1 - y0 == 1)
+   {
+      if (yard_cell[x0][y0] < 0)
+         return -1;
+      if (!make)
+      {
+         yard.leaf[yard.subs]  = x0 * YARD_Y + y0;
+         yard.seg[x0][y0]      = yard.subs++ * 4;
+      }
+      return 0x80000000u | (uint32_t)(yard.seg[x0][y0] / 4);
+   }
+   /* the right of a line going north is east, of one going east south */
+   a = across ? yard_tree(at, y0, x1, y1, make) : yard_tree(x0, y0, x1, at, make);
+   b = across ? yard_tree(x0, y0, at, y1, make) : yard_tree(x0, at, x1, y1, make);
+   if (a < 0 || b < 0)
+      return a < 0 ? b : a;
+   if (make)
+   {
+      yard_put((uint32_t)(across ? yard_x[at] : 0), 2);
+      yard_put((uint32_t)(across ? 0 : yard_y[at]), 2);
+      yard_put((uint32_t)(across ? 0 : 640), 2);
+      yard_put((uint32_t)(across ? 384 : 0), 2);
+      for (i = 0; i < 2; i++)
+      {
+         yard_put((uint32_t)yard_y[across || i ? y1 : at], 2);
+         yard_put((uint32_t)yard_y[!across && i ? at : y0], 2);
+         yard_put((uint32_t)yard_x[across && !i ? at : x0], 2);
+         yard_put((uint32_t)yard_x[across && i ? at : x1], 2);
+      }
+      yard_put((uint32_t)a, 4);
+      yard_put((uint32_t)b, 4);
+   }
+   return yard.nodes++;
+}
+
+static int make_yard(const char *path)
+{
+   static const char *const names[5] = { "E1M1", "TEXTMAP", "ZNODES", "ENDMAP", "DEHACKED" };
+   static const char deh[] = "Patch File for DeHackEd v3.0\n\nDoom version = 19\nPatch format = 6\n\n"
+      "Frame 806\nSprite subnumber = 7\n\nFrame 807\nSprite subnumber = 7\n";
+   /* a cell's sides clockwise from the west: the neighbour, the corners */
+   static const int dir[4][6] = {
+      { -1, 0, 0, 0, 0, 1 }, { 0, 1, 0, 1, 1, 1 }, { 1, 0, 1, 1, 1, 0 }, { 0, -1, 1, 0, 0, 0 } };
+   static char map[32768];
+   int side[YARD_X * YARD_Y * 4], line[YARD_X * YARD_Y * 4], lines = 0, sides = 0, m = 0, i, k;
+   uint32_t len[5], pos = 12, v;
+   unsigned char ent[16];
+   FILE *f = fopen(path, "wb");
+   if (!f)
+      return 2;
+   memset(&yard, 0, sizeof(yard));
+   yard_tree(0, 0, YARD_X, YARD_Y, 0);
+   k = yard.nodes;
+   yard.nodes = 0;
+   m += sprintf(map + m, "namespace = \"doom\";\n"
+         "thing { x = 48.0; y = 240.0; angle = 0; type = 1; skill1 = true; skill2 = true; "
+         "skill3 = true; skill4 = true; skill5 = true; single = true; }\n"
+         "thing { x = 200.0; y = 300.0; angle = 0; type = 2035; skill1 = true; skill2 = true; "
+         "skill3 = true; skill4 = true; skill5 = true; single = true; }\n"
+         "sector { heightfloor = 0; heightceiling = 88; texturefloor = \"FLOOR4_8\"; "
+         "textureceiling = \"F_SKY1\"; lightlevel = 200; }\n"
+         "sector { heightfloor = 24; heightceiling = 24; texturefloor = \"FLOOR5_2\"; "
+         "textureceiling = \"F_SKY1\"; lightlevel = 200; }\n"
+         "sector { heightfloor = 0; heightceiling = 512; texturefloor = \"FLOOR4_8\"; "
+         "textureceiling = \"F_SKY1\"; lightlevel = 200; }\n"
+         "sector { heightfloor = 24; heightceiling = 72; texturefloor = \"STARTAN2\"; "
+         "textureceiling = \"CEIL3_5\"; lightlevel = 200; }\n"
+         "sector { heightfloor = 0; heightceiling = 88; texturefloor = \"FLOOR4_8\"; "
+         "textureceiling = \"F_SKY1\"; lightlevel = 200; id = 9; }\n");
+   for (i = 0; i <= YARD_X; i++)
+   {
+      int j;
+      for (j = 0; j <= YARD_Y; j++)
+         m += sprintf(map + m, "vertex { x = %d.0; y = %d.0; }\n", yard_x[i], yard_y[j]);
+   }
+   memcpy(yard.node, "XGLN", 4);
+   yard.n = 4;
+   yard_put((YARD_X + 1) * (YARD_Y + 1), 4);
+   yard_put(0, 4);
+   yard_put((uint32_t)yard.subs, 4);
+   for (i = 0; i < yard.subs; i++)
+      yard_put(4, 4);
+   yard_put((uint32_t)yard.subs * 4, 4);
+   for (i = 0; i < yard.subs * 4; i++)
+   {
+      int x = yard.leaf[i / 4] / YARD_Y, y = yard.leaf[i / 4] % YARD_Y, sec = yard_cell[x][y];
+      const int *d = dir[i & 3];
+      int nx = x + d[0], ny = y + d[1], back = -1, other = -1;
+      int v1 = (x + d[2]) * (YARD_Y + 1) + y + d[3], v2 = (x + d[4]) * (YARD_Y + 1) + y + d[5];
+      if (nx >= 0 && nx < YARD_X && ny >= 0 && ny < YARD_Y && yard_cell[nx][ny] >= 0)
+      {
+         back  = yard_cell[nx][ny];
+         other = yard.seg[nx][ny] + ((i + 2) & 3);
+      }
+      side[i] = sides++;
+      m += sprintf(map + m, "sidedef { sector = %d;%s%s%s }\n", sec, i ? "" : " texturetop = \"STARTAN2\";",
+            back < 0 ? sec == 2 ? " texturemiddle = \"BROWN96\";" : sec == 3 ? " texturemiddle = \"SAW2\";" : " texturemiddle = \"STARTAN2\";" : "",
+            back == 1 ? " texturebottom = \"STARTAN2\";" : "");
+      if (other >= 0 && other < i)
+         line[i] = line[other];
+      else
+         line[i] = lines++;
+      yard_put((uint32_t)v1, 4);
+      yard_put((uint32_t)other, 4);
+      yard_put((uint32_t)line[i], 2);
+      yard_put(other >= 0 && other < i, 1);
+      if (line[i] == lines - 1 && !(other >= 0 && other < i))
+      {
+         m += sprintf(map + m, "linedef { v1 = %d; v2 = %d; sidefront = %d; ", v1, v2, side[i]);
+         if (other >= 0)
+            m += sprintf(map + m, "sideback = %d; twosided = true; dontpegbottom = true; }\n", other);
+         else
+            m += sprintf(map + m, "blocking = true;%s }\n", i ? "" : " special = 271; id = 9;");
+      }
+   }
+   yard_put((uint32_t)k, 4);
+   yard_tree(0, 0, YARD_X, YARD_Y, 1);
+   len[0] = 0; len[1] = (uint32_t)m; len[2] = (uint32_t)yard.n; len[3] = 0;
+   len[4] = (uint32_t)sizeof(deh) - 1;
+   fwrite("PWAD", 1, 4, f);
+   v = 5;                        fwrite(&v, 4, 1, f);
+   v = 12 + len[1] + len[2] + len[4]; fwrite(&v, 4, 1, f);
+   fwrite(map, 1, len[1], f);
+   fwrite(yard.node, 1, len[2], f);
+   fwrite(deh, 1, len[4], f);
+   for (k = 0; k < 5; k++)
+   {
+      memset(ent, 0, sizeof(ent));
+      memcpy(ent, &pos, 4);
+      memcpy(ent + 4, &len[k], 4);
+      memcpy(ent + 8, names[k], strlen(names[k]));
+      fwrite(ent, 1, sizeof(ent), f);
+      pos += len[k];
+   }
+   fclose(f);
+   return 0;
+}
+
 int main(int argc, char **argv)
 {
    void *so;
@@ -1120,7 +1293,10 @@ int main(int argc, char **argv)
       fclose(f);
       return 0;
    }
-   /* mkportal=<path>: writes a PWAD whose E1M1 is a room with its floor
+   if (argc == 2 && !strncmp(argv[1], "mkyard=", 7))
+      return make_yard(argv[1] + 7);
+   /* mkportals=<path>: mkportal's, with two more walls that are line portals.
+    * mkportal=<path>: writes a PWAD whose E1M1 is a room with its floor
     * in two halves, each a window by a pair of stacked-sector things
     * onto a room of its own elsewhere, one of its walls a line portal
     * onto a wall of the second, and its ceiling a skybox portal with
@@ -1138,12 +1314,13 @@ int main(int argc, char **argv)
     * them raises over the view when used.
     * mkcrowd=<path>: those two, the second full of bodies, which lie into
     * the floor and into each other */
-   if (argc == 2 && (!strncmp(argv[1], "mkportal=", 9) || !strncmp(argv[1], "mkhorizon=", 10)
+   if (argc == 2 && (!strncmp(argv[1], "mkportal=", 9) || !strncmp(argv[1], "mkportals=", 10) || !strncmp(argv[1], "mkhorizon=", 10)
             || !strncmp(argv[1], "mkslope=", 8) || !strncmp(argv[1], "mkslab=", 7)
             || !strncmp(argv[1], "mkwater=", 8) || !strncmp(argv[1], "mkcrowd=", 8)))
    {
       int hor = argv[1][2] == 'h', slo = !strncmp(argv[1], "mkslope", 7), slab = !strncmp(argv[1], "mkslab", 6);
       int wet = !strncmp(argv[1], "mkwater", 7), crowd = !strncmp(argv[1], "mkcrowd", 7);
+      int many = !strncmp(argv[1], "mkportals", 9);
       static const short vert[14][2] = {
          {0, 0}, {0, 256}, {128, 256}, {128, 0}, {256, 256}, {256, 0},
          {1024, 0}, {1024, 256}, {1280, 256}, {1280, 0},
@@ -1220,6 +1397,10 @@ int main(int argc, char **argv)
                 * of the last */
                : k == 4 ? " id = 10; special = 156; arg0 = 11; arg3 = 1;"
                : k == 12 ? " id = 11; special = 156; arg0 = 10; arg3 = 1;"
+               : many && k == 5 ? " id = 12; special = 156; arg0 = 13; arg3 = 1;"
+               : many && k == 13 ? " id = 13; special = 156; arg0 = 12; arg3 = 1;"
+               : many && k == 1 ? " id = 14; special = 156; arg0 = 15; arg3 = 1;"
+               : many && k == 14 ? " id = 15; special = 156; arg0 = 14; arg3 = 1;"
                /* and its ceiling a skybox portal: the camera stands in
                 * the second room */
                : k == 7 ? " special = 57; arg0 = 5; arg1 = 2; arg2 = 1;" : "");

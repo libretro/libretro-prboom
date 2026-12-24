@@ -207,7 +207,6 @@ static void createPatch(int id) {
   patch = &patches[id];
   // proff - 2003-02-16 What about endianess?
   patch->width = SHORT(oldPatch->width);
-  patch->widthmask = 0;
   patch->height = SHORT(oldPatch->height);
   patch->leftoffset = SHORT(oldPatch->leftoffset);
   patch->topoffset = SHORT(oldPatch->topoffset);
@@ -469,7 +468,6 @@ static void createFlatCompositePatch(rpatch_t *composite_patch,
 
   composite_patch->width = texture->width;
   composite_patch->height = texture->height;
-  composite_patch->widthmask = texture->widthmask;
   composite_patch->leftoffset = 0;
   composite_patch->topoffset = 0;
   composite_patch->isNotTileable = 0;
@@ -547,7 +545,6 @@ static void createTextureCompositePatch(int id) {
 
   composite_patch->width = texture->width;
   composite_patch->height = texture->height;
-  composite_patch->widthmask = texture->widthmask;
   composite_patch->leftoffset = 0;
   composite_patch->topoffset = 0;
   composite_patch->isNotTileable = 0;

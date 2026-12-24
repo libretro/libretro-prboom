@@ -22,6 +22,7 @@
 #define HW_TK_HANDLE  4u   /* the renderer's handle itself */
 #define HW_TK_WALLBRIGHT 5u /* a wall texture's brightmapped texels alone */
 #define HW_TK_FLATBRIGHT 6u
+#define HW_TK_SKY     8u   /* a wall texture as the patch it is made of: R_HackedSkyPatch */
 #define HW_TK_VOXEL   7u   /* a voxel model's runs of colour, by model */
 #define HW_TEXREF(kind, num) (((kind) << 28) | (unsigned)(num))
 #define HW_TEXREF_KIND(r) ((r) >> 28)
@@ -45,6 +46,9 @@ typedef struct hw_prim
 } hw_prim_t;
 
 #define HW_QUADS 0x8000u
+/* the flat an animation shows now; a texture used as a flat has a number
+ * past the table's end, and is not animated */
+#define HW_FLAT(pic) ((pic) < numflats ? flattranslation[pic] : (pic))
 /* what the things leave of the slice they are in, for the weapon, the 2D
  * layer and a tint, which come after them */
 #define HW_LAST_VERTS 8192u
@@ -108,6 +112,7 @@ typedef struct hw_ctx
    float seq;
    int view;                /* the view its scene prims draw in */
    /* prims being made to keep go here and not to prims */
+   int gaps;                /* a wall of what is being built left some (hw_seg_gaps) */
    int keeping, keep_failed;
    hw_kprim_t face;         /* what the next of them is seen from */
    hw_kprim_t *kp;

@@ -109,11 +109,7 @@ int       *texturetranslation;
 
 const uint8_t *R_GetTextureColumn(const rpatch_t *texpatch, int col)
 {
-   while (col < 0)
-      col += texpatch->width;
-   col &= texpatch->widthmask;
-
-   return texpatch->columns[col].pixels;
+   return texpatch->columns[R_TextureColumnNum(texpatch, col)].pixels;
 }
 
 //
@@ -289,9 +285,6 @@ static void R_InitTextures (void)
             }
         }
 
-      for (j=1; j*2 <= texture->width; j<<=1)
-        ;
-      texture->widthmask = j-1;
       textureheight[i] = texture->height<<FRACBITS;
 
       totalwidth += texture->width;
@@ -343,7 +336,6 @@ static void R_InitTextures (void)
         memset(texture->name, 0, sizeof(texture->name));
         memcpy(texture->name, lumpinfo[k].name, n);
       }
-      texture->widthmask = 63;
       textureheight[numtextures] = 64 << FRACBITS;
       numtextures++;
     }
@@ -357,7 +349,7 @@ static void R_InitTextures (void)
     int k;
     for (k = 0; k < numlumps; k++)
     {
-      int t2, j2, pw, ph;
+      int t2, pw, ph;
       const unsigned char *hdr;
       if (lumpinfo[k].li_namespace != ns_zdoom_tx || W_LumpLength(k) < 8)
         continue;
@@ -392,9 +384,6 @@ static void R_InitTextures (void)
         memset(texture->name, 0, sizeof(texture->name));
         memcpy(texture->name, lumpinfo[k].name, n);
       }
-      for (j2 = 1; j2 * 2 <= texture->width; j2 <<= 1)
-        ;
-      texture->widthmask = j2 - 1;
       if (t2 < numtextures)
         textureheight[t2] = texture->height << FRACBITS;
       else
@@ -417,7 +406,7 @@ static void R_InitTextures (void)
     for (k = 0; k < num_ztextures; k++)
     {
       const ztexture_t *zt = &ztextures[k];
-      int t2, j2, ww, wh, pc, vi, vc, fill, pw = 0, ph = 0;
+      int t2, ww, wh, pc, vi, vc, fill, pw = 0, ph = 0;
 
       for (t2 = 0; t2 < numtextures; t2++)
         if (!strncasecmp(textures[t2]->name, zt->name, 8))
@@ -486,9 +475,6 @@ static void R_InitTextures (void)
         fill++;
       }
 
-      for (j2 = 1; j2 * 2 <= texture->width; j2 <<= 1)
-        ;
-      texture->widthmask = j2 - 1;
       textureheight[numtextures] = texture->height << FRACBITS;
       numtextures++;
     }

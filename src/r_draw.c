@@ -7153,14 +7153,19 @@ uint16_t R_FlatAverageColor565(int picnum)
    const uint8_t   *flat;
    unsigned long    sr = 0, sg = 0, sb = 0, n = 0;
    int              i, synthetic;
-   int              lump = firstflat + flattranslation[picnum];
+   int              lump = 0;
 
    if (picnum == lastpic && V_PaletteSerial == lastpal)
       return lastcol;
 
    synthetic = R_IsSyntheticFlat(picnum);
-   flat = synthetic ? R_GetSyntheticFlat(picnum)
-                    : (const uint8_t *)W_CacheLumpNum(lump);
+   if (synthetic)
+      flat = R_GetSyntheticFlat(picnum);
+   else
+   {
+      lump = firstflat + flattranslation[picnum];
+      flat = (const uint8_t *)W_CacheLumpNum(lump);
+   }
 
    for (i = 0; i < 4096; i += 7)
    {

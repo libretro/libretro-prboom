@@ -1206,7 +1206,7 @@ static void R_RenderSegLoop (void)
          tex_patch = midpatch;
          dcvars.source = R_GetTextureColumn(tex_patch, texturecolumn);
          dcvars.brightmask = midmask
-            ? midmask + (texturecolumn & tex_patch->widthmask) * tex_patch->height
+            ? midmask + R_TextureColumnNum(tex_patch, texturecolumn) * tex_patch->height
             : NULL;
          if (uv_filter)
          {
@@ -1250,7 +1250,7 @@ static void R_RenderSegLoop (void)
                tex_patch = toppatch;
                dcvars.source = R_GetTextureColumn(tex_patch,texturecolumn);
                dcvars.brightmask = topmask
-                  ? topmask + (texturecolumn & tex_patch->widthmask) * tex_patch->height
+                  ? topmask + R_TextureColumnNum(tex_patch, texturecolumn) * tex_patch->height
                   : NULL;
                if (uv_filter)
                {
@@ -1299,7 +1299,7 @@ static void R_RenderSegLoop (void)
                tex_patch = botpatch;
                dcvars.source = R_GetTextureColumn(tex_patch, texturecolumn);
                dcvars.brightmask = botmask
-                  ? botmask + (texturecolumn & tex_patch->widthmask) * tex_patch->height
+                  ? botmask + R_TextureColumnNum(tex_patch, texturecolumn) * tex_patch->height
                   : NULL;
                if (uv_filter)
                {

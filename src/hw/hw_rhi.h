@@ -55,7 +55,7 @@ enum hw_state
  * again, for the window drawn to the depth alone once its scene is in,
  * which keeps the next scene out of it. */
 #define HW_VIEW_PORTAL  3
-#define HW_PORTAL_VIEWS 4
+#define HW_PORTAL_VIEWS 8
 #define HW_VIEW_SEAL    (HW_VIEW_PORTAL + HW_PORTAL_VIEWS)
 #define HW_VIEW_COUNT   (HW_VIEW_SEAL + HW_PORTAL_VIEWS)
 
@@ -126,6 +126,7 @@ typedef struct hw_frame
    unsigned width, height;        /* the image handed to the frontend */
    int vp_x, vp_y, vp_w, vp_h;    /* 3D view inside it, top-left origin */
    float mvp[HW_VIEW_COUNT][16];  /* column-major, by view */
+   unsigned views;                /* a bit for each view a batch is drawn with */
    /* the light table: 256 colours a row, 32 rows for the light levels and
     * one inverse for each colormap (HW_MapAt).  Of light: the first row
     * and a row, in the texture's height, and what is added to every light

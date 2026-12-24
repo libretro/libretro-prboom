@@ -1028,7 +1028,10 @@ static void dx12_frame_end(const hw_frame_t *f)
    for (st = 0; st < HW_ST_COUNT; st++)
       for (view = 0; view < HW_VIEW_COUNT; view++)
       {
-         float *blk = (float *)((char *)s->cb.map + (st * HW_VIEW_COUNT + view) * DX12_CB_STRIDE);
+         float *blk;
+         if (!(f->views & (1u << view)))
+            continue;
+         blk = (float *)((char *)s->cb.map + (st * HW_VIEW_COUNT + view) * DX12_CB_STRIDE);
          memcpy(blk, f->mvp[view], sizeof(float) * 16);
          memcpy(blk + 16, f->lightplane[view], sizeof(float) * 4);
          blk[20] = dx12_alpha_ref(st);

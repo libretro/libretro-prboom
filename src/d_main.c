@@ -836,6 +836,9 @@ static struct
 
 void D_DoAdvanceDemo(void)
 {
+  /* a game that is none of the four has the sequence of registered Doom */
+  int mode = gamemode < indetermined ? (int)gamemode : (int)registered;
+
   players[consoleplayer].playerstate = PST_LIVE;  /* not reborn */
   advancedemo = usergame = paused = FALSE;
   gameaction = ga_nothing;
@@ -844,10 +847,10 @@ void D_DoAdvanceDemo(void)
   gamestate = GS_DEMOSCREEN;
 
 
-  if (!demostates[++demosequence][gamemode].func)
+  if (!demostates[++demosequence][mode].func)
     demosequence = 0;
-  demostates[demosequence][gamemode].func
-    (demostates[demosequence][gamemode].name);
+  demostates[demosequence][mode].func
+    (demostates[demosequence][mode].name);
 }
 
 //

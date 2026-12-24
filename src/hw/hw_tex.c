@@ -46,6 +46,7 @@ int U_HWZAnim(int i, int *istexture, const int **frames, int *num);
 #define HW_FLATS_ALL  2048   /* a WAD with no more flats than this has all of them made at a load */
 
 static hw_texinfo_t *wall_tab, *flat_tab, *lump_tab;
+static unsigned *wall_sky;                       /* a sky's, from the patch itself */
 static unsigned *wall_bright, *flat_bright;      /* handles, by number */
 static const unsigned char bright_key = 0;       /* stands for "the bright layer" in xlat_tab */
 static int wall_n, flat_n, lump_n;
@@ -412,6 +413,19 @@ static unsigned hw_bright_upload(const rpatch_t *p, const unsigned char *mask, u
    return hw_upload((unsigned)w, (unsigned)h, flags);
 }
 
+/* a texture for the sky, which Heretic's software sky takes another way */
+static void hw_make_sky(int n)
+{
+   const rpatch_t *p;
+   hw_make_wall(n);
+   if (n <= 0 || n >= wall_n || !wall_sky || wall_sky[n] || !wall_tab[n].handle
+         || !(p = R_HackedSkyPatch(n)))
+      return;
+   making_kind = "sky"; making_num = n;
+   wall_sky[n] = hw_from_rpatch(p, HW_TEX_REPEAT, NULL);
+   R_UnlockPatchNum(textures[n]->patches[0].patch);
+}
+
 static void hw_make_wall_bright(int n)
 {
    const unsigned char *mask;
@@ -600,6 +614,12 @@ unsigned HW_TexHandle(unsigned texref)
             hw_make_wall_bright(n);
          }
          return wall_bright[n] ? wall_bright[n] : none_tex;
+      case HW_TK_SKY:
+         if (n <= 0 || n >= wall_n || !wall_sky)
+            return none_tex;
+         if (!wall_sky[n])
+            hw_make_sky(n);
+         return wall_sky[n] ? wall_sky[n] : none_tex;
       case HW_TK_VOXEL:
          if (n < 0 || n >= voxel_n)
             return none_tex;
@@ -634,6 +654,13 @@ void HW_TexSize(unsigned texref, float *w, float *h)
       case HW_TK_FLAT:
          *w = *h = (float)hw_flat_dim(n);
          break;
+      case HW_TK_SKY:
+         if (n > 0 && n < numtextures)
+         {
+            *w = (float)textures[n]->width;
+            *h = 200.0f;
+         }
+         break;
       case HW_TK_WALLBRIGHT:
          if (n > 0 && n < numtextures)
          {
@@ -663,6 +690,7 @@ static void hw_tables_free(void)
    free(flat_tab); flat_tab = NULL; flat_n = 0;
    free(lump_tab); lump_tab = NULL; lump_n = 0;
    free(wall_bright); wall_bright = NULL;
+   free(wall_sky); wall_sky = NULL;
    free(flat_bright); flat_bright = NULL;
 }
 
@@ -676,6 +704,7 @@ static void hw_tables_alloc(void)
    flat_tab = (hw_texinfo_t *)calloc((size_t)flat_n + 1, sizeof(*flat_tab));
    lump_tab = (hw_texinfo_t *)calloc((size_t)lump_n + 1, sizeof(*lump_tab));
    wall_bright = (unsigned *)calloc((size_t)wall_n + 1, sizeof(unsigned));
+   wall_sky    = (unsigned *)calloc((size_t)wall_n + 1, sizeof(unsigned));
    flat_bright = (unsigned *)calloc((size_t)flat_n + 1, sizeof(unsigned));
    voxel_n = U_VoxelCount();
    voxel_tex = (unsigned *)calloc((size_t)voxel_n + 1, sizeof(unsigned));
@@ -748,11 +777,11 @@ void HW_TexLevel(void)
          hw_make_flat(i);
    for (i = 0; i < numsectors; i++)
    {
-      hw_make_flat(flattranslation[sectors[i].floorpic]);
-      hw_make_flat(flattranslation[sectors[i].ceilingpic]);
+      hw_make_flat(HW_FLAT(sectors[i].floorpic));
+      hw_make_flat(HW_FLAT(sectors[i].ceilingpic));
    }
-   hw_make_wall(skytexture);
-   hw_make_wall(texturetranslation[skytexture]);
+   hw_make_sky(skytexture);
+   hw_make_sky(texturetranslation[skytexture]);
    if (hexen)
    {
       /* the map's two skies: lightning swaps them */
@@ -765,7 +794,7 @@ void HW_TexLevel(void)
       {
          int l = (int)(sectors[i].sky & ~PL_SKYFLAT);
          if (l >= 0 && l < numlines && lines[l].sidenum[0] >= 0)
-            hw_make_wall(texturetranslation[sides[lines[l].sidenum[0]].toptexture]);
+            hw_make_sky(texturetranslation[sides[lines[l].sidenum[0]].toptexture]);
       }
    /* the frames an animation or a switch will show */
    for (i = 0; P_HWAnimRange(i, &istexture, &base, &num); i++)

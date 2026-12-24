@@ -59,7 +59,6 @@ typedef struct
   char  name[8];         // Keep name for switch changing, etc.
   int   next, index;     // killough 1/31/98: used in hashing algorithm
   // CPhipps - moved arrays with per-texture entries to elements here
-  unsigned  widthmask;
   // CPhipps - end of additions
   short width, height;
   short patchcount;      // All the patches[patchcount] are drawn
@@ -71,6 +70,16 @@ extern texture_t **textures;
 
 
 const uint8_t *R_GetTextureColumn(const rpatch_t *texpatch, int col);
+/* Which column that is: the texture repeats at its own width.  Doom's did
+ * at the power of two below, and a wider one lost its right-hand end. */
+static INLINE int R_TextureColumnNum(const rpatch_t *texpatch, int col)
+{
+  int width = texpatch->width;
+  if (!(width & (width - 1)))
+    return col & (width - 1);
+  col %= width;
+  return col < 0 ? col + width : col;
+}
 
 
 // I/O, setting up the stuff.

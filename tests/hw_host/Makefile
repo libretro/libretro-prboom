@@ -67,6 +67,8 @@ VOX_FAR    ?= 20
 # 171 solid blocks: a window over its neighbour's floor, the barrel in a
 # room two windows show, and holes where a window's sprites had been.
 PORTAL_FAR   ?= 2
+# The same with two walls more: with only four windows in a view the
+# frame had 1252 solid blocks unlike software's.
 # and with planes run to the horizon in place of rooms, through a wall and
 # both halves of the floor: drawn as the wall and the floor they are the
 # frame had 4100 solid blocks unlike software's, now none.  Software has
@@ -77,6 +79,16 @@ PORTAL_PRESS ?= 3@100,8@140,8@180,8@220
 # weapon and the status bar, is there all the same.  Bodies as near to each
 # other as these differ from software's in which is in front, here and there
 CROWD_FAR  ?= 20
+# a yard under the sky, with what software draws in ways of its own: a
+# sector shut below its neighbour's sky, whose top shows over a wall hung
+# from its own ceiling, a tall building behind a low wall, which hides it,
+# and steps and lintels with no texture, where the flat behind spreads
+# into the gap; and its far end has a sky of its own.  A floor is a wall
+# texture, which had a picture from past the end of the table, some walls
+# are 72 wide, which software cut at 64, and a barrel is in a frame it has
+# no picture for, for which software drew another thing's, or crashed.
+# The frame had 1652 solid blocks unlike software's, now 0.
+YARD_ARGS  ?= far=8 holes=12 solid=5
 # still, then on the way and arrived: a 3D floor down, deep water up over
 # the view
 SLAB_PRESS ?= $(PORTAL_PRESS),8@400
@@ -361,6 +373,17 @@ check: all
 	      bar=0 far=$(CROWD_FAR) holes=6 solid=400 2>check.log >check_cmp.txt \
 	      || { grep '^against' check_cmp.txt; cat check.log; echo "FAILED: $$r, a crowd"; exit 1; }; \
 	done; \
+	./hw_host mkyard=check_yard.wad; \
+	printf '%s\n%s\n' "$(abspath $(IWAD))" check_yard.wad > check_yard.m3u; \
+	./hw_host $(CORE) check_yard.m3u frames=402 dump=400 out=check_ysw $(SAME) press=$(PORTAL_PRESS) \
+	   prboom-renderer=software >/dev/null 2>check.log \
+	   || { cat check.log; echo "FAILED: software reference, a yard"; exit 1; }; \
+	for r in gl1 arb2 es2 es3 es31 vulkan; do \
+	   VK_ICD_FILENAMES=$(LVP) ./hw_host $(CORE) check_yard.m3u frames=402 dump=400 out=check_ycmp \
+	      $(SAME) press=$(PORTAL_PRESS) prboom-renderer=$$r misses=0 against=check_ysw \
+	      bar=0 $(YARD_ARGS) 2>check.log >check_cmp.txt \
+	      || { grep '^against' check_cmp.txt; cat check.log; echo "FAILED: $$r, a yard"; exit 1; }; \
+	done; \
 	./hw_host mkportal=check_portal.wad; \
 	printf '%s\n%s\n' "$(abspath $(IWAD))" check_portal.wad > check_portal.m3u; \
 	./hw_host $(CORE) check_portal.m3u frames=402 dump=400 out=check_psw $(SAME) press=$(PORTAL_PRESS) \
@@ -372,6 +395,18 @@ check: all
 	      against=check_psw bar=0 far=$(PORTAL_FAR) holes=8 solid=5 2>check.log >check_cmp.txt \
 	      || { grep '^against' check_cmp.txt; cat check.log; echo "FAILED: $$r against the software renderer, sector portals"; exit 1; }; \
 	   grep -c '^against' check_cmp.txt | grep -q '^1$$' || { echo "FAILED: $$r compared no frame"; exit 1; }; \
+	done; \
+	./hw_host mkportals=check_portals.wad; \
+	printf '%s\n%s\n' "$(abspath $(IWAD))" check_portals.wad > check_portals.m3u; \
+	./hw_host $(CORE) check_portals.m3u frames=402 dump=400 out=check_psw $(SAME) press=$(PORTAL_PRESS) \
+	   prboom-renderer=software >/dev/null 2>check.log \
+	   || { cat check.log; echo "FAILED: software reference, sector portals, six of them"; exit 1; }; \
+	for r in gl1 arb2 es2 es3 es31 vulkan; do \
+	   VK_ICD_FILENAMES=$(LVP) ./hw_host $(CORE) check_portals.m3u frames=402 dump=400 out=check_pcmp \
+	      $(SAME) press=$(PORTAL_PRESS) prboom-renderer=$$r prboom-render_threads=4 misses=0 \
+	      against=check_psw bar=0 far=$(PORTAL_FAR) holes=8 solid=5 2>check.log >check_cmp.txt \
+	      || { grep '^against' check_cmp.txt; cat check.log; echo "FAILED: $$r against the software renderer, sector portals, six of them"; exit 1; }; \
+	   grep -c '^against' check_cmp.txt | grep -q '^1$$' || { echo "FAILED: $$r compared no frame, six of them"; exit 1; }; \
 	done; \
 	./hw_host mkhorizon=check_horizon.wad; \
 	printf '%s\n%s\n' "$(abspath $(IWAD))" check_horizon.wad > check_horizon.m3u; \
@@ -618,8 +653,9 @@ clean:
 	   check_lights.wad check_lights.m3u check_glow.wad check_glow.m3u \
 	   check_vox.wad check_vox.m3u check_portal.wad check_portal.m3u check_slope.wad check_slope.m3u \
 	   check_slab.wad check_slab.m3u check_water.wad check_water.m3u \
-	   check_crowd.wad check_crowd.m3u \
+	   check_crowd.wad check_crowd.m3u check_yard.wad check_yard.m3u \
+	   check_portals.wad check_portals.m3u \
 	   check_horizon.wad check_horizon.m3u
-	rm -rf check_wine check_sink check_dim check_invuln check_cmap check_hz check_nopnames check_lights check_glow check_vox check_portal check_horizon check_slope check_slab check_water check_crowd
+	rm -rf check_wine check_sink check_dim check_invuln check_cmap check_hz check_nopnames check_lights check_glow check_vox check_portal check_horizon check_slope check_slab check_water check_crowd check_yard check_portals
 
 .PHONY: all check check-d3d check-deko3d check-deko3d-san clean

@@ -99,7 +99,7 @@ int nmorewater;
 // Empirically verified to be fairly uniform:
 
 #define visplane_hash(picnum,lightlevel,height) \
-  ((unsigned)((picnum)*3+(lightlevel)+(height)*7) & (MAXVISPLANES-1))
+  (((unsigned)(picnum)*3u+(unsigned)(lightlevel)+(unsigned)(height)*7u) & (MAXVISPLANES-1))
 
 size_t maxopenings;
 int *openings,*lastopening; // dropoff overflow
@@ -1115,7 +1115,7 @@ static void R_MakeSpans(int x, unsigned int t1, unsigned int b1,
  * above the horizon.  When the texture is Heretic and is a single 200-tall
  * patch, return that raw patch so the sky can be drawn from the full 200-row
  * data with a 200-anchored texturemid (see R_DoDrawPlane). */
-static const rpatch_t *R_HackedSkyPatch(int texturenum)
+const rpatch_t *R_HackedSkyPatch(int texturenum)
 {
    if (heretic && textures[texturenum]->patchcount == 1)
    {

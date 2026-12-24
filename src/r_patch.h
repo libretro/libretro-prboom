@@ -57,7 +57,6 @@ typedef struct {
 typedef struct {
   int width;
   int height;
-  unsigned  widthmask;
     
   unsigned char isNotTileable;
   

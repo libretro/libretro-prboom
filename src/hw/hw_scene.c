@@ -117,6 +117,7 @@ static int vis_things_cap;
 /* the sky the view shows: 0 for the level's, or the PL_SKYFLAT transfer of
  * the nearest sky sector in view (a sky set by a 271/272 line) */
 static int sky_transfer, sky_found, sky_box;
+static int sky_many;        /* sectors in view have skies unlike the first's */
 
 /* keeps the part of a convex polygon where d >= 0, d being the distance
  * to the line through (x,y) along (dx,dy), right side positive */
@@ -1698,6 +1699,9 @@ void HW_SceneFree(void)
    vis_things_cap = 0;
 }
 
+/* The highest ceiling of the level: nothing is to be hidden above it. */
+static float level_top;
+
 void HW_SceneLevel(void)
 {
    double box[8];
@@ -1727,6 +1731,10 @@ void HW_SceneLevel(void)
    sec_stamp   = (unsigned *)calloc((size_t)numsectors + 1, sizeof(unsigned));
    hw_vis_subs = (int *)malloc(sizeof(int) * ((size_t)numsubsectors + 1));
    stamp = 0;
+   level_top = -32768.0f;
+   for (i = 0; i < numsectors; i++)
+      if (level_top < HW_F(sectors[i].ceilingheight))
+         level_top = HW_F(sectors[i].ceilingheight);
 
    for (i = 0; i < numvertexes; i++)
    {
@@ -1871,6 +1879,7 @@ typedef struct
    unsigned sum;            /* of its sectors' counts, as last collected */
    unsigned sides;          /* its segs' count */
    int odd;
+   int gaps;                /* walls without a texture, to look at each frame */
    unsigned first, cap;     /* its run of the store */
    unsigned kfirst, kcap, nk;
 } keep_sub_t;
@@ -2085,8 +2094,8 @@ static keep_sec_t *keep_count(int id)
    s  = R_FakeFlat(raw, &tempsec, &fl, &cl, FALSE);
    ft = s->floorpic;
    ct = s->ceilingpic;
-   if (ft != skyflatnum && !(ft & PL_SKYFLAT)) ft = flattranslation[ft];
-   if (ct != skyflatnum && !(ct & PL_SKYFLAT)) ct = flattranslation[ct];
+   if (ft != skyflatnum && !(ft & PL_SKYFLAT)) ft = HW_FLAT(ft);
+   if (ct != skyflatnum && !(ct & PL_SKYFLAT)) ct = HW_FLAT(ct);
    if (k->fh != s->floorheight || k->ch != s->ceilingheight
          || k->fslope != s->floor_slope || k->cslope != s->ceiling_slope
          || k->fpic != s->floorpic || k->cpic != s->ceilingpic)
@@ -2582,16 +2591,14 @@ static int hw_closed(const seg_t *seg)
       return 0;
    if (b->ffloors || f->ffloors)
       return 0;
-   if (b->ceilingheight <= b->floorheight)
-      return 1;
    if (b->ceilingheight <= f->floorheight || b->floorheight >= f->ceilingheight)
-   {
-      /* shut, unless it is sky above sky */
-      if (b->ceilingpic == skyflatnum && f->ceilingpic == skyflatnum)
-         return 0;
       return 1;
-   }
-   return 0;
+   /* as in R_RecalcLineFlags: a sector shut in itself hides what is behind
+    * it, unless a texture is missing or it is sky above sky */
+   return b->ceilingheight <= b->floorheight
+      && (b->ceilingheight >= f->ceilingheight || seg->sidedef->toptexture)
+      && (b->floorheight <= f->floorheight || seg->sidedef->bottomtexture)
+      && (b->ceilingpic != skyflatnum || f->ceilingpic != skyflatnum);
 }
 
 /* a seg of a subsector in view: seen from its front and not hidden, its
@@ -2614,7 +2621,7 @@ static unsigned hw_vert_angle(const vertex_t *v)
 static void hw_seg_clip(const seg_t *seg)
 {
    unsigned a1, a2;
-   if (seg->miniseg || !seg->linedef)
+   if (seg->miniseg || !seg->linedef || !seg->sidedef)
       return;
    a1 = hw_vert_angle(seg->v1);
    a2 = hw_vert_angle(seg->v2);
@@ -2647,6 +2654,9 @@ static void hw_visit(int num)
          sky_box      = sub->sector->skybox;
          sky_transfer = (sub->sector->sky & PL_SKYFLAT) ? sub->sector->sky : 0;
       }
+      else if (sub->sector->ceilingpic == skyflatnum
+            && sky_transfer != ((sub->sector->sky & PL_SKYFLAT) ? sub->sector->sky : 0))
+         sky_many = 1;
       for (mo = sub->sector->thinglist; mo; mo = mo->snext)
          if (hw_num_vis_things < vis_things_cap)
             hw_vis_things[hw_num_vis_things++] = mo;
@@ -2707,6 +2717,7 @@ void HW_SceneCollect(void)
    hw_num_vis_things = 0;
    sky_transfer = 0;
    sky_found    = 0;
+   sky_many     = 0;
    sky_box      = -1;
    clip_n = 0;
    if (!sub_first || !numsubsectors)
@@ -3518,6 +3529,28 @@ static void hw_wall(hw_ctx_t *c, const hw_wallpos_t *w, int tex, int state,
 static float hw_min(float a, float b) { return a < b ? a : b; }
 static float hw_max(float a, float b) { return a > b ? a : b; }
 
+/* In software a sky-ceilinged sector's sky goes on over its wall, or over
+ * an opening into a room with a ceiling, up to the top of the view: what
+ * is taller behind does not show.  Here that sky is drawn to the depth
+ * alone, over the one that is there. */
+static void hw_seg_sky(hw_ctx_t *c, const hw_wallpos_t *w, float z1, float z2)
+{
+   hw_vertex_t *v;
+   if (z1 >= level_top && z2 >= level_top)
+      return;
+   if (z1 > level_top) z1 = level_top;
+   if (z2 > level_top) z2 = level_top;
+   c->face.pz  = z1 < z2 ? z1 : z2;
+   c->face.zhi = level_top;
+   c->face.lit = 0;
+   if (!(v = HW_Alloc(c, HW_TEX_WHITE, HW_ST_SKYMASK, c->view, 4, w->dist)))
+      return;
+   hw_put(v + 0, w->x1, w->y1, level_top, 0.0f, 0.0f, 255, 0, 255);
+   hw_put(v + 1, w->x1, w->y1, z1, 0.0f, 0.0f, 255, 0, 255);
+   hw_put(v + 2, w->x2, w->y2, z2, 0.0f, 0.0f, 255, 0, 255);
+   hw_put(v + 3, w->x2, w->y2, level_top, 0.0f, 0.0f, 255, 0, 255);
+}
+
 static void hw_seg(hw_ctx_t *c, const seg_t *seg, const sector_t *front)
 {
    sector_t tempsec;
@@ -3624,6 +3657,8 @@ static void hw_seg(hw_ctx_t *c, const seg_t *seg, const sector_t *front)
    {
       int tex = texturetranslation[side->midtexture];
       float anchor;
+      if (front->ceilingpic == skyflatnum)
+         hw_seg_sky(c, &w, fc1, fc2);
       if (tex <= 0 || tex >= numtextures)
          return;
       if (line->flags & ML_DONTPEGBOTTOM)
@@ -3643,6 +3678,13 @@ static void hw_seg(hw_ctx_t *c, const seg_t *seg, const sector_t *front)
       int sky_both = front->ceilingpic == skyflatnum && back->ceilingpic == skyflatnum;
       int tex;
 
+      if (front->ceilingpic == skyflatnum && !(line_portals_active && hw_line_portal(seg)))
+      {
+         if (!sky_both)
+            hw_seg_sky(c, &w, fc1, fc2);
+         else if (hw_closed(seg))
+            hw_seg_sky(c, &w, hw_max(bc1, hw_min(bf1, fc1)), hw_max(bc2, hw_min(bf2, fc2)));
+      }
       /* upper */
       tex = texturetranslation[side->toptexture];
       if (!sky_both && (bc1 < fc1 || bc2 < fc2) && tex > 0 && tex < numtextures)
@@ -3660,8 +3702,9 @@ static void hw_seg(hw_ctx_t *c, const seg_t *seg, const sector_t *front)
       if ((bf1 > ff1 || bf2 > ff2) && tex > 0 && tex < numtextures)
       {
          float anchor;
+         /* between two skies it hangs from the ceiling behind, as in Doom */
          if (line->flags & ML_DONTPEGBOTTOM)
-            anchor = HW_F(front->ceilingheight);
+            anchor = HW_F(sky_both ? back->ceilingheight : front->ceilingheight);
          else
             anchor = HW_F(back->floorheight);
          hw_wall(c, &w, tex, HW_ST_OPAQUE, hw_min(bf1, fc1), ff1, hw_min(bf2, fc2), ff2,
@@ -3766,7 +3809,7 @@ static void hw_plane_fan(hw_ctx_t *c, int num, const float *xy, int n, const sec
    }
    /* a glowing flat is drawn at full brightness */
    glows = u_glow_present && U_GlowForFlat(pic) != NULL;
-   pic = flattranslation[pic];
+   pic = HW_FLAT(pic);
    ref = HW_TEXREF(HW_TK_FLAT, pic);
    HW_TexSize(ref, &tw, &th);
    plain = !glows && state == HW_ST_OPAQUE;
@@ -3889,6 +3932,94 @@ static void hw_slabs(hw_ctx_t *c, int num, const sector_t *sec, int ex)
    }
 }
 
+/* Where a wall between two heights has no texture, software shows the flat
+ * of the sector behind, which spreads into the gap from that sector's own
+ * part of the screen; maps make pits and ledges without an edge of it.
+ * Each line of sight through the gap has the plane it would meet.  The
+ * piece is moved away from the view, along those lines, to behind the
+ * wall: it looks the same, and hides nothing that stands before it.  It
+ * goes in strips, each to just behind, so that nothing beyond hides it. */
+#define GAP_STRIPS 12
+static void hw_seg_gap(hw_ctx_t *c, const seg_t *seg, const sector_t *back, int ceiling, int light)
+{
+   const sector_t *front = seg->frontsector;
+   float h = HW_F(ceiling ? back->ceilingheight : back->floorheight) - hw_view.z;
+   float edge = HW_F(ceiling ? front->ceilingheight : front->floorheight) - hw_view.z;
+   float x[2], y[2], tw, th, near_t, step, t0, d;
+   int pic = ceiling ? back->ceilingpic : back->floorpic, i, n, bright;
+   float ox = HW_F(ceiling ? back->ceiling_xoffs : back->floor_xoffs);
+   float oy = HW_F(ceiling ? back->ceiling_yoffs : back->floor_yoffs);
+   unsigned ref;
+   hw_vertex_t *v;
+
+   /* the plane is to be seen from the view, and the gap beyond it */
+   if (ceiling ? h < 1.0f || edge <= h : h > -1.0f || edge >= h)
+      return;
+   if (pic == skyflatnum || (pic & PL_SKYFLAT))
+      return;
+   x[0] = HW_F(seg->v1->x) - hw_view.x; y[0] = HW_F(seg->v1->y) - hw_view.y;
+   x[1] = HW_F(seg->v2->x) - hw_view.x; y[1] = HW_F(seg->v2->y) - hw_view.y;
+   if (x[0] * (y[1] - y[0]) - y[0] * (x[1] - x[0]) >= 0.0f)
+      return;                       /* its back */
+   /* from where the wall's other edge meets the plane, to the wall */
+   near_t = h / edge;
+   n      = (int)(-log(near_t) * 4.0) + 1;
+   if (n > GAP_STRIPS)
+      n = GAP_STRIPS;
+   step   = (float)pow(near_t, -1.0 / n);
+   bright = u_glow_present && U_GlowForFlat(pic) != NULL ? 255 : 0;
+   ref = HW_TEXREF(HW_TK_FLAT, HW_FLAT(pic));
+   HW_TexSize(ref, &tw, &th);
+   d = ((x[0] + x[1]) * hw_view.fx + (y[0] + y[1]) * hw_view.fy) * 0.5f;
+   light &= ~15;
+   for (t0 = near_t; n > 0; n--, t0 *= step)
+   {
+      /* a little into the next, so that no line shows between them */
+      float t1 = n > 1 ? t0 * step * 1.002f : 1.0f, k = 1.0f / t0;
+      if (!(v = HW_Alloc(c, ref, HW_ST_OPAQUE, c->view, 4, d)))
+         return;
+      for (i = 0; i < 4; i++)
+      {
+         float t = i == 0 || i == 3 ? t0 : t1;
+         float px = x[i >> 1] * t, py = y[i >> 1] * t;
+         float ahead = px * hw_view.fx + py * hw_view.fy + (float)PLANE_FURTHER, lit = (float)light;
+         if (ahead > 1.0f)             /* as near as it really is */
+            lit += 5120.0f * (1.0f / ahead - 1.0f / (ahead + (k - 1.0f) * (ahead - (float)PLANE_FURTHER)));
+         hw_put_further(v + i, hw_view.x + px * k, hw_view.y + py * k, hw_view.z + h * k,
+               (hw_view.x + px + ox) / tw, (-(hw_view.y + py) + oy) / th,
+               lit > 255.0f ? 255 : (int)lit, bright, 255, PLANE_FURTHER);
+      }
+   }
+}
+
+/* The gaps of a seg, if it has any.  0: it has none, from any side. */
+static int hw_seg_gaps(hw_ctx_t *c, const seg_t *seg, int draw)
+{
+   const sector_t *f = seg->frontsector, *b = seg->backsector;
+   const side_t *side = seg->sidedef;
+   sector_t tempsec;
+   int upper, lower, fl, cl;
+   if (!b || !side || !seg->linedef || seg->miniseg || f == b)
+      return 0;
+   upper = !side->toptexture && b->ceilingheight < f->ceilingheight
+      && !(f->ceilingpic == skyflatnum && b->ceilingpic == skyflatnum);
+   lower = !side->bottomtexture && b->floorheight > f->floorheight;
+   if (!upper && !lower)
+      return 0;
+   if (f->heightsec != -1 || b->heightsec != -1 || f->floor_slope || f->ceiling_slope
+         || b->floor_slope || b->ceiling_slope || hw_closed(seg))
+      return 0;
+   if (draw)
+   {
+      b = R_FakeFlat((sector_t *)b, &tempsec, &fl, &cl, TRUE);
+      if (upper)
+         hw_seg_gap(c, seg, b, 1, cl + (hw_view.extralight << 4));
+      if (lower)
+         hw_seg_gap(c, seg, b, 0, fl + (hw_view.extralight << 4));
+   }
+   return 1;
+}
+
 /* a subsector's own planes and segs, all as plain as a kept one's are */
 static void keep_shapes(hw_ctx_t *c, int num, const subsector_t *sub)
 {
@@ -3901,7 +4032,10 @@ static void keep_shapes(hw_ctx_t *c, int num, const subsector_t *sub)
          HW_ST_OPAQUE, 255);
    hw_slabs(c, num, sub->sector, 0);
    for (i = 0; i < sub->numlines; i++)
+   {
       hw_seg(c, &segs[sub->firstline + i], front);
+      c->gaps |= hw_seg_gaps(c, &segs[sub->firstline + i], 0);
+   }
 }
 
 /* a subsector's own planes and segs, both sides of each, to be kept */
@@ -3917,6 +4051,7 @@ static int keep_build(hw_ctx_t *c, int num, const subsector_t *sub, unsigned ser
    b->k0     = c->nkp;
    c->keeping     = 1;
    c->keep_failed = 0;
+   c->gaps        = 0;
    keep_shapes(c, num, sub);
    c->keeping = 0;
    if (c->keep_failed)
@@ -3953,6 +4088,7 @@ static int keep_draw(hw_ctx_t *c, int num, const subsector_t *sub)
    {
       const hw_built_t *b = &c->built[c->nbuilt - 1];
       ks->made = keep_frame;
+      ks->gaps = c->gaps;
       keep_emit(c, num, c->kp + b->k0, b->nk);
       return 1;
    }
@@ -3979,6 +4115,9 @@ void HW_SceneSubsectors(hw_ctx_t *c, int first, int last, int step)
          hw_lights_at(c, num);
       if (keep_on && keep_draw(c, num, sub))
       {
+         if (keep_sub[num].gaps)
+            for (i = 0; i < sub->numlines; i++)
+               hw_seg_gaps(c, &segs[sub->firstline + i], 1);
          c->num_lit = -1;
          for (po = sub->poly; po; po = po->subnext)
             for (i = 0; i < po->numsegs; i++)
@@ -4038,7 +4177,10 @@ void HW_SceneSubsectors(hw_ctx_t *c, int first, int last, int step)
          c->num_lit = lit;
       }
       for (i = 0; i < sub->numlines; i++)
+      {
          hw_seg(c, &segs[sub->firstline + i], front);
+         hw_seg_gaps(c, &segs[sub->firstline + i], 1);
+      }
    }
 }
 
@@ -4062,7 +4204,7 @@ static void hw_horizon_plane(hw_ctx_t *c, float h, int pic, int light, int pinne
    if (pic == skyflatnum || (pic & PL_SKYFLAT))
       return;                       /* the sky is behind it all */
    bright = u_glow_present && U_GlowForFlat(pic) != NULL ? 255 : 0;
-   ref = HW_TEXREF(HW_TK_FLAT, flattranslation[pic]);
+   ref = HW_TEXREF(HW_TK_FLAT, HW_FLAT(pic));
    HW_TexSize(ref, &tw, &th);
    light = (light + (hw_view.extralight << 4)) & ~15;
    while (r0 < HORIZON_FAR)
@@ -4656,10 +4798,20 @@ void HW_SceneThings(hw_ctx_t *c)
 {
    int k, ndrawn = 0, pulled = 0;
    unsigned nv = 0;
+   float reach = 1000.0f;
    fixed_t frac = (paused || (menuactive && !demoplayback)) ? FRACUNIT : tic_vars.frac;
 
    if (!spr_v || !drawn_things || !quad_at || !by_dist || !by_dist2)
       return;
+   /* How far to a side the view reaches, for each unit ahead on the
+    * level, and a little for the upscaler's jitter.  Looking straight up
+    * or down it has no end. */
+   {
+      double p = fabs(hw_view.pitch);
+      double den = cos(p) - hw_view.tan_v * sin(p);
+      if (den > 0.05 && hw_view.tan_h / den < 1000.0)
+         reach = (float)(hw_view.tan_h / den) * 1.02f;
+   }
 
    for (k = 0; k < hw_num_vis_things; k++)
    {
@@ -4746,6 +4898,9 @@ void HW_SceneThings(hw_ctx_t *c)
       y0 = y + hw_view.ry * left * scale;
       x1 = x + hw_view.rx * (left + ti->w) * scale;
       y1 = y + hw_view.ry * (left + ti->w) * scale;
+      if (((x1 - hw_view.x) * hw_view.rx + (y1 - hw_view.y) * hw_view.ry) < -reach * dist
+            || ((x0 - hw_view.x) * hw_view.rx + (y0 - hw_view.y) * hw_view.ry) > reach * dist)
+         continue;
       zt = z + ti->top * scale;
       zb = zt - ti->h * scale;
 
@@ -4989,25 +5144,41 @@ void HW_SceneDecals(hw_ctx_t *c)
 /* --- the sky, behind everything ---------------------------------------- */
 
 #define SKY_COLS 64
+#define SKY_POLY 12          /* corners a line's four can be cut to */
 
-void HW_SceneSky(hw_ctx_t *c, float vx, float vy, float vw, float vh)
+/* one of the skies, over a view as it stands */
+typedef struct
+{
+   unsigned ref;
+   float tw, aoff, dir;
+   float v_top, v_bot;       /* of the picture, at the top and the bottom of the view */
+   float over;               /* so much of the top has its first row, held */
+   float cp, sp;             /* of the pitch */
+} hw_sky_t;
+
+/* the angle of each column's edge off the view's middle: the same every
+ * frame until the field of view changes */
+static float sky_col[SKY_COLS + 1], sky_tan_h;
+
+static int hw_sky_look(hw_sky_t *k, int transfer, float vh)
 {
    /* as the software sky: through the animation table only when ZDoom
     * ANIMDEFS is what animates it */
    int tex = U_ZAnimPresent ? texturetranslation[skytexture] : skytexture;
-   unsigned ref;
-   float tw, th, mid, half, shift, v_top, v_bot, aoff = 0.0f, dir = 1.0f;
-   /* the angle of each column's edge off the view's middle: the same
-    * every frame until the field of view changes */
-   static float col_angle[SKY_COLS + 1], col_tan_h;
+   float th, mid, half, shift, scale;
+   const rpatch_t *whole;
    int i;
 
+   k->aoff = k->over = 0.0f;
+   k->dir  = 1.0f;
+   k->cp   = (float)cos(hw_view.pitch);
+   k->sp   = (float)sin(hw_view.pitch);
    mid = HW_F(skytexturemid);
-   if (sky_transfer & PL_SKYFLAT)
+   if (transfer & PL_SKYFLAT)
    {
       /* a transferred sky: the line's upper texture, turned by its
        * offsets, mirrored unless the line is a 272 */
-      int linenum = (int)(sky_transfer & ~PL_SKYFLAT);
+      int linenum = (int)(transfer & ~PL_SKYFLAT);
       if (linenum >= 0 && linenum < numlines && lines[linenum].sidenum[0] >= 0)
       {
          const line_t *l = &lines[linenum];
@@ -5016,45 +5187,330 @@ void HW_SceneSky(hw_ctx_t *c, float vx, float vy, float vw, float vh)
          mid  = HW_F(s->rowoffset) - 28.0f;
          if (skystretch)
             mid = mid * HW_F(textureheight[tex]) / (float)SKYSTRETCH_HEIGHT;
-         aoff = (float)((double)(unsigned)s->textureoffset * (2.0 * M_PI / 4294967296.0));
+         k->aoff = (float)((double)(unsigned)s->textureoffset * (2.0 * M_PI / 4294967296.0));
          if (l->special != 272)
-            dir = -1.0f;
+            k->dir = -1.0f;
       }
    }
    else if (hexen)
-      aoff = (float)((double)(unsigned)Sky1ColumnOffset * (2.0 * M_PI / 4294967296.0));
+      k->aoff = (float)((double)(unsigned)Sky1ColumnOffset * (2.0 * M_PI / 4294967296.0));
    if (tex <= 0 || tex >= numtextures)
-      return;
-   ref = HW_TEXREF(HW_TK_WALL, tex);
-   HW_TexSize(ref, &tw, &th);
+      return 0;
+   k->ref = HW_TEXREF(HW_TK_WALL, tex);
+   scale  = HW_F(skyiscale);
+   if ((whole = R_HackedSkyPatch(tex)))
+   {
+      /* Heretic's: the picture is taller than its texture says, and ends
+       * at the horizon with the screen's height of it above */
+      k->ref = HW_TEXREF(HW_TK_SKY, tex);
+      mid    = 200.0f;
+      scale  = 200.0f / (float)SCREENHEIGHT;
+      R_UnlockPatchNum(textures[tex]->patches[0].patch);
+   }
+   HW_TexSize(k->ref, &k->tw, &th);
    /* The software sky is a wall at a fixed scale, so many rows of it to
     * a line of the screen and not of the view, that the look shifts. */
-   half  = (float)viewheight * 0.5f * HW_F(skyiscale);
-   shift = (float)tan(hw_view.pitch) * half / hw_view.tan_v;
-   v_top = (mid - half - shift) / th;
-   v_bot = (mid + half - shift) / th;
-   if (col_tan_h != hw_view.tan_h)
+   half     = (float)viewheight * 0.5f * scale;
+   shift    = (float)tan(hw_view.pitch) * half / hw_view.tan_v;
+   k->v_top = (mid - half - shift) / th;
+   k->v_bot = (mid + half - shift) / th;
+   /* over the top of it there is its first row, and not its last */
+   if (whole && k->v_top < 0.5f / th)
    {
-      col_tan_h = hw_view.tan_h;
-      for (i = 0; i <= SKY_COLS; i++)
-         col_angle[i] = (float)atan((1.0f - 2.0f * ((float)i / SKY_COLS)) * hw_view.tan_h);
+      k->over  = vh * (0.5f / th - k->v_top) / (k->v_bot - k->v_top);
+      if (k->over > vh)
+         k->over = vh;
+      k->v_top = 0.5f / th;
+      if (k->v_bot < k->v_top)
+         k->v_bot = k->v_top;
    }
+   if (sky_tan_h != hw_view.tan_h)
+   {
+      sky_tan_h = hw_view.tan_h;
+      for (i = 0; i <= SKY_COLS; i++)
+         sky_col[i] = (float)atan((1.0f - 2.0f * ((float)i / SKY_COLS)) * hw_view.tan_h);
+   }
+   return 1;
+}
+
+/* the part of a polygon on one side of a line, in the view's pixels:
+ * where its x, or its y, is at least `at`, or at most */
+static int sky_clip(const float *in, int n, int axis, float at, int least, float *out)
+{
+   int i, m = 0;
+   for (i = 0; i < n; i++)
+   {
+      const float *a = in + i * 2, *b = in + ((i + 1) % n) * 2;
+      float da = least ? a[axis] - at : at - a[axis];
+      float db = least ? b[axis] - at : at - b[axis];
+      if (da >= 0.0f && m < SKY_POLY)
+      {
+         out[m * 2]     = a[0];
+         out[m * 2 + 1] = a[1];
+         m++;
+      }
+      if (((da > 0.0f && db < 0.0f) || (da < 0.0f && db > 0.0f)) && m < SKY_POLY)
+      {
+         float t = da / (da - db);
+         out[m * 2]     = a[0] + (b[0] - a[0]) * t;
+         out[m * 2 + 1] = a[1] + (b[1] - a[1]) * t;
+         m++;
+      }
+   }
+   return m;
+}
+
+/* A polygon of the level, as a window onto a sky: its part in view, cut
+ * where the sky's own columns are.  0: there is no more room. */
+static int hw_sky_window(hw_ctx_t *c, const hw_sky_t *k, const float *xyz, int n, float vw, float vh)
+{
+   float cp = k->cp, sp = k->sp;
+   float near_p[SKY_POLY * 2], a[SKY_POLY * 2], b[SKY_POLY * 2];
+   float x0 = 1e30f, x1 = -1e30f;
+   int i, m = 0, first, last;
+   for (i = 0; i < n; i++)
+   {
+      float p[2][3], x, y;
+      int j;
+      for (j = 0; j < 2; j++)
+      {
+         const float *q = xyz + ((i + j) % n) * 3;
+         float dx = q[0] - hw_view.x, dy = q[1] - hw_view.y, dz = q[2] - hw_view.z;
+         float ahead = dx * hw_view.fx + dy * hw_view.fy;
+         p[j][0] = dx * hw_view.rx + dy * hw_view.ry;
+         p[j][1] = dz * cp - ahead * sp;
+         p[j][2] = ahead * cp + dz * sp;
+      }
+      for (j = 0; j < 2; j++)
+      {
+         float d = p[0][2];
+         if (m == SKY_POLY)
+            break;
+         if (!j)
+         {
+            if (d < 1.0f)
+               continue;
+            x = p[0][0]; y = p[0][1];
+         }
+         else
+         {
+            /* where the edge comes near the view */
+            float t;
+            if ((p[0][2] < 1.0f) == (p[1][2] < 1.0f))
+               continue;
+            t = (1.0f - p[0][2]) / (p[1][2] - p[0][2]);
+            x = p[0][0] + (p[1][0] - p[0][0]) * t;
+            y = p[0][1] + (p[1][1] - p[0][1]) * t;
+            d = 1.0f;
+         }
+         near_p[m * 2]     = vw * (0.5f + 0.5f * x / (d * hw_view.tan_h));
+         near_p[m * 2 + 1] = vh * (0.5f - 0.5f * y / (d * hw_view.tan_v));
+         m++;
+      }
+   }
+   if (m < 3 || (m = sky_clip(near_p, m, 1, 0.0f, 1, a)) < 3 || (m = sky_clip(a, m, 1, vh, 0, near_p)) < 3)
+      return 1;
+   for (i = 0; i < m; i++)
+   {
+      if (near_p[i * 2] < x0) x0 = near_p[i * 2];
+      if (near_p[i * 2] > x1) x1 = near_p[i * 2];
+   }
+   if (x1 <= 0.0f || x0 >= vw)
+      return 1;
+   first = x0 <= 0.0f ? 0 : (int)(x0 / vw * SKY_COLS);
+   last  = x1 >= vw ? SKY_COLS - 1 : (int)(x1 / vw * SKY_COLS);
+   for (i = first; i <= last && i < SKY_COLS; i++)
+   {
+      float c0 = vw * (float)i / SKY_COLS, c1 = vw * (float)(i + 1) / SKY_COLS;
+      float um = k->dir * (float)(1024.0 / (2.0 * M_PI)) / k->tw;
+      float u0 = um * (hw_view.yaw + k->aoff + sky_col[i]);
+      float u1 = um * (hw_view.yaw + k->aoff + sky_col[i + 1]);
+      int cm = sky_clip(near_p, m, 0, c0, 1, a), above;
+      if (cm < 3 || (cm = sky_clip(a, cm, 0, c1, 0, b)) < 3)
+         continue;
+      /* above where the picture ends, and below */
+      for (above = k->over > 0.0f; above >= 0; above--)
+      {
+         const float *q = b;
+         hw_vertex_t *v;
+         int j, qn = cm;
+         if (k->over > 0.0f)
+         {
+            if ((qn = sky_clip(b, cm, 1, k->over, !above, a)) < 3)
+               continue;
+            q = a;
+         }
+         if (c->vcount + (unsigned)qn + HW_LAST_VERTS > c->vcap || c->nprims + HW_LAST_VERTS / 3u >= c->pcap)
+            return 0;
+         if (!(v = HW_Alloc(c, k->ref, HW_ST_SKYBG, HW_VIEW_2D, (unsigned)qn, c->seq)))
+            return 0;
+         c->seq += 1.0f;
+         for (j = 0; j < qn; j++)
+         {
+            float x = q[j * 2], y = q[j * 2 + 1];
+            hw_put(v + j, x, y, 0.0f, u0 + (u1 - u0) * (x - c0) / (c1 - c0),
+                  above ? k->v_top : k->v_top + (k->v_bot - k->v_top) * (y - k->over) / (vh - k->over),
+                  255, 255, 255);
+         }
+      }
+   }
+   return 1;
+}
+
+/* whether software ends the plane of the sector in front at a line
+ * (markceiling and markfloor in R_StoreWallRange) or lets the one behind
+ * have the rest of the column */
+static int hw_marks(const seg_t *seg, const sector_t *f, const sector_t *b, int floor)
+{
+   if (!b || b->lightlevel != f->lightlevel || b->ceilingheight <= f->floorheight
+         || b->floorheight >= f->ceilingheight)
+      return 1;
+   if (sector_portals_active && seg->frontsector != seg->backsector)
+   {
+      const secportal_t *sp = floor ? floorportals : ceilingportals;
+      if (sp && (sp[seg->frontsector - sectors].active || sp[seg->backsector - sectors].active))
+         return 1;
+   }
+   if (floor)
+      return hw_closed(seg) || b->floorheight != f->floorheight || f->floor_slope || b->floor_slope
+         || b->floorpic != f->floorpic || b->floor_xoffs != f->floor_xoffs
+         || b->floor_yoffs != f->floor_yoffs || f->heightsec != -1
+         || b->floorlightsec != f->floorlightsec;
+   /* two skies are as one here, whatever their heights */
+   return b->ceilingpic != f->ceilingpic || f->ceiling_slope || b->ceiling_slope
+      || (b->ceilingheight <= b->floorheight && hw_closed(seg))
+      || (line_portals_active && hw_closed(seg))
+      || b->ceiling_xoffs != f->ceiling_xoffs || b->ceiling_yoffs != f->ceiling_yoffs
+      || b->ceilinglightsec != f->ceilinglightsec;
+}
+
+/* Sectors in view with skies of their own.  As in software, a line that
+ * ends a sector's sky has that sky over it up to the top of the view, or
+ * down to the bottom for a floor, and the nearer lines go over the
+ * farther.  The view's own sky is there already, and goes over again only
+ * where another has gone before it. */
+static void hw_sky_windows(hw_ctx_t *c, const hw_sky_t *first, float vw, float vh)
+{
+   hw_sky_t other;
+   int made = sky_transfer, i;
+   /* the angles the other skies are at, from the view's: none yet */
+   int lo = INT_MAX, hi = INT_MIN;
+   for (i = hw_num_vis_subs - 1; i >= 0; i--)
+   {
+      const subsector_t *sub = &subsectors[hw_vis_subs[i]];
+      sector_t tempsec, backsec;
+      const sector_t *front;
+      const hw_sky_t *k = first;
+      int j, floor, n, id;
+      if (sub->sector->ceilingpic != skyflatnum && sub->sector->floorpic != skyflatnum)
+         continue;
+      id = (sub->sector->sky & PL_SKYFLAT) ? sub->sector->sky : 0;
+      if (id == sky_transfer && lo > hi)
+         continue;
+      if (id != sky_transfer)
+      {
+         if (made != id && !hw_sky_look(&other, id, vh))
+         {
+            made = sky_transfer;
+            continue;
+         }
+         made = id;
+         k    = &other;
+      }
+      front = sub->sector;
+      if (front->heightsec != -1)
+         front = R_FakeFlat(sub->sector, &tempsec, NULL, NULL, FALSE);
+      for (j = 0; j < sub->numlines; j++)
+      {
+         const seg_t *seg = &segs[sub->firstline + j];
+         const sector_t *back = seg->backsector;
+         float x1, y1, x2, y2;
+         int a1, a2;
+         if (seg->miniseg || !seg->linedef || !seg->sidedef)
+            continue;
+         a1 = (int)(hw_vert_angle(seg->v1) - (unsigned)viewangle);
+         a2 = (int)(hw_vert_angle(seg->v2) - (unsigned)viewangle);
+         if ((unsigned)a1 - (unsigned)a2 >= 0x80000000u)
+            continue;               /* its back */
+         /* across from behind the view, it may be on either side */
+         if (a2 > a1)
+         {
+            a1 = INT_MAX;
+            a2 = INT_MIN;
+         }
+         if (id == sky_transfer && (a1 < lo || a2 > hi))
+            continue;
+         if (back && back->heightsec != -1)
+            back = R_FakeFlat(seg->backsector, &backsec, NULL, NULL, TRUE);
+         x1 = HW_F(seg->v1->x); y1 = HW_F(seg->v1->y);
+         x2 = HW_F(seg->v2->x); y2 = HW_F(seg->v2->y);
+         for (floor = 0; floor < 2; floor++)
+         {
+            float xyz[12], z;
+            if ((floor ? front->floorpic : front->ceilingpic) != skyflatnum
+                  || !hw_marks(seg, front, back, floor))
+               continue;
+            if (floor)
+            {
+               z = HW_F(front->floorheight);
+               if (z >= hw_view.z)
+                  continue;
+            }
+            else
+               z = HW_F(back && back->ceilingpic == skyflatnum ? back->ceilingheight : front->ceilingheight);
+            for (n = 0; n < 4; n++)
+            {
+               xyz[n * 3]     = n < 2 ? x1 : x2;
+               xyz[n * 3 + 1] = n < 2 ? y1 : y2;
+               xyz[n * 3 + 2] = n == 1 || n == 2 ? z : floor ? z - 32768.0f : z + 32768.0f;
+            }
+            if (!hw_sky_window(c, k, xyz, 4, vw, vh))
+               return;
+            if (id != sky_transfer)
+            {
+               if (a2 < lo) lo = a2;
+               if (a1 > hi) hi = a1;
+            }
+         }
+      }
+   }
+}
+
+void HW_SceneSky(hw_ctx_t *c, float vx, float vy, float vw, float vh)
+{
+   hw_sky_t k;
+   int i;
+   if (!hw_sky_look(&k, sky_transfer, vh))
+      return;
    for (i = 0; i < SKY_COLS; i++)
    {
       float s0 = (float)i / SKY_COLS, s1 = (float)(i + 1) / SKY_COLS;
-      float a0 = hw_view.yaw + aoff + col_angle[i];
-      float a1 = hw_view.yaw + aoff + col_angle[i + 1];
-      float u0 = dir * a0 * (float)(1024.0 / (2.0 * M_PI)) / tw;
-      float u1 = dir * a1 * (float)(1024.0 / (2.0 * M_PI)) / tw;
-      hw_vertex_t *v = HW_Alloc(c, ref, HW_ST_SKYBG, HW_VIEW_2D, 4, c->seq);
+      float a0 = hw_view.yaw + k.aoff + sky_col[i];
+      float a1 = hw_view.yaw + k.aoff + sky_col[i + 1];
+      float u0 = k.dir * a0 * (float)(1024.0 / (2.0 * M_PI)) / k.tw;
+      float u1 = k.dir * a1 * (float)(1024.0 / (2.0 * M_PI)) / k.tw;
+      hw_vertex_t *v = HW_Alloc(c, k.ref, HW_ST_SKYBG, HW_VIEW_2D, 4, c->seq);
       if (!v)
          return;
       c->seq += 1.0f;
-      hw_put(v + 0, vx + vw * s0, vy,      0.0f, u0, v_top, 255, 255, 255);
-      hw_put(v + 1, vx + vw * s0, vy + vh, 0.0f, u0, v_bot, 255, 255, 255);
-      hw_put(v + 2, vx + vw * s1, vy + vh, 0.0f, u1, v_bot, 255, 255, 255);
-      hw_put(v + 3, vx + vw * s1, vy,      0.0f, u1, v_top, 255, 255, 255);
+      hw_put(v + 0, vx + vw * s0, vy + k.over, 0.0f, u0, k.v_top, 255, 255, 255);
+      hw_put(v + 1, vx + vw * s0, vy + vh,     0.0f, u0, k.v_bot, 255, 255, 255);
+      hw_put(v + 2, vx + vw * s1, vy + vh,     0.0f, u1, k.v_bot, 255, 255, 255);
+      hw_put(v + 3, vx + vw * s1, vy + k.over, 0.0f, u1, k.v_top, 255, 255, 255);
+      if (k.over > 0.0f)
+      {
+         if (!(v = HW_Alloc(c, k.ref, HW_ST_SKYBG, HW_VIEW_2D, 4, c->seq)))
+            return;
+         c->seq += 1.0f;
+         hw_put(v + 0, vx + vw * s0, vy,          0.0f, u0, k.v_top, 255, 255, 255);
+         hw_put(v + 1, vx + vw * s0, vy + k.over, 0.0f, u0, k.v_top, 255, 255, 255);
+         hw_put(v + 2, vx + vw * s1, vy + k.over, 0.0f, u1, k.v_top, 255, 255, 255);
+         hw_put(v + 3, vx + vw * s1, vy,          0.0f, u1, k.v_top, 255, 255, 255);
+      }
    }
+   /* a skybox scene is drawn over all of it */
+   if (sky_many && sky_box < 0 && !skyview.active)
+      hw_sky_windows(c, &k, vw, vh);
 }
 
 /* --- the weapon -------------------------------------------------------- */

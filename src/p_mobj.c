@@ -2750,8 +2750,8 @@ void P_BloodSplatter(fixed_t x, fixed_t y, fixed_t z, mobj_t *originator)
 
   mo = P_SpawnMobj(x, y, z, HEXEN_MT_BLOODSPLATTER);
   P_SetTarget(&mo->target, originator);
-  mo->momx = P_SubRandom() << 10;
-  mo->momy = P_SubRandom() << 10;
+  mo->momx = P_SubRandom() * 1024;
+  mo->momy = P_SubRandom() * 1024;
   mo->momz = FRACUNIT * 3;
 }
 

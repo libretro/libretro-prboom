@@ -327,7 +327,8 @@ void P_InitTerrainTypes(void)
 
 int P_GetThingFloorType(mobj_t *thing)
 {
-  if (!TerrainTypes)
+  /* a texture used as a flat has a number past the last flat's */
+  if (!TerrainTypes || thing->subsector->sector->floorpic >= numflats)
     return FLOOR_SOLID;
   return TerrainTypes[thing->subsector->sector->floorpic];
 }

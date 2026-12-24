@@ -1517,6 +1517,10 @@ static void R_ProjectSprite (mobj_t* thing, int lightlevel)
    if (!sprdef->numframes || !sprdef->spriteframes)
       return;
 
+   /* nor for a frame past the last one the wad has */
+   if ((thing->frame & FF_FRAMEMASK) >= sprdef->numframes)
+      return;
+
    /* Voxel sprites: if this thing's sprite is bound to a KVX model, emit a
     * voxel vissprite (a 3D box footprint) instead of the flat billboard.
     * The model is centred on the thing via its pivot; its screen extent
@@ -1811,6 +1815,8 @@ static void R_DrawPSprite (pspdef_t *psp, int lightlevel)
    sprdef = &sprites[psp->state->sprite];
 
    if (!sprdef->numframes || !sprdef->spriteframes)
+      return;
+   if ((psp->state->frame & FF_FRAMEMASK) >= sprdef->numframes)
       return;
 
    sprframe = &sprdef->spriteframes[psp->state->frame & FF_FRAMEMASK];

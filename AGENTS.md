@@ -118,6 +118,10 @@ list of batches; a renderer (`hw_gl.c`, `hw_vk.c`, `hw_d3d9.c`,
   GPU after its draws, so no frame in flight sees it change and nothing
   waits. The lane draws the demos with and without it and the frames must
   be the same.
+- **A sprite is not cut by its own floor or ceiling.** Software clips a
+  thing by what stands in front of it alone. The part of a sprite beyond
+  the plane is drawn where the line of sight meets the plane
+  (`hw_sprite_rows`): the same pixels, at a depth that shows.
 - **What the view sees goes on the automap.** `hw_seg_clip` sets
   `ML_MAPPED` as the software renderer's wall drawing does.
 - **The floor is one mesh, and the walls stand on it.** A subsector's

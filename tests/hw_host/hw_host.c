@@ -12,6 +12,7 @@
  *           [misses=N] [upscale=WxH] [press=id@frame[+held],...]
  *           [against=prefix] [bar=N] [far=N] [holes=N] [driver=vulkan]
  *           [rows=N] [drawn=N] [kept=N] [without=function]
+ *           [again=1] [load=file@frame] [save=file@frame]
  *           [option=value ...]
  *
  * Exits 3 when the core reports more textures made on the draw path, or
@@ -60,6 +61,9 @@ static struct
    bool (*load_game)(const struct retro_game_info *);
    void (*unload_game)(void);
    void (*run)(void);
+   size_t (*serialize_size)(void);
+   bool (*serialize)(void *, size_t);
+   bool (*unserialize)(const void *, size_t);
 } core;
 
 static const char *var_key[MAX_VARS], *var_val[MAX_VARS];
@@ -273,15 +277,19 @@ static bool environment(unsigned cmd, void *data)
  *   holes pixels far brighter than all eight around them and than the
  *         other frame there: the background showing through a crack
  *         between polygons
- * bar=, far= and holes= are the most each may be before the run fails. */
+ *   solid 4 by 4 blocks of the view that differ all over: a piece of
+ *         something missing, or drawn another way, and not the texel to
+ *         one side that edges and far walls are full of
+ * bar=, far=, holes= and solid= are the most each may be before the run
+ * fails. */
 static const char *against;
-static unsigned max_bar = ~0u, max_far = ~0u, max_holes = ~0u;
+static unsigned max_bar = ~0u, max_far = ~0u, max_holes = ~0u, max_solid = ~0u;
 static int measure_failed;
 
 static void measure(const unsigned char *rgb, unsigned w, unsigned h)
 {
    unsigned view_h = h * 160 / 200, bar_y = h - h * 30 / 200;
-   unsigned x, y, rw = 0, rh = 0, bar = 0, astray = 0, holes = 0;
+   unsigned x, y, rw = 0, rh = 0, bar = 0, astray = 0, holes = 0, solid = 0;
    unsigned char *ref = NULL;
    char name[512];
    FILE *f;
@@ -335,12 +343,30 @@ static void measure(const unsigned char *rgb, unsigned w, unsigned h)
                holes++;
          }
       }
-   free(ref);
    astray = (unsigned)((uint64_t)astray * 1000u / ((uint64_t)w * view_h));
-   printf("against %u bar %u far %u holes %u\n", frame_no, bar, astray, holes);
-   if (bar > max_bar || astray > max_far || holes > max_holes)
+   for (y = 0; y + 4 <= view_h; y += 4)
+      for (x = 0; x + 4 <= w; x += 4)
+      {
+         unsigned n = 0, i;
+         for (i = 0; i < 16; i++)
+         {
+            size_t at = ((size_t)(y + i / 4) * w + x + i % 4) * 3;
+            n += abs(rgb[at] - ref[at]) + abs(rgb[at + 1] - ref[at + 1])
+               + abs(rgb[at + 2] - ref[at + 2]) > 60;
+         }
+         solid += n == 16;
+      }
+   printf("against %u bar %u far %u holes %u solid %u\n", frame_no, bar, astray, holes, solid);
+   free(ref);
+   if (bar > max_bar || astray > max_far || holes > max_holes || solid > max_solid)
       measure_failed = 1;
 }
+
+/* again=1: every frame is run, taken back with a save state and run
+ * again, as a frontend's run-ahead does; the second is the one looked at */
+static int again, rehearsal, state_failed;
+static char *load_path, *save_path;
+static unsigned load_at, save_at;
 
 static uint32_t fnv(const unsigned char *p, size_t n, uint32_t h)
 {
@@ -355,6 +381,8 @@ static uint32_t fnv(const unsigned char *p, size_t n, uint32_t h)
 static int want_dump(void)
 {
    unsigned i;
+   if (rehearsal)
+      return 0;
    for (i = 0; i < num_dumps; i++)
       if (dumps[i] == frame_no)
          return 1;
@@ -624,6 +652,66 @@ int main(int argc, char **argv)
       fclose(f);
       return 0;
    }
+   /* mksink=<iwad>=<path>: writes a PWAD of the IWAD's sprites, each 14
+    * lower than it was, so that what stands on a floor reaches well
+    * below it, as some WADs' pickups do */
+   if (argc == 2 && !strncmp(argv[1], "mksink=", 7) && strrchr(argv[1] + 7, '='))
+   {
+      char *out = strrchr(argv[1] + 7, '=');
+      FILE *in, *f;
+      unsigned char *wad, *dir;
+      uint32_t size, n, dirp, k, put = 0, at = 12;
+      int inside = 0;
+      *out++ = 0;
+      in = fopen(argv[1] + 7, "rb");
+      f  = fopen(out, "wb");
+      if (!in || !f)
+         return 2;
+      fseek(in, 0, SEEK_END);
+      size = (uint32_t)ftell(in);
+      fseek(in, 0, SEEK_SET);
+      wad = (unsigned char *)malloc(size);
+      if (!wad || fread(wad, 1, size, in) != size)
+         return 2;
+      memcpy(&n, wad + 4, 4);
+      memcpy(&dirp, wad + 8, 4);
+      dir = (unsigned char *)calloc(n, 16);
+      fseek(f, 12, SEEK_SET);
+      for (k = 0; k < n; k++)
+      {
+         unsigned char *e = wad + dirp + k * 16;
+         uint32_t pos, len;
+         memcpy(&pos, e, 4);
+         memcpy(&len, e + 4, 4);
+         if (!strncmp((char *)e + 8, "S_START", 8))
+            inside = 1;
+         if (!inside)
+            continue;
+         memcpy(dir + put * 16, &at, 4);
+         memcpy(dir + put * 16 + 4, &len, 4);
+         memcpy(dir + put * 16 + 8, e + 8, 8);
+         put++;
+         if (len > 8)
+         {
+            int16_t top_offset;
+            memcpy(&top_offset, wad + pos + 6, 2);
+            top_offset = (int16_t)(top_offset - 14);
+            memcpy(wad + pos + 6, &top_offset, 2);
+         }
+         fwrite(wad + pos, 1, len, f);
+         at += len;
+         if (!strncmp((char *)e + 8, "S_END", 8))
+            break;
+      }
+      fwrite(dir, 16, put, f);
+      fseek(f, 0, SEEK_SET);
+      fwrite("PWAD", 1, 4, f);
+      fwrite(&put, 4, 1, f);
+      fwrite(&at, 4, 1, f);
+      fclose(f);
+      fclose(in);
+      return 0;
+   }
    /* mkglow=<path>: writes a PWAD whose GLDEFS makes common floors,
     * ceilings and wall textures of the first episode glow, for the run
     * with glowing flats and walls */
@@ -883,6 +971,23 @@ int main(int argc, char **argv)
          rows_allowed = (unsigned)strtoul(argv[i] + 5, NULL, 10);
       else if (!strncmp(argv[i], "drawn=", 6))
          drawn_allowed = (unsigned)strtoul(argv[i] + 6, NULL, 10);
+      else if ((!strncmp(argv[i], "load=", 5) || !strncmp(argv[i], "save=", 5)) && strrchr(argv[i], '@'))
+      {
+         char *at = strrchr(argv[i], '@');
+         *at = 0;
+         if (argv[i][0] == 'l')
+         {
+            load_path = argv[i] + 5;
+            load_at   = (unsigned)atoi(at + 1);
+         }
+         else
+         {
+            save_path = argv[i] + 5;
+            save_at   = (unsigned)atoi(at + 1);
+         }
+      }
+      else if (!strncmp(argv[i], "again=", 6))
+         again = atoi(argv[i] + 6);
       else if (!strncmp(argv[i], "kept=", 5))
          kept_wanted = (unsigned)strtoul(argv[i] + 5, NULL, 10);
 #ifndef HOST_D3D
@@ -897,6 +1002,8 @@ int main(int argc, char **argv)
          max_bar = (unsigned)strtoul(argv[i] + 4, NULL, 10);
       else if (!strncmp(argv[i], "far=", 4))
          max_far = (unsigned)strtoul(argv[i] + 4, NULL, 10);
+      else if (!strncmp(argv[i], "solid=", 6))
+         max_solid = (unsigned)strtoul(argv[i] + 6, NULL, 10);
       else if (!strncmp(argv[i], "holes=", 6))
          max_holes = (unsigned)strtoul(argv[i] + 6, NULL, 10);
       else if (!strncmp(argv[i], "upscale=", 8))
@@ -945,6 +1052,7 @@ int main(int argc, char **argv)
    S(init); S(deinit); S(set_environment); S(set_video_refresh); S(set_audio_sample);
    S(set_audio_sample_batch); S(set_input_poll); S(set_input_state);
    S(get_system_av_info); S(load_game); S(unload_game); S(run);
+   S(serialize_size); S(serialize); S(unserialize);
 #undef S
    core.set_environment(environment);
    core.set_video_refresh(video_refresh);
@@ -981,7 +1089,52 @@ int main(int argc, char **argv)
       hw.context_reset();
    }
    for (frame_no = 0; frame_no < frames; frame_no++)
+   {
+      /* before the first there is nothing to save */
+      if (again && frame_no)
+      {
+         size_t size = core.serialize_size();
+         void *state = malloc(size);
+         int saved = state && core.serialize(state, size);
+         rehearsal = 1;
+         core.run();
+         rehearsal = 0;
+         if (!saved || !core.unserialize(state, size))
+         {
+            fprintf(stderr, "hw_host: frame %u: the state could not be %s\n",
+                  frame_no, saved ? "loaded" : "saved");
+            state_failed = 1;
+         }
+         free(state);
+      }
+      if (load_path && frame_no == load_at)
+      {
+         /* load=<file>@<frame>: a state as the core wrote it */
+         FILE *f = fopen(load_path, "rb");
+         static unsigned char state[8u << 20];
+         size_t n = f ? fread(state, 1, sizeof(state), f) : 0;
+         if (f)
+            fclose(f);
+         if (!n || !core.unserialize(state, n))
+         {
+            fprintf(stderr, "hw_host: %s did not load\n", load_path);
+            state_failed = 1;
+         }
+      }
+      if (save_path && frame_no == save_at)
+      {
+         /* save=<file>@<frame> */
+         size_t n = core.serialize_size();
+         void *state = malloc(n);
+         FILE *f = fopen(save_path, "wb");
+         if (!state || !f || !core.serialize(state, n) || fwrite(state, 1, n, f) != n)
+            state_failed = 1;
+         if (f)
+            fclose(f);
+         free(state);
+      }
       core.run();
+   }
    if (have_hw && hw.context_destroy)
       hw.context_destroy();
    core.unload_game();
@@ -1028,6 +1181,8 @@ int main(int argc, char **argv)
       fprintf(stderr, "hw_host: a level's floor mesh has open edges\n");
       rc = 3;
    }
+   if (state_failed)
+      rc = 3;
    if (measure_failed)
    {
       fprintf(stderr, "hw_host: a frame measured past its limit\n");

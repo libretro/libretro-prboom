@@ -80,6 +80,15 @@ FLASH_FAR    ?= 14
 STORE_FRAMES ?= 1700
 STORE_DUMP   ?= $(shell seq -s, 260 50 1690)
 STORE_KEPT   ?= 40
+# every sprite 14 lower than it was, so that things reach below the floor
+# they stand on: cut off there, with the sky at the wrong scale and with
+# fireballs see-through, the frames had 235, 90, 62, 74 and 950 solid
+# blocks unlike software's, and have none.
+SINK_DUMP   ?= 1227,1497,1524,1632,1767
+SINK_SOLID  ?= 5
+# a state loaded as the game starts, at 120 frames a second, where a
+# frame is drawn before the first tic: the status bar must be whole
+HZ_PRESS    ?= 3@200,8@280,8@360,8@440
 UI_DUMP   ?= 430,470,530,600
 UI_PRESS  ?= 3@100,8@140,8@180,8@220,8@260,3@400,3@440,2@500,2@560
 SAME      := "prboom-color_format=24bits (truecolor)" prboom-resolution=640x400
@@ -164,6 +173,30 @@ check: all
 	      against=check_lsw bar=0 far=$(LIGHT_FAR) holes=8 2>check.log >check_cmp.txt \
 	      || { grep '^against' check_cmp.txt; cat check.log; echo "FAILED: $$r against the software renderer, dynamic lights"; exit 1; }; \
 	   grep -c '^against' check_cmp.txt | grep -q '^5$$' || { echo "FAILED: $$r compared too few frames"; exit 1; }; \
+	done; \
+	./hw_host mksink=$(IWAD)=check_sink.wad; \
+	printf '%s\n%s\n' "$(abspath $(IWAD))" check_sink.wad > check_sink.m3u; \
+	./hw_host $(CORE) check_sink.m3u frames=1770 dump=$(SINK_DUMP) out=check_ssw $(SAME) \
+	   prboom-renderer=software >/dev/null 2>check.log \
+	   || { cat check.log; echo "FAILED: software reference, sunk sprites"; exit 1; }; \
+	for r in gl1 arb2 es2 es3 es31 vulkan; do \
+	   VK_ICD_FILENAMES=$(LVP) ./hw_host $(CORE) check_sink.m3u frames=1770 dump=$(SINK_DUMP) out=check_scmp \
+	      $(SAME) prboom-renderer=$$r prboom-render_threads=4 misses=0 \
+	      against=check_ssw bar=0 far=16 solid=$(SINK_SOLID) 2>check.log >check_cmp.txt \
+	      || { grep '^against' check_cmp.txt; cat check.log; echo "FAILED: $$r, sunk sprites"; exit 1; }; \
+	done; \
+	mkdir -p check_hz; echo "uncapped_framerate 11" > check_hz/prboom.cfg; \
+	printf '%s\n' "$(abspath $(IWAD))" > check_hz.m3u; \
+	./hw_host $(CORE) check_hz.m3u frames=700 save=check_hz.state@690 press=$(HZ_PRESS) \
+	   prboom-renderer=software >/dev/null 2>check.log \
+	   || { cat check.log; echo "FAILED: a state at 120 Hz"; exit 1; }; \
+	./hw_host $(CORE) check_hz.m3u frames=60 dump=50 load=check_hz.state@5 out=check_hsw $(SAME) \
+	   prboom-renderer=software >/dev/null 2>check.log \
+	   || { cat check.log; echo "FAILED: software reference, a loaded state"; exit 1; }; \
+	for r in gl1 es3 vulkan; do \
+	   VK_ICD_FILENAMES=$(LVP) ./hw_host $(CORE) check_hz.m3u frames=60 dump=50 load=check_hz.state@5 out=check_hcmp \
+	      $(SAME) prboom-renderer=$$r against=check_hsw bar=0 far=5 2>check.log >check_cmp.txt \
+	      || { grep '^against' check_cmp.txt; cat check.log; echo "FAILED: $$r, a loaded state at 120 Hz"; exit 1; }; \
 	done; \
 	./hw_host mkglow=check_glow.wad; \
 	printf '%s\n%s\n' "$(abspath $(IWAD))" check_glow.wad > check_glow.m3u; \
@@ -260,8 +293,9 @@ check-d3d: hw_host_d3d.exe
 
 clean:
 	rm -f hw_host hw_host_d3d.exe d3d12.dll d3d12core.dll check_*.ppm check_*.txt check.log check_nopnames.wad \
+	   check_sink.wad check_sink.m3u check_hz.m3u check_hz.state \
 	   check_lights.wad check_lights.m3u check_glow.wad check_glow.m3u \
 	   check_vox.wad check_vox.m3u check_portal.wad check_portal.m3u
-	rm -rf check_wine check_nopnames check_lights check_glow check_vox check_portal
+	rm -rf check_wine check_sink check_hz check_nopnames check_lights check_glow check_vox check_portal
 
 .PHONY: all check check-d3d clean

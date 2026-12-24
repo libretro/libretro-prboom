@@ -83,6 +83,9 @@ void R_InterpolateView (player_t *player)
 
   static mobj_t *oviewer;
   fixed_t frac;
+  fixed_t eye_z      = player->viewz;
+  fixed_t prev_z     = player->prev_viewz;
+  angle_t prev_angle = player->prev_viewangle;
 
   dbool   NoInterpolate = paused || (menuactive && !demoplayback);
 
@@ -131,20 +134,29 @@ void R_InterpolateView (player_t *player)
   else
     frac = tic_vars.frac;
 
+  /* A player who has not had a tic yet has no viewz (0, or 1 from
+   * P_SetupLevel), and the last level's angle to turn from: the eye is
+   * where the first tic puts it. */
+  if (eye_z == 0 || eye_z == 1)
+  {
+    eye_z      = prev_z = player->mo->z + player->viewheight;
+    prev_angle = R_SmoothPlaying_Get(player->mo->angle);
+  }
+
   if (movement_smooth)
   {
     viewx = player->mo->PrevX + FixedMul (frac, player->mo->x - player->mo->PrevX);
     viewy = player->mo->PrevY + FixedMul (frac, player->mo->y - player->mo->PrevY);
-    viewz = player->prev_viewz + FixedMul (frac, player->viewz - player->prev_viewz);
+    viewz = prev_z + FixedMul (frac, eye_z - prev_z);
 
-    viewangle = player->prev_viewangle + FixedMul (frac, R_SmoothPlaying_Get(player->mo->angle) - player->prev_viewangle) + viewangleoffset;
+    viewangle = prev_angle + FixedMul (frac, R_SmoothPlaying_Get(player->mo->angle) - prev_angle) + viewangleoffset;
     viewpitch = player->prev_viewpitch + FixedMul (frac, player->mo->pitch - player->prev_viewpitch) + viewpitchoffset;
   }
   else
   {
     viewx = player->mo->x;
     viewy = player->mo->y;
-    viewz = player->viewz;
+    viewz = eye_z;
 
     viewangle = R_SmoothPlaying_Get(player->mo->angle) + viewangleoffset;
     viewpitch = R_SmoothPlaying_Get(player->mo->pitch) + viewpitchoffset;

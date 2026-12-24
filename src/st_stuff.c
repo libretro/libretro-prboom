@@ -1647,6 +1647,14 @@ void ST_Drawer(dbool statusbaron, dbool refresh, dbool fullmenu)
   }
 
   if (statusbaron) {
+    /* What the background is drawn with is settled before it is: a frame
+     * can come ahead of the first tic.  Drawn with anything else, it is
+     * drawn again. */
+    st_armson = st_statusbaron && !deathmatch;
+    if (cached_armson != st_armson
+        || cached_netface != (netgame ? displayplayer : -1)
+        || cached_w != SCREENWIDTH || cached_h != SCREENHEIGHT)
+      st_firsttime = TRUE;
     if (st_firsttime)
     {
       /* If just after ST_Start(), refresh all */

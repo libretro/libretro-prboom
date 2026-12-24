@@ -1486,7 +1486,9 @@ void P_PlayerThink (player_t* player)
    {
       player->mo->PrevX = player->mo->x;
       player->mo->PrevY = player->mo->y;
-      player->prev_viewz = player->viewz;
+      /* before the first tic there is no viewz to come from */
+      player->prev_viewz = (player->viewz == 0 || player->viewz == 1)
+         ? player->mo->z + player->viewheight : player->viewz;
       player->prev_viewangle = R_SmoothPlaying_Get(player->mo->angle) + viewangleoffset;
       player->prev_viewpitch = player->mo->pitch + viewpitchoffset;
    }

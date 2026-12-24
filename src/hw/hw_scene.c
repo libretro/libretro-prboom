@@ -3672,6 +3672,98 @@ static void hw_voxel(hw_ctx_t *c, const voxel_model_t *vox, float x, float y,
    }
 }
 
+/* A sprite, as strips from its top to its foot.  Software draws a thing
+ * whole though its picture reach below the floor it stands on or above
+ * the ceiling over it, where a depth test would cut it off.  The part
+ * beyond is drawn where the line of sight to it meets that plane: the
+ * same pixels, at the plane's own depth, so that what stands in front
+ * still hides it.  A strip there is upright, a row of the picture at the
+ * nearest depth the row wants. */
+#define SPR_ROWS 64
+#define SPR_LIFT 0.125f    /* off the plane, towards the view */
+typedef struct
+{
+   float z, v, pull;       /* pull: how far to it along the line of sight */
+} hw_sprow_t;
+
+static int hw_sprite_rows(hw_sprow_t *r, float zt, float zb, int h, int beyond,
+      float lo, float hi)
+{
+   int n = 0, i;
+   float eye = hw_view.z, step = h > 0 ? (zt - zb) / (float)h : 0.0f;
+   /* a plane matters only from the side it is seen on */
+   int over  = (beyond & 2) && zt > hi && eye < hi - 1.0f;
+   int under = (beyond & 1) && zb < lo && eye > lo + 1.0f;
+   int first = 0, last = h, stride = 1;
+   if (step <= 0.0f || (!over && !under))
+   {
+      r[0].z = zt; r[0].v = 0.0f; r[0].pull = 1.0f;
+      r[1].z = zb; r[1].v = 1.0f; r[1].pull = 1.0f;
+      return 2;
+   }
+   if (over)
+   {
+      first = (int)ceil((zt - hi) / step);
+      if (first > h) first = h;
+   }
+   if (under)
+   {
+      last = (int)floor((zt - lo) / step);
+      if (last < first) last = first;
+   }
+   if (first + (h - last) > SPR_ROWS - 4)
+      stride = (first + (h - last)) / (SPR_ROWS - 4) + 1;
+   for (i = 0; i <= h; i++)
+   {
+      float z = zt - step * (float)i;
+      if (i > first && i < last)
+         continue;
+      if (i < first && i % stride)
+         continue;
+      if (i > last && i < h && (h - i) % stride)
+         continue;
+      r[n].z    = z;
+      r[n].v    = (float)i / (float)h;
+      r[n].pull = 1.0f;
+      if (over && z > hi)
+         r[n].pull = (hi - SPR_LIFT - eye) / (z - eye);
+      else if (under && z < lo)
+         r[n].pull = (eye - lo - SPR_LIFT) / (eye - z);
+      n++;
+   }
+   return n;
+}
+
+/* strip i of a sprite between two of its rows */
+static void hw_sprite_strip(hw_vertex_t *v, const hw_sprow_t *r, float x0, float y0,
+      float x1, float y1, float u0, float u1, int light, int bright, int alpha)
+{
+   int i;
+   static const int row[4] = { 0, 1, 1, 0 };
+   float pull = r[0].pull < r[1].pull ? r[0].pull : r[1].pull;
+   for (i = 0; i < 4; i++)
+   {
+      const hw_sprow_t *q = &r[row[i]];
+      float x = i < 2 ? x0 : x1, y = i < 2 ? y0 : y1;
+      hw_put(v + i, hw_view.x + (x - hw_view.x) * pull, hw_view.y + (y - hw_view.y) * pull,
+            hw_view.z + (q->z - hw_view.z) * pull, i < 2 ? u0 : u1, q->v, light, bright, alpha);
+   }
+   if (pull < 1.0f && !bright && !hw_view.fullbright)
+   {
+      /* lit as the rest of it, and not as what is nearer */
+      float d = (x0 - hw_view.x) * hw_view.fx + (y0 - hw_view.y) * hw_view.fy, k;
+      if (light < 0)   light = 0;
+      if (light > 255) light = 255;
+      k = HW_LightFactor(light, d) / HW_LightFactor(light, d * pull);
+      for (i = 0; i < 4; i++)
+      {
+         v[i].r = (unsigned char)((float)v[i].r * k + 0.5f);
+         v[i].g = (unsigned char)((float)v[i].g * k + 0.5f);
+         v[i].b = (unsigned char)((float)v[i].b * k + 0.5f);
+      }
+   }
+}
+
 void HW_SceneThings(hw_ctx_t *c)
 {
    int k;
@@ -3689,7 +3781,8 @@ void HW_SceneThings(hw_ctx_t *c)
       int lump, flip, frame, light, bright, state = HW_ST_MASKED, alpha = 255;
       unsigned char shade = 255;
       hw_vertex_t *v;
-      int i;
+      hw_sprow_t rows[SPR_ROWS];
+      int i, row, nrows;
 
       if (raven && (thing->flags2 & MF2_DONTDRAW))
          continue;
@@ -3787,18 +3880,24 @@ void HW_SceneThings(hw_ctx_t *c)
          if (alpha > 255) alpha = 255;
          if (alpha < 0)   alpha = 0;
       }
-      else if (thing->flags & MF_TRANSLUCENT)
-      {
-         state = HW_ST_TRANS; alpha = 168;
-      }
 
+      {
+         const sector_t *sec = thing->subsector->sector;
+         float lo = HW_F(P_FloorZAtPoint(sec, fx, fy)), hi = HW_F(P_CeilingZAtPoint(sec, fx, fy));
+         /* sky hides nothing, and deep water is seen into */
+         int beyond = sec->heightsec != -1 ? 0
+            : 1 | ((sec->ceilingpic == skyflatnum || (sec->ceilingpic & PL_SKYFLAT)) ? 0 : 2);
+         /* the highest floor it is on, though its middle be past the edge */
+         if (lo < HW_F(thing->floorz) && z >= HW_F(thing->floorz))
+            lo = HW_F(thing->floorz);
+         nrows = hw_sprite_rows(rows, zt, zb, ti->h, beyond, lo, hi);
+      }
+      for (row = 0; row + 1 < nrows; row++)
+      {
       v = HW_Alloc(c, HW_TEXREF(HW_TK_HANDLE, ti->handle), state, c->view, 4, dist);
       if (!v)
-         continue;
-      hw_put(v + 0, x0, y0, zt, u0, 0.0f, light, bright, alpha);
-      hw_put(v + 1, x0, y0, zb, u0, 1.0f, light, bright, alpha);
-      hw_put(v + 2, x1, y1, zb, u1, 1.0f, light, bright, alpha);
-      hw_put(v + 3, x1, y1, zt, u1, 0.0f, light, bright, alpha);
+         break;
+      hw_sprite_strip(v, rows + row, x0, y0, x1, y1, u0, u1, light, bright, alpha);
       if (!shade)
          for (i = 0; i < 4; i++)
             v[i].r = v[i].g = v[i].b = 0;
@@ -3825,10 +3924,7 @@ void HW_SceneThings(hw_ctx_t *c)
                HW_ST_ADD, c->view, 4, dist);
          if (t)
          {
-            hw_put(t + 0, x0, y0, zt, u0, 0.0f, 255, 255, alpha);
-            hw_put(t + 1, x0, y0, zb, u0, 1.0f, 255, 255, alpha);
-            hw_put(t + 2, x1, y1, zb, u1, 1.0f, 255, 255, alpha);
-            hw_put(t + 3, x1, y1, zt, u1, 0.0f, 255, 255, alpha);
+            hw_sprite_strip(t, rows + row, x0, y0, x1, y1, u0, u1, 255, 255, alpha);
             for (i = 0; i < 4; i++)
             {
                float g;
@@ -3840,6 +3936,7 @@ void HW_SceneThings(hw_ctx_t *c)
                t[i].b = (unsigned char)(g * (float)hw_view.cm[2] + 0.5f);
             }
          }
+      }
       }
    }
 }
@@ -3944,7 +4041,7 @@ void HW_SceneSky(hw_ctx_t *c, float vx, float vy, float vw, float vh)
     * ANIMDEFS is what animates it */
    int tex = U_ZAnimPresent ? texturetranslation[skytexture] : skytexture;
    unsigned ref;
-   float tw, th, mid, shift, v_top, v_bot, aoff = 0.0f, dir = 1.0f;
+   float tw, th, mid, half, shift, v_top, v_bot, aoff = 0.0f, dir = 1.0f;
    /* the angle of each column's edge off the view's middle: the same
     * every frame until the field of view changes */
    static float col_angle[SKY_COLS + 1], col_tan_h;
@@ -3962,6 +4059,8 @@ void HW_SceneSky(hw_ctx_t *c, float vx, float vy, float vw, float vh)
          const side_t *s = &sides[l->sidenum[0]];
          tex  = texturetranslation[s->toptexture];
          mid  = HW_F(s->rowoffset) - 28.0f;
+         if (skystretch)
+            mid = mid * HW_F(textureheight[tex]) / (float)SKYSTRETCH_HEIGHT;
          aoff = (float)((double)(unsigned)s->textureoffset * (2.0 * M_PI / 4294967296.0));
          if (l->special != 272)
             dir = -1.0f;
@@ -3973,10 +4072,12 @@ void HW_SceneSky(hw_ctx_t *c, float vx, float vy, float vw, float vh)
       return;
    ref = HW_TEXREF(HW_TK_WALL, tex);
    HW_TexSize(ref, &tw, &th);
-   /* the software sky is a wall at a fixed scale that the look shifts */
-   shift = (float)tan(hw_view.pitch) * 100.0f / hw_view.tan_v;
-   v_top = (mid - 100.0f - shift) / th;
-   v_bot = (mid + 100.0f - shift) / th;
+   /* The software sky is a wall at a fixed scale, so many rows of it to
+    * a line of the screen and not of the view, that the look shifts. */
+   half  = (float)viewheight * 0.5f * HW_F(skyiscale);
+   shift = (float)tan(hw_view.pitch) * half / hw_view.tan_v;
+   v_top = (mid - half - shift) / th;
+   v_bot = (mid + half - shift) / th;
    if (col_tan_h != hw_view.tan_h)
    {
       col_tan_h = hw_view.tan_h;

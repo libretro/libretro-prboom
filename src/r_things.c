@@ -2295,7 +2295,7 @@ void R_DrawMasked(void)
 
 
    // draw the psprites on top of everything
-   //  but does not draw on side views
-   if (!viewangleoffset && !viewpitchoffset)
+   //  but does not draw on side views, or in a portal's or skybox's scene
+   if (!viewangleoffset && !viewpitchoffset && !r_in_skybox)
       R_DrawPlayerSprites ();
 }

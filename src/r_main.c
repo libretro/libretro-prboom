@@ -1050,6 +1050,9 @@ static void R_RenderCompositeView(fixed_t camx, fixed_t camy, fixed_t camz,
   R_ClearDrawSegs();
   R_ClearPlanes();
   R_ClearSprites();
+  /* a sector's things are added once a scene, not once a frame: two
+   * windows may show the same room */
+  validcount++;
 
   /* The composite below copies only the sb_top..sb_bot span of each column
    * out of the scratch buffer, so columns with no sky span for this skybox
@@ -1414,6 +1417,10 @@ void R_RenderPlayerView (player_t* player)
       }
     }
 
+    /* The mask is the main view's: nothing a window's or a skybox's own
+     * scene draws may cover pixels in it. */
+    sky_reveal_active = 0;
+
     /* Default 3D skybox: the reveal mask now holds exactly the pixels the
      * plane pass left showing the skybox scene (sky-plane skips minus any
      * later plane draw over them).  Render the scene sealed to those
@@ -1426,7 +1433,6 @@ void R_RenderPlayerView (player_t* player)
 #ifdef PRBOOM_RENDER_PROFILE
       unsigned long long skm0 = I_RenderProfileUsec();
 #endif
-      sky_reveal_active = 0;   /* no cover hooks inside the skybox scene */
       if (R_SkyRevealExtents(sb_top, sb_bot))
       {
         skybox_t gsb;

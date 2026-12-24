@@ -170,6 +170,19 @@ static void R_RecalcLineFlags(void)
     if (backsector->ffloors || frontsector->ffloors) {
       linedef->r_flags = 0; return;
     }
+    /* so must the edge of a portal's window, whose sector is as a rule its
+     * neighbour's twin: R_StoreWallRange marks it */
+    if (sector_portals_active && curline->backsector
+        && curline->frontsector != curline->backsector)
+    {
+      int fs = (int)(curline->frontsector - sectors);
+      int bs = (int)(curline->backsector - sectors);
+      if ((floorportals && (floorportals[fs].active || floorportals[bs].active)) ||
+          (ceilingportals && (ceilingportals[fs].active || ceilingportals[bs].active)))
+      {
+        linedef->r_flags = 0; return;
+      }
+    }
     if (backsector->ceilingheight != frontsector->ceilingheight
   || backsector->floorheight != frontsector->floorheight
   || curline->sidedef->midtexture

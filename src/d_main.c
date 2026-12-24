@@ -2162,6 +2162,12 @@ void D_DoomDeinit(void)
   gametic      = 0;
   basetic      = 0;
   maketic      = 0;
+  /* and which game it was: the next session's tables are made before its
+   * IWAD has been looked at */
+  heretic      = FALSE;
+  hexen        = FALSE;
+  raven        = FALSE;
+  gamemission  = doom;
 }
 
 //

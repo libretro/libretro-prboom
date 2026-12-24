@@ -198,12 +198,15 @@ static void mix_sample(int16_t l, int16_t r)
  * worth of subsystems are up when the teardown runs. */
 static const char *make_bad(int which)
 {
-   static const char *names[3] =
-      { "bad_short.wad", "bad_magic.wad", "bad_dir.wad" };
+   static const char *names[5] =
+      { "bad_short.wad", "bad_magic.wad", "bad_dir.wad",
+        "bad_heretic.wad", "bad_hexen.wad" };
+   static const char *sign[3] = { "M_HTIC", "MAPINFO", "MAP01" };
    unsigned char buf[16];
+   int i;
    FILE *o;
 
-   if (which < 0 || which > 2)
+   if (which < 0 || which > 4)
       return NULL;
    o = fopen(names[which], "wb");
    if (!o)
@@ -227,6 +230,22 @@ static const char *make_bad(int which)
          buf[4] = 0x10;                       /* numlumps    = 16 */
          buf[8] = 0x00; buf[9] = 0x10;        /* infotable   = 4096 */
          fwrite(buf, 1, 12, o);
+         break;
+      case 3:   /* an IWAD with the lumps that tell Heretic, or Hexen, and */
+      case 4:   /* no others: the game is known, its tables are made, and
+                 * then there is nothing to load.  The next session must
+                 * not take itself for that game. */
+         memset(buf, 0, sizeof(buf));
+         memcpy(buf, "IWAD", 4);
+         buf[4] = which == 3 ? 1 : 3;
+         buf[8] = 12;
+         fwrite(buf, 1, 12, o);
+         for (i = 0; i < (which == 3 ? 1 : 3); i++)
+         {
+            memset(buf, 0, sizeof(buf));
+            strcpy((char *)buf + 8, sign[i]);
+            fwrite(buf, 1, 16, o);
+         }
          break;
    }
    fclose(o);
@@ -857,7 +876,7 @@ int main(int argc, char **argv)
       if (failmode && s > 1)
       {
          int w;
-         for (w = 0; w < 3; w++)
+         for (w = 0; w < 5; w++)
          {
             const char *bad = make_bad(w);
             struct retro_game_info binfo;

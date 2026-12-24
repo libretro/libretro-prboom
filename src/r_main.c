@@ -672,6 +672,10 @@ void R_Deinit(void)
    }
    numsprites = 0;
 
+   /* numbers into this game's textures: the next one sizes its sky
+    * before a level has set them */
+   skytexture = Sky1Texture = Sky2Texture = 0;
+
    /* c_zlight: malloc'd (= Z_Malloc) by R_InitLightTables; entries
     * are pointers INTO colormaps[t], so freeing colormaps below
     * doesn't leave c_zlight itself in a worse state. */

@@ -83,6 +83,15 @@ typedef struct hw_keep
 #define HW_CAP_UPSCALER       (1 << 4) /* depth and motion vectors can be handed over */
 #define HW_CAP_STORE          (1 << 5) /* has a store (hw_keep_t) */
 
+#define HW_CAP_SHOWN          (1 << 7) /* can take the last frame handed over as a still */
+#define HW_CAP_STILL_FLIP     (1 << 6) /* a still's first row is the frame's last */
+
+/* The stills: two pictures of whole frames a renderer keeps for the
+ * builder, taken on the GPU from a frame as it ends (hw_frame_t.grab)
+ * and drawn like a texture under these handles. */
+#define HW_STILLS     2
+#define HW_TEX_STILL  0xfffffff0u
+
 #define HW_TEX_REPEAT 1
 #define HW_TEX_LINEAR 2   /* the 2D layer when it is scaled by a fraction */
 
@@ -104,6 +113,10 @@ typedef struct hw_frame
    unsigned range_first[17], range_count[17];
    const hw_keep_t *keeps;        /* into the store, after the draws */
    unsigned num_keeps;
+   int grab;                      /* 1 + the still this frame becomes, or 0 */
+   int take_shown;                /* the last frame handed over becomes the first still,
+                                   * before this one is drawn (HW_CAP_SHOWN) */
+   int unseen;                    /* drawn for that alone: not handed over */
    /* temporal upscaler, when upscale is set: the previous frame's clip
     * position of a point is reproj * (this frame's clip position) */
    int upscale;
@@ -132,6 +145,8 @@ typedef struct hw_backend
    /* size the streams and the store; an event, never a frame */
    int  (*set_capacity)(unsigned max_vertices, unsigned max_indices,
          unsigned max_store);
+   /* make the stills, for frames of a size; an event */
+   int  (*set_stills)(unsigned width, unsigned height);
    /* lend the frame's streams.  0: skip the frame. */
    int  (*frame_begin)(unsigned width, unsigned height,
          hw_vertex_t **vertices, unsigned **indices);
@@ -187,6 +202,11 @@ struct player_s;
 #define HW_SetScale(s) ((void)(s))
 #define HW_Upscaling() 0
 #define HW_Reset() ((void)0)
+#define HW_GrabStart(on) ((void)0)
+#define HW_WipeReady() 0
+#define HW_WipeHeld() 0
+#define HW_WipeEnd(s, w, h, p) ((void)0)
+#define HW_WipeStep(y, n, layer, last) ((void)0)
 #else
 /* 1 while a hardware renderer draws the game */
 extern int hw_active;
@@ -208,6 +228,16 @@ int  HW_FinishFrame(const void *screen, unsigned width, unsigned height,
 void HW_SetScale(int scale);
 int  HW_Upscaling(void);        /* the frontend's upscaler sets the 3D view's size */
 void HW_Reset(void);             /* a cut: the upscaler's history is void */
+/* The melt (f_wipe.c), from one still to another. */
+void HW_GrabStart(int on);       /* a melt may follow the next frame */
+int  HW_WipeReady(void);         /* there is a picture to melt from */
+/* the frame just built is kept to melt to, and not shown */
+void HW_WipeEnd(const void *screen, unsigned width, unsigned height, unsigned pitch);
+int  HW_WipeHeld(void);          /* both are there, and nothing has taken their place */
+/* the next frame is a step of the melt: how far down each of n columns
+ * of the first has come, whether the software screen goes over it, and
+ * whether it is the last */
+void HW_WipeStep(const int *y, int n, int layer, int last);
 /* counters reported at unload and gated by the test hosts */
 extern unsigned hw_tex_misses;
 extern unsigned hw_stream_spills;

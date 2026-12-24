@@ -4947,10 +4947,8 @@ static int I_WipeSnapshotWanted(void)
  * player never saw reads as corruption. */
 dbool I_WipeSourceValid(void)
 {
-   /* a wipe melts one software screen into another; a hardware frame is
-    * not one */
    if (hw_active)
-      return false;
+      return HW_WipeReady() ? true : false;
    return wipe_src_valid ? true : false;
 }
 
@@ -4966,6 +4964,11 @@ void I_FinishUpdate (void)
    if (hw_active)
    {
       unsigned w = 0, h = 0;
+      /* only OpenGL copies for this, and there a copy more in a menu or
+       * between levels is no loss: under run-ahead a transition begun
+       * there can come with no frame's notice */
+      HW_GrabStart(I_WipeSnapshotWanted() || menuactive != mnact_inactive
+            || gamestate != GS_LEVEL);
       if (HW_FinishFrame(screen_buf, SCREENWIDTH, SCREENHEIGHT, SCREENPITCH, &w, &h))
          video_cb(RETRO_HW_FRAME_BUFFER_VALID, w, h, 0);
       else

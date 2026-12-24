@@ -59,9 +59,10 @@ static struct
    ID3D11RasterizerState *raster;
    ID3D11SamplerState *sampler[2][2];
    dx11_target_t target[DX11_SLOTS];
-   unsigned cur;
+   unsigned cur, shown;                 /* shown: the target last handed over */
    dx11_tex_t *tex;
    unsigned ntex, tex_cap;
+   dx11_tex_t still[HW_STILLS];
    unsigned cap_v, cap_i;
 } dx;
 
@@ -268,12 +269,44 @@ static void dx11_tex_reset(void)
    dx.ntex = 0;
 }
 
+static int dx11_set_stills(unsigned w, unsigned h)
+{
+   D3D11_TEXTURE2D_DESC td;
+   int i;
+   for (i = 0; i < HW_STILLS; i++)
+   {
+      if (dx.still[i].srv) ID3D11ShaderResourceView_Release(dx.still[i].srv);
+      if (dx.still[i].tex) ID3D11Texture2D_Release(dx.still[i].tex);
+   }
+   memset(dx.still, 0, sizeof(dx.still));
+   memset(&td, 0, sizeof(td));
+   td.Width = w;
+   td.Height = h;
+   td.MipLevels = 1;
+   td.ArraySize = 1;
+   td.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+   td.SampleDesc.Count = 1;
+   td.Usage = D3D11_USAGE_DEFAULT;
+   td.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+   for (i = 0; i < HW_STILLS && w; i++)
+   {
+      if (FAILED(ID3D11Device_CreateTexture2D(dx.dev, &td, NULL, &dx.still[i].tex))
+            || FAILED(ID3D11Device_CreateShaderResourceView(dx.dev,
+                  (ID3D11Resource *)dx.still[i].tex, NULL, &dx.still[i].srv)))
+         return 0;
+      dx.still[i].w = w;
+      dx.still[i].h = h;
+   }
+   return 1;
+}
+
 static void dx11_deinit(void)
 {
    int i, j;
    if (!dx.dev)
       return;
    dx11_tex_reset();
+   dx11_set_stills(0, 0);
    free(dx.tex);
    dx11_streams_free();
    for (i = 0; i < DX11_SLOTS; i++)
@@ -406,6 +439,12 @@ static void dx11_block(const hw_frame_t *f, int state, int view)
    }
 }
 
+static void dx11_still_copy(const dx11_tex_t *to, const dx11_target_t *from)
+{
+   if (to->srv && from->color && to->w == from->w && to->h == from->h)
+      ID3D11DeviceContext_CopyResource(dx.ctx, (ID3D11Resource *)to->tex, (ID3D11Resource *)from->color);
+}
+
 static void dx11_frame_end(const hw_frame_t *f)
 {
    dx11_target_t *t = &dx.target[dx.cur];
@@ -423,6 +462,12 @@ static void dx11_frame_end(const hw_frame_t *f)
 
    /* the frontend has had the context: everything is set again */
    ID3D11DeviceContext_PSSetShaderResources(dx.ctx, 0, 1, &none);
+   /* before anything is drawn: with one target it is this one */
+   if (f->take_shown)
+   {
+      ID3D11DeviceContext_OMSetRenderTargets(dx.ctx, 0, NULL, NULL);
+      dx11_still_copy(&dx.still[0], &dx.target[dx.shown]);
+   }
    ID3D11DeviceContext_OMSetRenderTargets(dx.ctx, 1, &t->rtv, t->dsv);
    ID3D11DeviceContext_ClearRenderTargetView(dx.ctx, t->rtv, black);
    ID3D11DeviceContext_ClearDepthStencilView(dx.ctx, t->dsv, D3D11_CLEAR_DEPTH, 1.0f, 0);
@@ -471,9 +516,10 @@ static void dx11_frame_end(const hw_frame_t *f)
          last_state = b->state;
          last_view  = b->view;
       }
-      if (b->tex != last_tex && b->tex && b->tex <= dx.ntex)
+      if (b->tex != last_tex && b->tex && (b->tex <= dx.ntex || b->tex >= HW_TEX_STILL))
       {
-         const dx11_tex_t *tx = &dx.tex[b->tex - 1];
+         const dx11_tex_t *tx = b->tex >= HW_TEX_STILL ? &dx.still[b->tex - HW_TEX_STILL]
+            : &dx.tex[b->tex - 1];
          ID3D11DeviceContext_PSSetShaderResources(dx.ctx, 0, 1, (ID3D11ShaderResourceView **)&tx->srv);
          ID3D11DeviceContext_PSSetSamplers(dx.ctx, 0, 1,
                &dx.sampler[(tx->flags & HW_TEX_LINEAR) ? 1 : 0][(tx->flags & HW_TEX_REPEAT) ? 1 : 0]);
@@ -504,9 +550,15 @@ static void dx11_frame_end(const hw_frame_t *f)
 
    /* the target stops being one before it is read */
    ID3D11DeviceContext_OMSetRenderTargets(dx.ctx, 0, NULL, NULL);
+   ID3D11DeviceContext_PSSetShaderResources(dx.ctx, 0, 1, &none);
+   if (f->grab)
+      dx11_still_copy(&dx.still[f->grab - 1], t);
+   if (!f->unseen)
+      dx.shown = dx.cur;
    if (dx.v2)
    {
-      dx.iface->set_texture(dx.iface->handle, t->color);
+      if (!f->unseen)
+         dx.iface->set_texture(dx.iface->handle, t->color);
       dx11_unlock();
    }
    else
@@ -516,13 +568,14 @@ static void dx11_frame_end(const hw_frame_t *f)
 const hw_backend_t hw_backend_d3d11 =
 {
    "Direct3D 11",
-   HW_CAP_DEPTH_ZERO_ONE | HW_CAP_NPOT_REPEAT | HW_CAP_STORE,
+   HW_CAP_DEPTH_ZERO_ONE | HW_CAP_NPOT_REPEAT | HW_CAP_STORE | HW_CAP_SHOWN,
    dx11_init,
    dx11_deinit,
    dx11_tex_create,
    dx11_tex_update,
    dx11_tex_reset,
    dx11_set_capacity,
+   dx11_set_stills,
    dx11_frame_begin,
    dx11_frame_end,
    NULL

@@ -80,6 +80,14 @@ FLASH_FAR    ?= 14
 STORE_FRAMES ?= 1700
 STORE_DUMP   ?= $(shell seq -s, 260 50 1690)
 STORE_KEPT   ?= 40
+# a new game from the menu, which melts in, with the menu opened and shut
+# again while it does; and the same as a frontend with run-ahead goes
+# about it.  Drawn with no melt the frames are 80 per mille away from
+# software's and the bar is all wrong, with it 2.
+MELT_FRAMES ?= 290
+MELT_DUMP   ?= 222,226,230,236,240,244,250,254,258,264,280
+MELT_PRESS  ?= 3@100,8@140,8@180,8@220,3@232,3@246
+MELT_FAR    ?= 5
 # every sprite 14 lower than it was, so that things reach below the floor
 # they stand on: cut off there, with the sky at the wrong scale and with
 # fireballs see-through, the frames had 235, 90, 62, 74 and 950 solid
@@ -243,6 +251,17 @@ check: all
 	      against=check_fsw bar=0 far=$(FLASH_FAR) 2>check.log >check_cmp.txt \
 	      || { grep '^against' check_cmp.txt; cat check.log; echo "FAILED: $$r, palette flashes"; exit 1; }; \
 	done; \
+	for a in 0 1; do \
+	   ./hw_host $(CORE) $(IWAD) frames=$(MELT_FRAMES) dump=$(MELT_DUMP) out=check_msw $(SAME) press=$(MELT_PRESS) \
+	      again=$$a prboom-renderer=software >/dev/null 2>check.log \
+	      || { cat check.log; echo "FAILED: software reference, the melt (run-ahead $$a)"; exit 1; }; \
+	   for r in gl1 arb2 es2 es3 es31 vulkan; do \
+	      VK_ICD_FILENAMES=$(LVP) ./hw_host $(CORE) $(IWAD) frames=$(MELT_FRAMES) dump=$(MELT_DUMP) out=check_mcmp \
+	         $(SAME) press=$(MELT_PRESS) again=$$a prboom-renderer=$$r prboom-render_threads=4 misses=0 \
+	         against=check_msw bar=0 far=$(MELT_FAR) 2>check.log >check_cmp.txt \
+	         || { grep '^against' check_cmp.txt; cat check.log; echo "FAILED: $$r, the melt (run-ahead $$a)"; exit 1; }; \
+	   done; \
+	done; \
 	./hw_host $(CORE) $(IWAD) frames=$(UI_FRAMES) dump=$(UI_DUMP) out=check_uisw $(SAME) press=$(UI_PRESS) \
 	   prboom-renderer=software >/dev/null 2>check.log \
 	   || { cat check.log; echo "FAILED: software reference for the menu and automap"; exit 1; }; \
@@ -268,7 +287,9 @@ WINE   ?= env -i HOME="$$HOME" PATH="$$PATH" DISPLAY="$$DISPLAY" WINEPREFIX="$(a
 D3D_FRAMES ?= 1550
 D3D_DUMP   ?= 1260,1400,1540
 D3DS       ?= d3d9 d3d11 d3d12
-D3DHOST     = $(WINE) wine hw_host_d3d.exe $(DLL) $(IWAD) frames=$(D3D_FRAMES) dump=$(D3D_DUMP) $(SAME)
+D3DWINE     = $(WINE) wine hw_host_d3d.exe $(DLL) $(IWAD) $(SAME)
+D3DHOST     = $(D3DWINE) frames=$(D3D_FRAMES) dump=$(D3D_DUMP)
+D3DMELT     = $(D3DWINE) frames=$(MELT_FRAMES) dump=$(MELT_DUMP) press=$(MELT_PRESS)
 
 hw_host_d3d.exe: hw_host.c hw_host_d3d.c hw_host_d3d.h
 	$(MINGW) -O1 -g -Wall -W -Wno-unused-parameter -DHOST_D3D -I../../libretro/libretro-common/include \
@@ -281,6 +302,8 @@ check-d3d: hw_host_d3d.exe
 	done; \
 	$(D3DHOST) out=check_dsw prboom-renderer=software >check_cmp.txt 2>check.log \
 	   || { cat check.log; echo "FAILED: software reference under Wine"; exit 1; }; \
+	$(D3DMELT) out=check_dmsw prboom-renderer=software >check_cmp.txt 2>check.log \
+	   || { cat check.log; echo "FAILED: software reference under Wine, the melt"; exit 1; }; \
 	for r in $(D3DS); do \
 	   k="kept=$(STORE_KEPT)"; [ $$r = d3d9 ] && k=; \
 	   $(D3DHOST) out=check_dcmp prboom-renderer=$$r prboom-render_threads=4 \
@@ -288,6 +311,9 @@ check-d3d: hw_host_d3d.exe
 	      || { grep '^against' check_cmp.txt; cat check.log; echo "FAILED: $$r"; exit 1; }; \
 	   grep -c '^against' check_cmp.txt | grep -q '^3$$' || { cat check.log; echo "FAILED: $$r compared too few frames"; exit 1; }; \
 	   grep 'renderer, ' check.log || true; grep '^against' check_cmp.txt; \
+	   $(D3DMELT) out=check_dmcmp prboom-renderer=$$r misses=0 against=check_dmsw bar=0 far=$(MELT_FAR) \
+	      >check_cmp.txt 2>check.log \
+	      || { grep '^against' check_cmp.txt; cat check.log; echo "FAILED: $$r, the melt"; exit 1; }; \
 	done; \
 	echo "hw_host: Direct3D passed"
 

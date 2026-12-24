@@ -37,10 +37,12 @@
 
 #include "z_zone.h"
 #include "doomdef.h"
+#include "doomstat.h"
 #include "i_video.h"
 #include "v_video.h"
 #include "m_random.h"
 #include "f_wipe.h"
+#include "hw/hw_rhi.h"
 
 //
 // SCREEN WIPE PACKAGE
@@ -72,8 +74,13 @@ static int wipe_valid;
  * holding a step of the melt and not the picture before it */
 static int wipe_keep;
 
+/* With a hardware renderer both pictures are the renderer's own, taken
+ * and melted on the GPU (HW_WipeEnd, HW_WipeStep); only where the columns
+ * are is worked out here. */
 static int wipe_ScreensHeld(void)
 {
+  if (hw_active)
+    return HW_WipeHeld();
   return wipe_scr_start.data && wipe_scr_end.data
       && screens[SRC_SCR].data == wipe_scr_start.data
       && screens[DEST_SCR].data == wipe_scr_end.data
@@ -85,7 +92,8 @@ static int wipe_initMelt(int ticks)
   int i;
 
   // copy start screen to main screen
-  for(i=0;i<SCREENHEIGHT;i++)
+  if (!hw_active)
+    for(i=0;i<SCREENHEIGHT;i++)
     memcpy(wipe_scr.data+i * SURFACE_BYTE_PITCH,
            wipe_scr_start.data+i * SURFACE_BYTE_PITCH,
            SCREENWIDTH * SURFACE_PIXEL_DEPTH);
@@ -154,6 +162,8 @@ static int wipe_doMelt(int ticks)
        * Under the direct-render path screens[0].data (= wipe_scr.data)
        * rotates per frame, so every frame still paints the full
        * screen rather than relying on previous frames' writes. */
+      if (hw_active)
+         continue;
       for (y = 0; y < SCREENHEIGHT; y++)
       {
          /* Byte-addressed: the melt is a pure copy with no colour maths,
@@ -216,6 +226,11 @@ static int wipe_exitMelt(int ticks)
 
 int wipe_StartScreen(void)
 {
+  if (hw_active)
+  {
+    wipe_keep = wipe_valid = 0;
+    return 0;
+  }
   if (wipe_keep && wipe_scr_start.data
       && screens[SRC_SCR].data == wipe_scr_start.data
       && wipe_scr_start.height == SCREENHEIGHT)
@@ -239,6 +254,11 @@ int wipe_StartScreen(void)
 int wipe_EndScreen(void)
 {
   wipe_valid = 0;
+  if (hw_active)
+  {
+    HW_WipeEnd(screens[0].data, SCREENWIDTH, SCREENHEIGHT, SURFACE_BYTE_PITCH);
+    return 0;
+  }
   wipe_scr_end.height = SCREENHEIGHT;
   wipe_scr_end.not_on_heap = FALSE;
   V_AllocScreen(&wipe_scr_end);
@@ -253,6 +273,13 @@ int wipe_EndScreen(void)
 // killough 3/5/98: reformatted and cleaned up
 int wipe_ScreenWipe(int ticks)
 {
+   int done;
+   /* no pictures to melt between: it is over */
+   if (!wipe_ScreensHeld())
+   {
+      wipe_go = wipe_valid = 0;
+      return 1;
+   }
    if (!wipe_go)                                    // initial stuff
    {
       wipe_go = 1;
@@ -270,11 +297,14 @@ int wipe_ScreenWipe(int ticks)
     * struct-copy pattern from initial setup still works. */
    wipe_scr.data = screens[0].data;
    // do a piece of wipe-in
-   if (wipe_doMelt(ticks))     // final stuff
+   done = wipe_doMelt(ticks);
+   if (done)     // final stuff
    {
       wipe_exitMelt(ticks);
       wipe_go = 0;
    }
+   if (hw_active)
+      HW_WipeStep(y_lookup, SCREENWIDTH, menuactive != mnact_inactive, done);
    return !wipe_go;
 }
 

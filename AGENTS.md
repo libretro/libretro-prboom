@@ -101,6 +101,14 @@ list of batches; a renderer (`hw_gl.c`, `hw_vk.c`, `hw_d3d9.c`,
   2D layer is redrawn or sent again for a flash. `V_PaletteRefresh`
   hands the palette over when the renderer changes. The lane holds the
   rows sent through a stretch with flashes to 1 a frame.
+- **The melt is drawn by the renderer** between two stills it keeps
+  (`HW_TEX_STILL`). `f_wipe.c` works out where the columns are and
+  copies no pixels (`HW_WipeEnd`, `HW_WipeStep`): the new scene is drawn
+  once unseen and kept, and a step is a run of quads. What it melts from
+  is the last frame handed over, whose slot is not drawn to until the
+  next one is (`HW_CAP_SHOWN`); OpenGL's framebuffer is the frontend's,
+  so there the frame is copied when a melt may follow. The first still
+  stands until the melt ends, for a load that takes the melt back.
 - **A frame's list is put in order in storage sized with the streams**
   (`hw_prim_sort`). The C library's `qsort` may allocate. Prims that do
   not blend are strung together by key first (`hw_prim_string`), and a

@@ -141,6 +141,8 @@ static struct
    unsigned *cpu_i;
    unsigned cap_v, cap_i;
    GLuint store;              /* vertices kept from frame to frame */
+   GLuint still[HW_STILLS];
+   unsigned still_w, still_h;
    gl_tex_t *tex;
    unsigned ntex, tex_cap;
    unsigned width, height;
@@ -610,9 +612,36 @@ static void gl_tex_reset(void)
    gl.ntex = 0;
 }
 
+static int gl_set_stills(unsigned w, unsigned h)
+{
+   int i;
+   GLint clamp = (gl.major == 1 && gl.minor < 2 && !gl.es) ? GL_CLAMP : GL_CLAMP_TO_EDGE;
+   gl.still_w = gl.still_h = 0;
+   if (!qglCopyTexSubImage2D)
+      return 0;
+   for (i = 0; i < HW_STILLS; i++)
+   {
+      if (!gl.still[i])
+         qglGenTextures(1, &gl.still[i]);
+      qglBindTexture(GL_TEXTURE_2D, gl.still[i]);
+      qglTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+      qglTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+      qglTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, clamp);
+      qglTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, clamp);
+      qglTexImage2D(GL_TEXTURE_2D, 0, gl.es ? GL_RGBA : GL_RGBA8, (GLsizei)w, (GLsizei)h, 0,
+            GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+   }
+   qglBindTexture(GL_TEXTURE_2D, 0);
+   gl.still_w = w;
+   gl.still_h = h;
+   return 1;
+}
+
 static void gl_deinit(void)
 {
    gl_tex_reset();
+   if (gl.still[0])
+      qglDeleteTextures(HW_STILLS, gl.still);
    free(gl.tex);
    gl.tex = NULL;
    gl.tex_cap = 0;
@@ -938,9 +967,10 @@ static void gl_frame_end(const hw_frame_t *f)
          last_state = b->state;
          last_view  = b->view;
       }
-      if (b->tex != last_tex && b->tex && b->tex <= gl.ntex)
+      if (b->tex != last_tex && b->tex && (b->tex <= gl.ntex || b->tex >= HW_TEX_STILL))
       {
-         qglBindTexture(GL_TEXTURE_2D, gl.tex[b->tex - 1].name);
+         qglBindTexture(GL_TEXTURE_2D, b->tex >= HW_TEX_STILL ? gl.still[b->tex - HW_TEX_STILL]
+               : gl.tex[b->tex - 1].name);
          last_tex = b->tex;
       }
       if (b->store != last_store)
@@ -955,6 +985,12 @@ static void gl_frame_end(const hw_frame_t *f)
 
    if (f->num_keeps)
       gl_store_copies(f->keeps, f->num_keeps);
+
+   if (f->grab && gl.still_w == f->width && gl.still_h == f->height)
+   {
+      qglBindTexture(GL_TEXTURE_2D, gl.still[f->grab - 1]);
+      qglCopyTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 0, 0, (GLsizei)f->width, (GLsizei)f->height);
+   }
 
    /* leave the context as a frontend expects to find it */
    qglDepthMask(1);
@@ -1003,7 +1039,7 @@ static void gl_frame_end(const hw_frame_t *f)
 
 static unsigned gl_caps(void)
 {
-   unsigned caps = 0;
+   unsigned caps = HW_CAP_STILL_FLIP;
    if (gl.mode == HW_R_GL1)
       caps |= HW_CAP_VERTEX_LIGHT;
    if (gl.major >= (gl.es ? 3 : 2))
@@ -1023,6 +1059,7 @@ const hw_backend_t hw_backend_gl =
    gl_tex_update,
    gl_tex_reset,
    gl_set_capacity,
+   gl_set_stills,
    gl_frame_begin,
    gl_frame_end,
    gl_caps

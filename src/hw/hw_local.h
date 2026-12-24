@@ -27,6 +27,8 @@
 #define HW_TEXREF_NUM(r)  ((r) & 0x0fffffffu)
 #define HW_TEX_WHITE   HW_TEXREF(HW_TK_SPECIAL, 0)
 #define HW_TEX_OVERLAY HW_TEXREF(HW_TK_SPECIAL, 1)
+#define HW_TEX_START   HW_TEXREF(HW_TK_SPECIAL, 2)  /* the stills */
+#define HW_TEX_END     HW_TEXREF(HW_TK_SPECIAL, 3)
 
 typedef struct hw_prim
 {

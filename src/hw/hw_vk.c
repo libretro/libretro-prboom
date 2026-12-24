@@ -47,7 +47,7 @@
    VKF(vkAllocateDescriptorSets) VKF(vkUpdateDescriptorSets) \
    VKF(vkCreateCommandPool) VKF(vkDestroyCommandPool) VKF(vkResetCommandPool) \
    VKF(vkAllocateCommandBuffers) VKF(vkBeginCommandBuffer) VKF(vkEndCommandBuffer) \
-   VKF(vkCmdPipelineBarrier) VKF(vkCmdCopyBufferToImage) VKF(vkCmdCopyBuffer) VKF(vkCmdBeginRenderPass) \
+   VKF(vkCmdPipelineBarrier) VKF(vkCmdCopyBufferToImage) VKF(vkCmdCopyBuffer) VKF(vkCmdCopyImage) VKF(vkCmdBeginRenderPass) \
    VKF(vkCmdEndRenderPass) VKF(vkCmdBindPipeline) VKF(vkCmdBindVertexBuffers) \
    VKF(vkCmdBindIndexBuffer) VKF(vkCmdBindDescriptorSets) VKF(vkCmdSetViewport) \
    VKF(vkCmdSetScissor) VKF(vkCmdDrawIndexed) VKF(vkCmdDraw) VKF(vkQueueSubmit) \
@@ -129,8 +129,17 @@ typedef struct vk_slot
    VkCommandBuffer cmd;
    vk_buf_t vb, ib, ubo;
    VkDescriptorSet ubo_set;
+   VkDescriptorSet still_set[HW_STILLS];
+   unsigned still_gen;     /* the stills its sets are of */
    vk_target_t target;
 } vk_slot_t;
+
+typedef struct vk_still
+{
+   VkImage image;
+   VkDeviceMemory mem;
+   VkImageView view;
+} vk_still_t;
 
 static struct
 {
@@ -148,8 +157,11 @@ static struct
    unsigned num_pools, pool_cap, pool_used;
    vk_slot_t slot[VK_SLOTS];
    unsigned cur, nslots;
+   unsigned shown;         /* the slot last handed over */
    unsigned cap_v, cap_i;
    vk_buf_t store;            /* vertices kept from frame to frame */
+   vk_still_t still[HW_STILLS];
+   unsigned still_w, still_h, still_gen;
    vk_tex_t *tex;
    unsigned ntex, tex_cap;
    VkDeviceMemory *blocks;
@@ -745,10 +757,10 @@ static int vk_init(void)
       }
 
    sizes[0].type = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC; sizes[0].descriptorCount = VK_SLOTS;
-   sizes[1].type = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER; sizes[1].descriptorCount = VK_SLOTS;
+   sizes[1].type = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER; sizes[1].descriptorCount = VK_SLOTS * (1 + HW_STILLS);
    memset(&dpi, 0, sizeof(dpi));
    dpi.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
-   dpi.maxSets = VK_SLOTS * 2;
+   dpi.maxSets = VK_SLOTS * (2 + HW_STILLS);
    dpi.poolSizeCount = 2;
    dpi.pPoolSizes = sizes;
    if (qvkCreateDescriptorPool(vk.dev, &dpi, NULL, &vk.fixed_pool) != VK_SUCCESS)
@@ -811,6 +823,18 @@ static void vk_tex_reset(void)
    vk.num_copies = 0;
 }
 
+static void vk_stills_bury(void)
+{
+   int i;
+   for (i = 0; i < HW_STILLS; i++)
+   {
+      if (vk.still[i].view)  vk_bury(GRAVE_VIEW, (uint64_t)vk.still[i].view);
+      if (vk.still[i].image) vk_bury(GRAVE_IMAGE, (uint64_t)vk.still[i].image);
+      if (vk.still[i].mem)   vk_bury(GRAVE_MEMORY, (uint64_t)vk.still[i].mem);
+   }
+   memset(vk.still, 0, sizeof(vk.still));
+}
+
 static void vk_deinit(void)
 {
    unsigned i, j;
@@ -824,6 +848,7 @@ static void vk_deinit(void)
       vk.iface->unlock_queue(vk.iface->handle);
    vk_tex_reset();
    vk_buf_bury(&vk.store);
+   vk_stills_bury();
    for (i = 0; i < VK_SLOTS; i++)
    {
       vk_slot_t *s = &vk.slot[i];
@@ -1026,6 +1051,25 @@ static int vk_set_capacity(unsigned nv, unsigned ni, unsigned ns)
    return 1;
 }
 
+static int vk_set_stills(unsigned w, unsigned h)
+{
+   int i;
+   vk_stills_bury();
+   vk.still_gen++;
+   vk.still_w = w;
+   vk.still_h = h;
+   for (i = 0; i < HW_STILLS; i++)
+      if (!vk_image_make(&vk.still[i].image, &vk.still[i].mem, &vk.still[i].view,
+               VK_FORMAT_R8G8B8A8_UNORM, w, h,
+               VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT,
+               VK_IMAGE_ASPECT_COLOR_BIT))
+      {
+         vk_stills_bury();
+         return 0;
+      }
+   return 1;
+}
+
 /* --- the frame --------------------------------------------------------- */
 
 static int vk_frame_begin(unsigned width, unsigned height,
@@ -1045,7 +1089,7 @@ static int vk_frame_begin(unsigned width, unsigned height,
    for (i = 1; i < vk.nslots && !s; i++)
    {
       vk_slot_t *t = &vk.slot[(vk.cur + i) % vk.nslots];
-      if (!t->flying || qvkGetFenceStatus(vk.dev, t->fence) == VK_SUCCESS)
+      if (t != &vk.slot[vk.shown] && (!t->flying || qvkGetFenceStatus(vk.dev, t->fence) == VK_SUCCESS))
          s = t;
    }
    if (!s)
@@ -1061,6 +1105,18 @@ static int vk_frame_begin(unsigned width, unsigned height,
    if (s->target.w != width || s->target.h != height)
       if (!vk_target_make(&s->target, width, height))
          return 0;
+   /* the slot is off the GPU, and so are its sets */
+   if (s->still_gen != vk.still_gen && vk.still[0].image)
+   {
+      for (i = 0; i < HW_STILLS; i++)
+      {
+         if (!s->still_set[i])
+            s->still_set[i] = vk_set_alloc(vk.fixed_pool, vk.set_tex);
+         vk_set_image(s->still_set[i], vk.still[i].view, vk.sampler[0][0],
+               VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+      }
+      s->still_gen = vk.still_gen;
+   }
    vk.width  = width;
    vk.height = height;
    *vertices = (hw_vertex_t *)s->vb.map;
@@ -1134,6 +1190,32 @@ static void vk_store_copies(VkCommandBuffer cmd, VkBuffer from, const hw_keep_t 
          0, 0, NULL, 1, &b, 0, NULL);
 }
 
+/* the frame as it is into a still: frames before it that drew the still
+ * are done with it first, and what comes after sees it */
+static void vk_still_copy(VkCommandBuffer cmd, VkImage from, VkImage to, unsigned w, unsigned h)
+{
+   VkImageCopy r;
+   vk_barrier(cmd, from, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+         VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, VK_ACCESS_TRANSFER_READ_BIT,
+         VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+         VK_PIPELINE_STAGE_TRANSFER_BIT);
+   vk_barrier(cmd, to, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+         0, VK_ACCESS_TRANSFER_WRITE_BIT,
+         VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT);
+   memset(&r, 0, sizeof(r));
+   r.srcSubresource.aspectMask = r.dstSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+   r.srcSubresource.layerCount = r.dstSubresource.layerCount = 1;
+   r.extent.width = w; r.extent.height = h; r.extent.depth = 1;
+   qvkCmdCopyImage(cmd, from, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+         to, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &r);
+   vk_barrier(cmd, from, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+         0, VK_ACCESS_SHADER_READ_BIT,
+         VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
+   vk_barrier(cmd, to, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+         VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT,
+         VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
+}
+
 static void vk_frame_end(const hw_frame_t *f)
 {
    vk_slot_t *s = &vk.slot[vk.cur];
@@ -1189,6 +1271,13 @@ static void vk_frame_end(const hw_frame_t *f)
       if (vk.stages[i].state == -2 || vk.stages[i].state == -3)
          vk.stages[i].state = (int)vk.cur;
    vk.filling = -1;
+
+   if (f->take_shown && vk.still[0].image)
+   {
+      const vk_target_t *t = &vk.slot[vk.shown].target;
+      if (t->w == vk.still_w && t->h == vk.still_h)
+         vk_still_copy(cmd, t->color, vk.still[0].image, t->w, t->h);
+   }
 
    /* a uniform block per state and view */
    for (st = 0; st < HW_ST_COUNT; st++)
@@ -1249,10 +1338,11 @@ static void vk_frame_end(const hw_frame_t *f)
          last_state = b->state;
          last_view  = b->view;
       }
-      if (b->tex != last_tex && b->tex && b->tex <= vk.ntex)
+      if (b->tex != last_tex && b->tex && (b->tex <= vk.ntex || b->tex >= HW_TEX_STILL))
       {
          qvkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, vk.layout, 1, 1,
-               &vk.tex[b->tex - 1].set, 0, NULL);
+               b->tex >= HW_TEX_STILL ? &s->still_set[b->tex - HW_TEX_STILL]
+                  : &vk.tex[b->tex - 1].set, 0, NULL);
          last_tex = b->tex;
       }
       if (b->store != last_store)
@@ -1266,8 +1356,10 @@ static void vk_frame_end(const hw_frame_t *f)
    qvkCmdEndRenderPass(cmd);
    if (f->num_keeps)
       vk_store_copies(cmd, s->vb.buf, f->keeps, f->num_keeps);
+   if (f->grab && vk.still[f->grab - 1].image && vk.still_w == f->width && vk.still_h == f->height)
+      vk_still_copy(cmd, s->target.color, vk.still[f->grab - 1].image, f->width, f->height);
 
-   if (f->upscale && hw_upscaler)
+   if (f->upscale && hw_upscaler && !f->unseen)
    {
       /* motion vectors, from the depth the pass above left */
       float *blk = (float *)((char *)s->ubo.map + (HW_ST_COUNT * HW_VIEW_COUNT) * VK_UBO_STRIDE);
@@ -1329,7 +1421,11 @@ static void vk_frame_end(const hw_frame_t *f)
    vk.image.create_info.components.g = VK_COMPONENT_SWIZZLE_G;
    vk.image.create_info.components.b = VK_COMPONENT_SWIZZLE_B;
    vk.image.create_info.components.a = VK_COMPONENT_SWIZZLE_A;
-   vk.iface->set_image(vk.iface->handle, &vk.image, 0, NULL, VK_QUEUE_FAMILY_IGNORED);
+   if (!f->unseen)
+   {
+      vk.iface->set_image(vk.iface->handle, &vk.image, 0, NULL, VK_QUEUE_FAMILY_IGNORED);
+      vk.shown = vk.cur;
+   }
 
    memset(&si, 0, sizeof(si));
    si.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
@@ -1349,13 +1445,14 @@ const hw_backend_t hw_backend_vk =
 {
    "Vulkan",
    HW_CAP_CLIP_Y_DOWN | HW_CAP_DEPTH_ZERO_ONE | HW_CAP_NPOT_REPEAT | HW_CAP_UPSCALER
-      | HW_CAP_STORE,
+      | HW_CAP_STORE | HW_CAP_SHOWN,
    vk_init,
    vk_deinit,
    vk_tex_create,
    vk_tex_update,
    vk_tex_reset,
    vk_set_capacity,
+   vk_set_stills,
    vk_frame_begin,
    vk_frame_end,
    NULL

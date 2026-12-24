@@ -46,8 +46,10 @@ static struct
    IDirect3DIndexBuffer9 *ib;
    IDirect3DTexture9 *target[DX9_SLOTS];
    IDirect3DSurface9 *depth;
+   IDirect3DTexture9 *still[HW_STILLS];
+   unsigned still_w, still_h;
    unsigned tw[DX9_SLOTS], th[DX9_SLOTS], dw, dh;
-   unsigned cur;
+   unsigned cur, shown;    /* shown: the target last handed over */
    dx9_tex_t *tex;
    unsigned ntex, tex_cap;
    unsigned cap_v, cap_i;
@@ -125,6 +127,38 @@ static void dx9_streams_free(void)
    dx.ib = NULL;
 }
 
+static void dx9_stills_free(void)
+{
+   int i;
+   for (i = 0; i < HW_STILLS; i++)
+   {
+      if (dx.still[i])
+         IDirect3DTexture9_Release(dx.still[i]);
+      dx.still[i] = NULL;
+   }
+   dx.still_w = dx.still_h = 0;
+}
+
+static int dx9_set_stills(unsigned w, unsigned h)
+{
+   int i, ok = 1;
+   DX9_LOCK();
+   dx9_stills_free();
+   /* a copy on the device goes only from one render target to another */
+   for (i = 0; i < HW_STILLS && ok; i++)
+      ok = SUCCEEDED(IDirect3DDevice9_CreateTexture(dx.dev, w, h, 1, D3DUSAGE_RENDERTARGET,
+               D3DFMT_X8R8G8B8, D3DPOOL_DEFAULT, &dx.still[i], NULL));
+   if (ok)
+   {
+      dx.still_w = w;
+      dx.still_h = h;
+   }
+   else
+      dx9_stills_free();
+   DX9_UNLOCK();
+   return ok;
+}
+
 static void dx9_deinit(void)
 {
    unsigned i;
@@ -134,6 +168,7 @@ static void dx9_deinit(void)
    free(dx.tex);
    DX9_LOCK();
    dx9_streams_free();
+   dx9_stills_free();
    for (i = 0; i < DX9_SLOTS; i++)
       if (dx.target[i])
          IDirect3DTexture9_Release(dx.target[i]);
@@ -292,6 +327,19 @@ static void dx9_set_state(int state)
          state == HW_ST_ADD ? D3DBLEND_ONE : D3DBLEND_INVSRCALPHA);
 }
 
+static void dx9_still_copy(int still, unsigned target)
+{
+   IDirect3DSurface9 *from = NULL, *to = NULL;
+   if (!dx.still[still] || !dx.target[target]
+         || dx.tw[target] != dx.still_w || dx.th[target] != dx.still_h)
+      return;
+   if (SUCCEEDED(IDirect3DTexture9_GetSurfaceLevel(dx.target[target], 0, &from))
+         && SUCCEEDED(IDirect3DTexture9_GetSurfaceLevel(dx.still[still], 0, &to)))
+      IDirect3DDevice9_StretchRect(dx.dev, from, NULL, to, NULL, D3DTEXF_NONE);
+   if (from) IDirect3DSurface9_Release(from);
+   if (to)   IDirect3DSurface9_Release(to);
+}
+
 static void dx9_frame_end(const hw_frame_t *f)
 {
    IDirect3DSurface9 *surf = NULL;
@@ -311,6 +359,9 @@ static void dx9_frame_end(const hw_frame_t *f)
       DX9_UNLOCK();
       return;
    }
+   /* before anything is drawn: with one target it is this one */
+   if (f->take_shown)
+      dx9_still_copy(0, dx.shown);
    /* the frontend has had the device: every state is set again */
    IDirect3DDevice9_SetRenderTarget(dx.dev, 0, surf);
    IDirect3DDevice9_SetDepthStencilSurface(dx.dev, dx.depth);
@@ -383,12 +434,14 @@ static void dx9_frame_end(const hw_frame_t *f)
          last_state = b->state;
          last_view  = b->view;
       }
-      if (b->tex != last_tex && b->tex && b->tex <= dx.ntex)
+      if (b->tex != last_tex && b->tex && (b->tex <= dx.ntex || b->tex >= HW_TEX_STILL))
       {
-         const dx9_tex_t *t = &dx.tex[b->tex - 1];
-         DWORD filter = (t->flags & HW_TEX_LINEAR) ? D3DTEXF_LINEAR : D3DTEXF_POINT;
-         DWORD addr   = (t->flags & HW_TEX_REPEAT) ? D3DTADDRESS_WRAP : D3DTADDRESS_CLAMP;
-         IDirect3DDevice9_SetTexture(dx.dev, 0, (IDirect3DBaseTexture9 *)t->tex);
+         int still = b->tex >= HW_TEX_STILL;
+         unsigned flags = still ? 0 : dx.tex[b->tex - 1].flags;
+         DWORD filter = (flags & HW_TEX_LINEAR) ? D3DTEXF_LINEAR : D3DTEXF_POINT;
+         DWORD addr   = (flags & HW_TEX_REPEAT) ? D3DTADDRESS_WRAP : D3DTADDRESS_CLAMP;
+         IDirect3DDevice9_SetTexture(dx.dev, 0, (IDirect3DBaseTexture9 *)
+               (still ? dx.still[b->tex - HW_TEX_STILL] : dx.tex[b->tex - 1].tex));
          IDirect3DDevice9_SetSamplerState(dx.dev, 0, D3DSAMP_MINFILTER, filter);
          IDirect3DDevice9_SetSamplerState(dx.dev, 0, D3DSAMP_MAGFILTER, filter);
          IDirect3DDevice9_SetSamplerState(dx.dev, 0, D3DSAMP_ADDRESSU, addr);
@@ -401,8 +454,14 @@ static void dx9_frame_end(const hw_frame_t *f)
    }
    IDirect3DDevice9_EndScene(dx.dev);
    IDirect3DDevice9_SetTexture(dx.dev, 0, NULL);
+   if (f->grab)
+      dx9_still_copy(f->grab - 1, dx.cur);
    IDirect3DSurface9_Release(surf);
-   dx.iface->set_texture(dx.iface->handle, dx.target[dx.cur]);
+   if (!f->unseen)
+   {
+      dx.iface->set_texture(dx.iface->handle, dx.target[dx.cur]);
+      dx.shown = dx.cur;
+   }
    DX9_UNLOCK();
 }
 
@@ -423,13 +482,14 @@ static unsigned dx9_caps(void)
 const hw_backend_t hw_backend_d3d9 =
 {
    "Direct3D 9",
-   HW_CAP_DEPTH_ZERO_ONE,
+   HW_CAP_DEPTH_ZERO_ONE | HW_CAP_SHOWN,
    dx9_init,
    dx9_deinit,
    dx9_tex_create,
    dx9_tex_update,
    dx9_tex_reset,
    dx9_set_capacity,
+   dx9_set_stills,
    dx9_frame_begin,
    dx9_frame_end,
    dx9_caps

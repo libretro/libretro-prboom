@@ -79,6 +79,15 @@ static uint32_t overlay_r5[32], overlay_g6[64], overlay_b5[32];
 static unsigned overlay_rows_sent, overlay_rows_drawn, overlay_frames;
 /* view rows the 2D layer drew on since they were last set to the key */
 static unsigned char overlay_unkeyed[MAX_SCREENHEIGHT + 1];
+/* The melt.  Its stills are the renderer's; what they are of is here. */
+static unsigned still_w, still_h;  /* the size they were made for */
+static int still_ok;               /* and whether they could be */
+static int still_have;             /* bit 0, bit 1: which hold a picture */
+static int still_start;            /* the first is what the next melt starts from */
+static unsigned shown_w, shown_h;  /* the last frame handed over, 0: none */
+static int grab_start, wipe_ending, wipe_cut;
+static const int *wipe_y;
+static int wipe_n, wipe_layer, wipe_last;
 static float prev_vp[16];
 static int have_prev, reset_pending = 1;
 static unsigned frame_count;
@@ -264,6 +273,9 @@ void HW_ContextReset(void)
    }
    context_up = 1;
    hw_active  = 1;
+   still_w = still_h = 0;
+   still_have = still_start = wipe_cut = 0;
+   shown_w = shown_h = 0;
    /* the palette's flashes are this renderer's now, and the bar drawn
     * with one baked in is drawn again */
    V_PaletteRefresh();
@@ -514,6 +526,15 @@ static void hw_frame_start(void)
          if (jitter_phase > 64) jitter_phase = 64;
       }
    }
+   /* the stills are the frame's size; not touched while they are melted
+    * between */
+   if ((still_w != w || still_h != h) && !wipe_y && !wipe_ending)
+   {
+      still_ok = hw_be->set_stills(w, h);
+      still_w  = w;
+      still_h  = h;
+      still_have = still_start = 0;
+   }
    if (!hw_be->frame_begin(w, h, &frame_v, &frame_i))
       return;
    frame.width  = w;
@@ -561,6 +582,26 @@ static void hw_job_run(void *arg)
    HW_SceneSubsectors(&ctx[1 + job->index], job->index, hw_num_vis_subs, job->count);
 }
 
+/* a row of the software screen, or the start of it, to "see the scene" */
+static void hw_key_row(int y, int w)
+{
+   int x;
+   overlay_unkeyed[y] = 0;
+   v_row_marks[y]     = 1;
+   if (vid_pixelbytes == 2)
+   {
+      unsigned short *row = (unsigned short *)(screens[0].data + (size_t)y * SCREENPITCH);
+      for (x = 0; x < w; x++)
+         row[x] = HW_KEY16;
+   }
+   else
+   {
+      unsigned int *row = (unsigned int *)(screens[0].data + (size_t)y * SCREENPITCH);
+      for (x = 0; x < w; x++)
+         row[x] = HW_KEY32;
+   }
+}
+
 void HW_RenderPlayerView(player_t *player)
 {
    float sx, sy, jx = 0.0f, jy = 0.0f, unjit[16];
@@ -580,23 +621,9 @@ void HW_RenderPlayerView(player_t *player)
     * since they were last cleared go back to the key */
    for (y = 0; y < viewheight && y < MAX_SCREENHEIGHT; y++)
    {
-      int x;
       if (!overlay_unkeyed[y])
          continue;
-      overlay_unkeyed[y] = 0;
-      v_row_marks[y]     = 1;
-      if (vid_pixelbytes == 2)
-      {
-         unsigned short *row = (unsigned short *)(screens[0].data + (size_t)y * SCREENPITCH);
-         for (x = 0; x < viewwidth; x++)
-            row[x] = HW_KEY16;
-      }
-      else
-      {
-         unsigned int *row = (unsigned int *)(screens[0].data + (size_t)y * SCREENPITCH);
-         for (x = 0; x < viewwidth; x++)
-            row[x] = HW_KEY32;
-      }
+      hw_key_row(y, viewwidth);
    }
 
    hw_frame_start();
@@ -1161,6 +1188,105 @@ static int hw_prim_cmp(const void *pa, const void *pb)
    return a->first < b->first ? -1 : a->first > b->first ? 1 : 0;
 }
 
+void HW_GrabStart(int on) { grab_start = on; }
+int  HW_WipeHeld(void)    { return still_have == 3; }
+
+/* 1 when the renderer itself still has the last frame shown */
+static int hw_shown_ready(void)
+{
+   return (hw_caps & HW_CAP_SHOWN) && still_ok && shown_w
+      && shown_w == still_w && shown_h == still_h;
+}
+
+int HW_WipeReady(void)
+{
+   return still_start || hw_shown_ready();
+}
+
+void HW_WipeStep(const int *y, int n, int layer, int last)
+{
+   wipe_y     = y;
+   wipe_n     = n;
+   wipe_layer = layer;
+   wipe_last  = last;
+   if (layer)
+   {
+      /* the menu alone goes over the melt; the frame after it draws the
+       * status bar and all else anew */
+      int r;
+      for (r = 0; r < SCREENHEIGHT && r < MAX_SCREENHEIGHT; r++)
+         hw_key_row(r, SCREENWIDTH);
+      hw_plain_frame = 0;
+   }
+}
+
+void HW_WipeEnd(const void *screen, unsigned width, unsigned height, unsigned pitch)
+{
+   unsigned w, h;
+   still_have = 0;
+   /* nothing to melt from after all: the frame is shown as it is */
+   if (!HW_WipeReady() || (frame_started
+            && (!frame_ok || frame.width != still_w || frame.height != still_h)))
+      return;
+   wipe_ending = 1;
+   if (!HW_FinishFrame(screen, width, height, pitch, &w, &h))
+   {
+      /* the frame is lost, and there is none to show in its place */
+      still_have = still_start = scene_ready = 0;
+      wipe_cut   = 1;
+   }
+   wipe_ending = 0;
+}
+
+static void hw_still_quad(unsigned texref, float x0, float y0, float x1, float y1,
+      float u0, float v0, float u1, float v1)
+{
+   hw_ctx_t *c = &ctx[0];
+   hw_vertex_t *v = HW_Alloc(c, texref, HW_ST_SKYBG, HW_VIEW_2D, 4, c->seq);
+   int i;
+   if (!v)
+      return;
+   c->seq += 1.0f;
+   if (hw_caps & HW_CAP_STILL_FLIP)
+   {
+      v0 = 1.0f - v0;
+      v1 = 1.0f - v1;
+   }
+   for (i = 0; i < 4; i++)
+   {
+      int right = i >= 2, low = i == 1 || i == 2;
+      v[i].x = right ? x1 : x0;
+      v[i].y = low ? y1 : y0;
+      v[i].z = 0.0f;
+      v[i].u = right ? u1 : u0;
+      v[i].v = low ? v1 : v0;
+      v[i].r = v[i].g = v[i].b = v[i].a = 255;
+      v[i].light = 255; v[i].bright = 255; v[i].pad0 = v[i].pad1 = 0;
+   }
+}
+
+/* A step of the melt: the picture it ends in, and over it the one it
+ * starts from in columns, each as far down as it has come. */
+static void hw_wipe_draw(void)
+{
+   float w = (float)frame.width, h = (float)frame.height;
+   int x = 0;
+   ctx[0].seq = 0.0f;
+   hw_still_quad(HW_TEX_END, 0.0f, 0.0f, w, h, 0.0f, 0.0f, 1.0f, 1.0f);
+   while (x < wipe_n)
+   {
+      int x0 = x, y = wipe_y[x] > 0 ? wipe_y[x] : 0;
+      while (x < wipe_n && (wipe_y[x] > 0 ? wipe_y[x] : 0) == y)
+         x++;
+      if (y < SCREENHEIGHT)
+      {
+         float u0 = (float)x0 / (float)wipe_n, u1 = (float)x / (float)wipe_n;
+         float at = (float)y / (float)SCREENHEIGHT;
+         hw_still_quad(HW_TEX_START, u0 * w, at * h, u1 * w, h, u0, 0.0f, u1, 1.0f - at);
+      }
+   }
+}
+
 static void hw_frame_tint(void)
 {
    float tint[4];
@@ -1193,10 +1319,20 @@ int HW_FinishFrame(const void *screen, unsigned width, unsigned height,
    unsigned last_tex, last_ref;
    const hw_prim_t *p;
 
+   if (wipe_cut)
+   {
+      wipe_cut = 0;
+      return 0;
+   }
    hw_frame_start();
    frame_started = 0;
    if (!frame_ok)
+   {
+      /* the melt goes on from its next step; what was shown last is not
+       * what was to be kept */
+      wipe_y = NULL;
       return 0;
+   }
 
    if (!scene_ready)
    {
@@ -1212,14 +1348,48 @@ int HW_FinishFrame(const void *screen, unsigned width, unsigned height,
    }
    hw_ortho(frame.mvp[HW_VIEW_2D], (float)frame.width, (float)frame.height);
 
-   hw_overlay_update(screen, width, height, pitch);
-   ctx[0].seq = 3000.0f;
-   hw_overlay_draw();
+   if (wipe_y)
+      hw_wipe_draw();
+   if (!wipe_y || wipe_layer)
+   {
+      hw_overlay_update(screen, width, height, pitch);
+      ctx[0].seq = 3000.0f;
+      hw_overlay_draw();
+   }
    /* The palette in force, as a tint over the whole frame: the view,
     * the status bar and whatever else is on the 2D layer, all of which
-    * were drawn in the base palette. */
+    * were drawn in the base palette.  The stills have it already. */
    ctx[0].seq = 4000.0f;
-   hw_frame_tint();
+   if (!wipe_y)
+      hw_frame_tint();
+   if (wipe_ending)
+   {
+      frame.grab       = 2;
+      frame.unseen     = 1;
+      frame.take_shown = !still_start;
+      still_start      = 1;
+      still_have       = 3;
+   }
+   else
+   {
+      /* the picture a melt starts from is the last one shown, or, for a
+       * melt a load took back, the one it started from: that stands
+       * until the melt has run its course */
+      if (!wipe_y || wipe_last)
+      {
+         still_start = 0;
+         if (grab_start && !(hw_caps & HW_CAP_SHOWN) && still_ok
+               && still_w == frame.width && still_h == frame.height)
+         {
+            frame.grab  = 1;
+            still_start = 1;
+            still_have  = 0;
+         }
+      }
+      shown_w = frame.width;
+      shown_h = frame.height;
+   }
+   wipe_y = NULL;
 
    /* one list, in the order it draws */
    slices = HW_MAX_SLICES;
@@ -1271,6 +1441,8 @@ int HW_FinishFrame(const void *screen, unsigned width, unsigned height,
          last_ref = p->texref;
          if (p->texref == HW_TEX_OVERLAY)
             last_tex = overlay_tex;
+         else if (p->texref == HW_TEX_START || p->texref == HW_TEX_END)
+            last_tex = HW_TEX_STILL + (p->texref - HW_TEX_START);
          else if (p->texref == HW_TEX_WHITE)
             last_tex = HW_TexHandle(HW_TEXREF(HW_TK_SPECIAL, 0));
          else

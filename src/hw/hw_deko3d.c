@@ -1176,10 +1176,19 @@ static void dk_frame_end(const hw_frame_t *f)
       dk_hand_over(s);
 }
 
+/* The picture's first row is its top one.  Clip space's up is towards the
+ * last row on the Switch's device, whose origin is the lower left, and
+ * towards the first on the Switch 2's (libretro_deko3d.h). */
+#ifdef __SWITCH2__
+#define DK_CLIP_CAPS 0
+#else
+#define DK_CLIP_CAPS HW_CAP_CLIP_Y_DOWN
+#endif
+
 const hw_backend_t hw_backend_deko3d =
 {
    "deko3d",
-   HW_CAP_CLIP_Y_DOWN | HW_CAP_DEPTH_ZERO_ONE | HW_CAP_NPOT_REPEAT | HW_CAP_STORE | HW_CAP_SHOWN,
+   DK_CLIP_CAPS | HW_CAP_DEPTH_ZERO_ONE | HW_CAP_NPOT_REPEAT | HW_CAP_STORE | HW_CAP_SHOWN,
    dk_init,
    dk_deinit,
    dk_tex_create,

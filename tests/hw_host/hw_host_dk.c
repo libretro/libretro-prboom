@@ -17,6 +17,9 @@
  *   HOST_DK_ALL=n     every frame from n on is drawn, for those made from
  *                     others: the rest are only checked
  *   HOST_DK_NONE=1    there is no interface: the core's renderer cannot start
+ *
+ * Built with __SWITCH2__ it is that console's: the device's origin is the
+ * upper left.
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -26,6 +29,15 @@
 #include "hw_host_dk.h"
 
 #define MAX_FRAMES 4
+
+/* DK3D_ORIGIN, DK3D_TOP_DOWN */
+#ifdef __SWITCH2__
+#define ORIGIN   DkDeviceFlags_OriginUpperLeft
+#define TOP_DOWN 1
+#else
+#define ORIGIN   DkDeviceFlags_OriginLowerLeft
+#define TOP_DOWN 0
+#endif
 
 typedef struct { DkFence done; DkCmdBuf cmd; DkMemBlock mem; int flown; } frame_t;
 
@@ -119,7 +131,7 @@ int host_dk_start(int bottom_left_origin)
    lag      = from_env("HOST_DK_LAG", lag);
    draw_from = from_env("HOST_DK_ALL", ~0u);
    dkDeviceMakerDefaults(&dm);
-   dm.flags = DkDeviceFlags_DepthZeroToOne | DkDeviceFlags_OriginLowerLeft;     /* DK3D_ORIGIN */
+   dm.flags = DkDeviceFlags_DepthZeroToOne | ORIGIN;
    dev = dkDeviceCreate(&dm);
    dkQueueMakerDefaults(&qm, dev);
    qm.flags = DkQueueFlags_Graphics;
@@ -151,7 +163,7 @@ const struct retro_hw_render_interface *host_dk_interface(void)
 void host_dk_draw(int on) { dksim_draw = on || frame_no++ >= draw_from; }
 
 /* dk3d_frame, with one image for a screen: rows from the bottom up, as
- * the Switch shows them */
+ * the Switch shows them, or from the top down, as the Switch 2 does */
 static void present(unsigned w, unsigned h)
 {
    frame_t *f = &frames[cur];
@@ -188,7 +200,7 @@ static void present(unsigned w, unsigned h)
    dr.width  = w;
    dr.height = h;
    dr.depth  = 1;
-   dkCmdBufBlitImage(f->cmd, &sv, &sr, &dv, &dr, bottom_left ? 0 : DkBlitFlag_FlipY, 0);
+   dkCmdBufBlitImage(f->cmd, &sv, &sr, &dv, &dr, (!bottom_left) == TOP_DOWN ? 0 : DkBlitFlag_FlipY, 0);
    if (have_acquire)
       dkQueueWaitFence(queue, &acquire);
    have_acquire = 0;
@@ -247,7 +259,7 @@ int host_dk_show(unsigned char *rgb, unsigned w, unsigned h)
          }
          for (y = 0; y < h; y++)
             for (x = 0; x < w; x++)
-               memcpy(rgb + ((size_t)y * w + x) * 3, px + ((size_t)(h - 1 - y) * w + x) * 4, 3);
+               memcpy(rgb + ((size_t)y * w + x) * 3, px + ((size_t)(TOP_DOWN ? y : h - 1 - y) * w + x) * 4, 3);
       }
       next();
    }

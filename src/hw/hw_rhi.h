@@ -101,7 +101,7 @@ typedef struct hw_keep
 
 /* renderer capabilities the builder shapes its output to */
 #define HW_CAP_VERTEX_LIGHT   (1 << 0) /* no per-pixel light: bake it into the colour */
-#define HW_CAP_CLIP_Y_DOWN    (1 << 1) /* clip space +y is down (Vulkan) */
+#define HW_CAP_CLIP_Y_DOWN    (1 << 1) /* clip space +y is down (Vulkan, the Switch) */
 #define HW_CAP_DEPTH_ZERO_ONE (1 << 2) /* clip space z runs 0..1 */
 #define HW_CAP_NPOT_REPEAT    (1 << 3) /* a repeating texture may be any size */
 #define HW_CAP_UPSCALER       (1 << 4) /* depth and motion vectors can be handed over */
@@ -217,7 +217,7 @@ enum hw_renderer
    HW_R_D3D9,
    HW_R_D3D11,
    HW_R_D3D12,
-   HW_R_DEKO3D     /* Nintendo Switch */
+   HW_R_DEKO3D     /* Nintendo Switch and Switch 2 */
 };
 
 extern const hw_backend_t hw_backend_gl;

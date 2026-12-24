@@ -255,6 +255,24 @@ else ifeq ($(platform), libnx)
     HAVE_HW_RENDER ?= 1
     HAVE_HW_DEKO3D ?= 1
     endif
+# Nintendo Switch 2 (libounce)
+else ifeq ($(platform), libounce)
+    include $(DEVKITPRO)/libounce/switch2_rules
+    TARGET     := $(TARGET_NAME)_libretro_$(platform).elf
+    TARGET_NRO := $(TARGET:.elf=.nro)
+    fpic   := -fPIC
+    SHARED := -shared -Wl,--version-script=libretro/link.T
+    # CPPFLAGS, from switch2vars.sh, has where libounce's headers and the ports' are
+    CFLAGS  += -DSWITCH=1 -D__SWITCH__=1 -D__SWITCH2__ -DHAVE_LIBNX=1 $(CPPFLAGS) -DHAVE_STRLWR -std=gnu11
+    LDFLAGS += -Wl,-soname,$(TARGET_NRO)
+    # hardware renderers: OpenGL ES and Vulkan, both reached through the
+    # frontend, and with the SDK's header drako3d, this console's deko3d
+    HAVE_HW_RENDER ?= 1
+    HAVE_HW_GLES   ?= 1
+    HAVE_HW_VULKAN ?= 1
+    ifneq ($(wildcard $(LIBNX)/include/drako3d.h),)
+    HAVE_HW_DEKO3D ?= 1
+    endif
 
 # Lightweight PS3 Homebrew SDK
 else ifneq (,$(filter $(platform), ps3 psl1ght))
@@ -822,7 +840,7 @@ $(LIBRARY_NAME)_CFLAGS += $(COMMON_FLAGS) $(CFLAGS)
 ${LIBRARY_NAME}_FILES = $(SOURCES_C)
 include $(THEOS_MAKE_PATH)/library.mk
 else
-all: $(TARGET)
+all: $(TARGET) $(TARGET_NRO)
 
 $(TARGET): $(OBJECTS)
 ifeq ($(STATIC_LINKING), 1)
@@ -835,7 +853,7 @@ clean-objs:
 	rm -f $(OBJECTS)
 
 clean:
-	rm -f $(OBJECTS) $(TARGET)
+	rm -f $(OBJECTS) $(TARGET) $(TARGET_NRO)
 
 install:
 	install -D -m 755 $(TARGET) $(DESTDIR)$(libdir)/$(LIBRETRO_DIR)/$(TARGET)

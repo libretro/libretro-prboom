@@ -294,9 +294,11 @@ int HW_CanHDR(void)
       case HW_R_D3D12:
       case HW_R_METAL:
          return 1;
+#ifdef HAVE_HW_GL
       case HW_R_ES3:
       case HW_R_ES31:
          return !hw_gl_is_gles;     /* half floats to draw into are a matter of extensions there */
+#endif
       default:
          break;
    }

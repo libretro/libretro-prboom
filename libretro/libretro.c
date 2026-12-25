@@ -1586,7 +1586,9 @@ static int hw_try(enum hw_renderer r)
       default:
          goto fail;
    }
+#ifdef HAVE_HW_GL
    hw_gl_mode = r;
+#endif
    if (!environ_cb(RETRO_ENVIRONMENT_SET_HW_RENDER, &hw_render_cb))
       goto fail;
    hw_environ = hw_environ_wrap;

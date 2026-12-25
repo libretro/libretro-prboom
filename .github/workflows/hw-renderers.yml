@@ -69,6 +69,20 @@ jobs:
           make -j$(nproc) HAVE_HW_DEKO3D=1 DEKO3D_HEADERS=tests/hw_host/deko3d
           make -C tests/hw_host check-deko3d
 
+      # Apple's builds have Metal and no other renderer
+      - name: A core with the Metal renderer alone links, and draws
+        run: |
+          make clean
+          make -j$(nproc) HAVE_HW_GL=0 HAVE_HW_VULKAN=0 HAVE_HW_METAL=1 METAL_HEADERS=tests/hw_host/metal
+          nm -D --undefined-only prboom_libretro.so | awk '{print $2}' > undefined.txt
+          if grep -E '^(hw_|HW_|vk|gl[A-Z])' undefined.txt; then
+            echo "the core wants what only another renderer has"; exit 1
+          fi
+          make -C tests/hw_host hw_host_mtl
+          cd tests/hw_host
+          ./hw_host_mtl ../../prboom_libretro.so freedoom1.wad frames=422 dump=420 out=check_only \
+            prboom-renderer=metal misses=0 | grep -q '^frame'
+
       - name: And writes nowhere it should not
         run: |
           make clean

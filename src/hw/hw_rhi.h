@@ -236,7 +236,8 @@ typedef int (*hw_environ_t)(unsigned cmd, void *data);
 extern hw_environ_t hw_environ;
 extern struct retro_hw_render_callback hw_render_cb;
 void hw_log(const char *fmt, ...);
-/* GL: the mode the context was made for, and what it turned out to be */
+/* GL: the mode the context was made for, and what it turned out to be.
+ * hw_gl.c's: a build without it, as Apple's, has neither */
 extern enum hw_renderer hw_gl_mode;
 extern int hw_gl_is_gles;
 

@@ -407,13 +407,26 @@ static int cached_armson = -1;
 static int cached_netface = -2;
 static unsigned cached_pal = ~0u;   /* V_PaletteSerial it was drawn with */
 
+int st_palette = 0;
+/* the palette call last made, for a save state: 1 plain or 2 blended,
+ * then its arguments */
+static int st_pal_last[4];
+
 void ST_ResetFace(void)
 {
+  extern int inventory, inventoryTics, inv_ptr, curpos, ArtifactFlash;
+
   st_facecount           = 0;
   st_randomnumber        = 0;
   st_faceindex           = 0;
   st_face_lastattackdown = -1;
   st_face_priority       = 0;
+  /* and the rest of what the bar keeps from one tic to the next */
+  st_oldhealth = st_oldarmour = -1;
+  HealthMarker = ChainWiggle = 0;
+  inventory = inventoryTics = inv_ptr = curpos = ArtifactFlash = 0;
+  memset(oldweaponsowned, 0, sizeof(oldweaponsowned));
+  memset(st_pal_last, 0, sizeof(st_pal_last));
 }
 
 /* the whole bar is drawn again at the next frame */
@@ -847,10 +860,6 @@ void ST_Ticker(void)
   }
 }
 
-int st_palette = 0;
-/* the palette call last made, for a save state: 1 plain or 2 blended,
- * then its arguments */
-static int st_pal_last[4];
 
 static void ST_doPaletteStuff(void)
 {

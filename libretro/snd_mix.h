@@ -318,6 +318,7 @@ static void sndk_limit_init(sndk_limit_t *lm, int look, float rise)
       look = 4;
    if (look > SNDK_LOOK_MAX)
       look = SNDK_LOOK_MAX;
+   memset(lm, 0, sizeof(*lm));
    lm->look = look;
    lm->rise = rise;
    sndk_limit_rest(lm);
@@ -445,6 +446,7 @@ typedef struct
 
 static void sndk_dither_init(sndk_dither_t *d)
 {
+   memset(d, 0, sizeof(*d));
    d->x[0] = 0x9E3779B9u; d->x[1] = 0x7F4A7C15u;
    d->x[2] = 0xF39CC060u; d->x[3] = 0x5CEDC834u;
    d->at   = 0;

@@ -1004,6 +1004,7 @@ void I_ShutdownSound(void)
    sfx_tab        = NULL;
    sfx_tab_size   = 0;
    snd_mixer_rate = 0;
+   currenthandle  = 0;
 }
 
 void I_InitSound(void)

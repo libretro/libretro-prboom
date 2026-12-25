@@ -567,6 +567,7 @@ static void InitVoices(void)
     // Start with an empty free list.
 
     voice_free_list = NULL;
+    memset(voices, 0, sizeof(voices));
 
     // Initialize each voice.
 

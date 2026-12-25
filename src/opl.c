@@ -243,6 +243,9 @@ int OPL_Init (unsigned int rate)
     // Create the emulator structure:
 
     DBOPL_InitTables();
+    /* as new, whatever was played on it before */
+    memset(&opl_chip, 0, sizeof(opl_chip));
+    memset(opl_nsrc, 0, sizeof(opl_nsrc));
     Chip__Chip(&opl_chip);
     Chip__Setup(&opl_chip, opl_sample_rate);
 

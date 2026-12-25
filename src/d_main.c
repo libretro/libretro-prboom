@@ -62,6 +62,8 @@
 #include "sounds.h"
 #include "z_zone.h"
 #include "w_wad.h"
+#include "m_random.h"
+#include "p_pspr.h"
 #include "p_map.h"
 #include "prboom_wad_data.h"
 #include "d_link_gfx.h"
@@ -2161,6 +2163,17 @@ void D_DoomDeinit(void)
   U_FreeDecalDefs();
   U_FreeDecorate();
   ST_ResetFace();
+  /* a game is the same whatever was played before it: the random numbers
+   * start where they do, and nothing is left on show or half drawn */
+  memset(&rng, 0, sizeof(rng));
+  rngseed = 1993;
+  R_FuzzPos(0);
+  R_FuzzPosTC(0);
+  {
+    static const unsigned char none[HU_MESSAGE_STATE];
+    HU_MessageLoad(none);
+  }
+  memset(psp_oldpos, 0, sizeof(psp_oldpos[0]) * MAXPLAYERS);
   R_ResetComposedPalette();
   R_ResetComposedPaletteTC();
   D_FreeBEXTables();

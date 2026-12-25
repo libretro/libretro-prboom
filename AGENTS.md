@@ -404,7 +404,8 @@ ever edited in this core.
 - **The same world is the same bytes,** in any process, after any
   history, and saved again after a load. Netplay compares states by
   their checksum. No address, no padding (`PADSAVEOUT`, a struct cleared
-  before it is filled), nothing a load works out again, no counter that
+  before it is filled), nothing a load works out again, nothing left by
+  the game before (`D_DoomDeinit`), no counter that
   only this process has had, and the rest of the buffer cleared.
 - **What a frame leaves for the next tic is in a state too:** the
   command being put together, an artifact or a special staged. Under

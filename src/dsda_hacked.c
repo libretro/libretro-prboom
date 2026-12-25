@@ -308,6 +308,13 @@ void dsda_FreeTables(void)
   S_sfx       = S_sfx_seed;
   S_music     = S_music_seed;
   deh_codeptr = NULL;
+
+  /* and as many as those have: what clears a table goes by its count */
+  num_states     = NUMSTATES;
+  num_mobj_types = NUMMOBJTYPES;
+  num_sprites    = NUMSPRITES;
+  num_sfx        = NUMSFX;
+  num_music      = NUMMUSIC;
 }
 
 void dsda_InitTables(void)

@@ -910,6 +910,13 @@ void I_LibretroMidiFlush(void)
 #define ZONE_CAP_BYTES   (1024ULL * 1024ULL * 1024ULL)  /* 1 GB ceiling */
 #define ZONE_FLOOR_BYTES (16ULL   * 1024ULL * 1024ULL)  /* sane minimum */
 
+/* for a frontend that keeps no log: what logs need not ask */
+static void RETRO_CALLCONV log_nowhere(enum retro_log_level level, const char *fmt, ...)
+{
+   (void)level;
+   (void)fmt;
+}
+
 void retro_init(void)
 {
    struct retro_log_callback log;
@@ -921,7 +928,7 @@ void retro_init(void)
    if(environ_cb(RETRO_ENVIRONMENT_GET_LOG_INTERFACE, &log))
       log_cb = log.log;
    else
-      log_cb = NULL;
+      log_cb = log_nowhere;
 
 #ifndef MEMORY_LOW
    {

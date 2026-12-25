@@ -3045,7 +3045,7 @@ void A_FireMacePL1(player_t * player, pspdef_t * psp)
     psp->sx = ((P_Random(pr_heretic) & 3) - 2) * FRACUNIT;
     psp->sy = WEAPONTOP + (P_Random(pr_heretic) & 3) * FRACUNIT;
     ball = P_SPMAngle(player->mo, HERETIC_MT_MACEFX1, player->mo->angle
-                      + (((P_Random(pr_heretic) & 7) - 4) << 24));
+                      + (((P_Random(pr_heretic) & 7) - 4) * (1 << 24)));
     if (ball)
     {
         ball->special1.i = 16;    // tics till dropoff

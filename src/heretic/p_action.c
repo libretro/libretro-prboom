@@ -1796,7 +1796,7 @@ void A_VolcanoBlast(mobj_t * volcano)
     {
         blast = P_SpawnMobj(volcano->x, volcano->y, volcano->z + 44 * FRACUNIT, HERETIC_MT_VOLCANOBLAST);
         P_SetTarget(&blast->target, volcano);
-        angle = P_Random(pr_heretic) << 24;
+        angle = (angle_t)P_Random(pr_heretic) << 24;
         blast->angle = angle;
         angle >>= ANGLETOFINESHIFT;
         blast->momx = FixedMul(1 * FRACUNIT, finecosine[angle]);

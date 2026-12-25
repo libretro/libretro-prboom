@@ -1456,7 +1456,7 @@ int EV_ThingProjectile(int *args, int gravity)
   if (nomonsters && (mobjinfo[moType].flags & MF_COUNTKILL))
     return 0;
 
-  angle     = (int) args[2] << 24;
+  angle     = (angle_t) args[2] << 24;
   fineAngle = angle >> ANGLETOFINESHIFT;
   speed     = (int) args[3] << 13;
   vspeed    = (int) args[4] << 13;
@@ -1501,7 +1501,7 @@ int EV_ThingSpawn(int *args, int fog)
   if (nomonsters && (mobjinfo[moType].flags & MF_COUNTKILL))
     return 0;
 
-  angle = (int) args[2] << 24;
+  angle = (angle_t) args[2] << 24;
 
   while ((mobj = P_FindMobjFromTID((short) tid, &searcher)) != NULL)
   {

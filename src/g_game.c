@@ -2905,9 +2905,6 @@ void G_StagedLoad(const int *in)
 
 void G_DoNewGame (void)
 {
-  /* a fresh game forgets any hub map archives */
-  if (hexen)
-    SV_HubInit();
   G_ReloadDefaults();            // killough 3/1/98
   netgame = FALSE;               // killough 3/29/98
   deathmatch = FALSE;
@@ -3078,7 +3075,13 @@ void G_InitNew(skill_t skill, int episode, int map)
    * state: world variables and the deferred-script store are exactly the
    * state that persists across maps within a hub. */
   if (hexen && !SV_IsHubTravel())
+  {
     P_ACSInitNewGame();
+    /* nor the maps it visited, nor the start it last arrived at, which
+     * the first map need not have: it came up with no player in it */
+    SV_HubInit();
+    RebornPosition = 0;
+  }
 
   if (paused)
     {

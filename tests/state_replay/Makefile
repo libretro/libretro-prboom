@@ -59,11 +59,14 @@ check: all
 	   STATE_REPLAY_PLAY=1 \
 	   ./state_replay_test $(CORE) $(IWAD) $$p 200 $$m || exit 1; \
 	done; done
+	@echo "a level with no start for the player"
+	@STATE_REPLAY_PLAY=2 \
+	   ./state_replay_test $(CORE) $(IWAD) 200 50 sound
 	@for p in $(TWICE); do \
 	   echo "two processes, frame $$p"; \
 	   MALLOC_PERTURB_=85 STATE_REPLAY_WRITE=replay_a.bin \
 	   ./state_replay_test $(CORE) $(IWAD) $$p || exit 1; \
-	   MALLOC_PERTURB_=170 STATE_REPLAY_WRITE=replay_b.bin \
+	   MALLOC_PERTURB_=170 STATE_REPLAY_WRITE=replay_b.bin STATE_REPLAY_NOLOG=1 \
 	   ./state_replay_test $(CORE) $(IWAD) $$p || exit 1; \
 	   cmp replay_a.bin replay_b.bin || exit 1; \
 	done

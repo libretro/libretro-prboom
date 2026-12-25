@@ -3617,7 +3617,7 @@ void A_FogSpawn(mobj_t *actor)
     if (delta == 0)
       delta = 1;
     mo->angle = actor->angle +
-      (((P_Random(pr_heretic) % delta) - (delta >> 1)) << 24);
+      (((P_Random(pr_heretic) % delta) - (delta >> 1)) * (1 << 24));
     P_SetTarget(&mo->target, actor);
     if (actor->special_args[0] < 1)
       actor->special_args[0] = 1;
@@ -4713,7 +4713,7 @@ void A_BatSpawn(mobj_t *actor)
   if (delta == 0)
     delta = 1;
   angle = actor->angle +
-          (((P_Random(pr_heretic) % delta) - (delta >> 1)) << 24);
+          (((P_Random(pr_heretic) % delta) - (delta >> 1)) * (1 << 24));
   mo = P_SpawnMissileAngle(actor, HEXEN_MT_BAT, angle, 0);
   if (mo)
   {

@@ -1333,7 +1333,7 @@ dbool P_UseArtifact(player_t *player, int arti)
           if (mo)
           {
             mo->angle = player->mo->angle
-                      + (((P_Random(pr_heretic) & 7) - 4) << 24);
+                      + (((P_Random(pr_heretic) & 7) - 4) * (1 << 24));
             mo->momz = 4 * FRACUNIT
                      + (player->lookdir << (FRACBITS - 4));
             mo->z += player->lookdir << (FRACBITS - 4);
@@ -1482,6 +1482,9 @@ void P_PlayerThink (player_t* player)
    ticcmd_t*    cmd;
    weapontype_t newweapon;
 
+   if (player->mo == 0)
+      return;
+
    if (movement_smooth && &players[displayplayer] == player)
    {
       player->mo->PrevX = player->mo->x;
@@ -1492,8 +1495,6 @@ void P_PlayerThink (player_t* player)
       player->prev_viewangle = R_SmoothPlaying_Get(player->mo->angle) + viewangleoffset;
       player->prev_viewpitch = player->mo->pitch + viewpitchoffset;
    }
-   if (player->mo == 0)
-      return;
 
    // killough 2/8/98, 3/21/98:
    if (player->cheats & CF_NOCLIP)

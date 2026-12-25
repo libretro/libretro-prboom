@@ -18,7 +18,21 @@ else
 COREDEFINES += -DINLINE="inline"
 endif
 
-SOURCES_C := $(LIBRETRO_DIR)/libretro.c \
+# The game or a mod out of a RAR or 7z, on what has the memory to unpack it
+ifneq ($(HAVE_LOW_MEMORY), 1)
+COREDEFINES += -DHAVE_RAR -DHAVE_7ZIP
+ARCHIVE_SOURCES_C := $(LIBRETRO_COMM_DIR)/formats/rar/rrar_archive.c \
+				 $(LIBRETRO_COMM_DIR)/formats/rar/rrar_ppmd7.c \
+				 $(LIBRETRO_COMM_DIR)/formats/7z/r7z_archive.c \
+				 $(LIBRETRO_COMM_DIR)/formats/7z/r7z_bcj2.c \
+				 $(LIBRETRO_COMM_DIR)/formats/7z/r7z_filters.c \
+				 $(LIBRETRO_COMM_DIR)/formats/7z/r7z_lzma.c \
+				 $(LIBRETRO_COMM_DIR)/formats/7z/r7z_lzma2.c \
+				 $(LIBRETRO_COMM_DIR)/formats/7z/r7z_lzma_stream.c
+endif
+
+SOURCES_C := $(ARCHIVE_SOURCES_C) \
+				 $(LIBRETRO_DIR)/libretro.c \
 				 $(LIBRETRO_DIR)/libretro_sound.c \
 				 $(LIBRETRO_DIR)/libretro_link.c \
 				 $(LIBRETRO_COMM_DIR)/compat/compat_strcasestr.c \
@@ -103,6 +117,7 @@ SOURCES_C += $(CORE_DIR)/am_map.c \
 				 $(CORE_DIR)/scanner.c \
 				 $(CORE_DIR)/udmf.c \
 				 $(CORE_DIR)/w_pk3.c \
+				 $(CORE_DIR)/w_disc.c \
 				 $(CORE_DIR)/map_format.c \
 				 $(CORE_DIR)/heretic/info.c \
 				 $(CORE_DIR)/heretic/sounds.c \

@@ -62,6 +62,7 @@
 #include "sounds.h"
 #include "z_zone.h"
 #include "w_wad.h"
+#include "w_disc.h"
 #include "m_random.h"
 #include "p_pspr.h"
 #include "p_map.h"
@@ -902,6 +903,16 @@ void D_AddFile (const char *file, wad_source_t source)
    * open under the name the IWAD scan identified them by.  The
    * default extension is for the bare stem form, `-file foo`. */
   wad_filename = strcpy(malloc(file_len + 5), file);
+  /* one off a disc image or out of a ZIP is in memory already */
+  wadfiles[numwadfiles].embedded_data =
+    W_DiscWad(file, &wadfiles[numwadfiles].embedded_length);
+  if (wadfiles[numwadfiles].embedded_data)
+  {
+    wadfiles[numwadfiles].name = wad_filename;
+    wadfiles[numwadfiles].src  = source;
+    numwadfiles++;
+    return;
+  }
   if (!path_is_valid(wad_filename))
     AddDefaultExtension(wad_filename, ".wad");
   wadfiles[numwadfiles].name = wad_filename;
@@ -959,8 +970,10 @@ static const char *D_dehout(void)
 static bool CheckIWAD(const char *iwadname,GameMode_t *gmode,dbool *hassec)
 {
   RFILE *fp     = NULL;
+  int    disc_len = 0;
+  const unsigned char *disc = W_DiscWad(iwadname, &disc_len);
 
-  if ((fp = filestream_open(iwadname, 
+  if (disc || (fp = filestream_open(iwadname, 
 		  RETRO_VFS_FILE_ACCESS_READ,
 		  RETRO_VFS_FILE_ACCESS_HINT_NONE
 		  )))
@@ -978,7 +991,9 @@ static bool CheckIWAD(const char *iwadname,GameMode_t *gmode,dbool *hassec)
      * The rest of the CheckIWAD logic -- scanning the lump table for
      * level markers -- is identical for either magic, so just widen
      * the accepted header strings here. */
-    if (rfread(&header, sizeof(header), 1, fp) == 1 &&
+    if (disc)
+      memcpy(&header, disc, sizeof(header));
+    if ((disc || rfread(&header, sizeof(header), 1, fp) == 1) &&
         (!strncmp(header.identification, "IWAD", 4) ||
          !strncmp(header.identification, "PWAD", 4)))
     {
@@ -990,7 +1005,9 @@ static bool CheckIWAD(const char *iwadname,GameMode_t *gmode,dbool *hassec)
       header.infotableofs = LONG(header.infotableofs);
       length = header.numlumps;
       fileinfo = malloc(length*sizeof(filelump_t));
-      if (filestream_seek (fp, header.infotableofs, SEEK_SET) ||
+      if (disc)       /* its directory was gone through when it was opened */
+        memcpy(fileinfo, disc + header.infotableofs, length*sizeof(filelump_t));
+      else if (filestream_seek (fp, header.infotableofs, SEEK_SET) ||
         rfread (fileinfo, sizeof(filelump_t), length, fp) != length)
       I_Error("CheckIWAD: failed to read directory %s",iwadname);
 
@@ -1043,11 +1060,13 @@ static bool CheckIWAD(const char *iwadname,GameMode_t *gmode,dbool *hassec)
       }
       else // missing IWAD tag in header
       {
-        filestream_close(fp);
+        if (fp)
+          filestream_close(fp);
         return I_Error("CheckIWAD: IWAD tag %s not present", iwadname);
       }
 
-      filestream_close(fp);
+      if (fp)
+        filestream_close(fp);
 
     // Determine game mode from levels present
     // Must be a full set for whichever mode is present
@@ -1105,7 +1124,6 @@ static bool CheckIWAD(const char *iwadname,GameMode_t *gmode,dbool *hassec)
   }
   else // error from access call
   {
-    filestream_close(fp);
     return I_Error("CheckIWAD: IWAD %s not readable", iwadname);
   }
 

@@ -389,6 +389,19 @@ ever edited in this core.
   core has no implicit-declaration warning: GCC 14 makes it an error, and
   older compilers cut the returned pointer to an int.
 
+## Discs and archives (src/w_disc.c)
+
+- **The IWAD off a CD image or out of an archive is a memory image** that
+  `W_AddFile` takes as it takes the baked-in wads (`embedded_data`), under
+  a name like `doom2.iso#DOOM2.WAD`. Nothing is written to disk, and the
+  frontend's file system is not wrapped.
+- **`block_extract` is true:** the core gets an archive whole. So what a
+  frontend could unpack, a mod's wad in a `.7z` or `.rar`, is ours to.
+- **Only a game is taken by itself.** The other wads on a disc are its
+  port's or a demo's; a playlist names them. Chex Quest's PWAD is the one
+  PWAD that is a game.
+- RAR and 7z are libretro-common's, left out with `HAVE_LOW_MEMORY`.
+
 ## Save states
 
 - **A loaded state plays on as the saved run did.** Rewind, run-ahead
@@ -467,6 +480,8 @@ load a game need an IWAD: `IWAD=<path to freedoom1.wad>`.
   Vulkan drivers: every OpenGL mode and Vulkan draw the demo, nothing is
   made on the draw path, and the upscaler's inputs arrive; and deko3d and
   Metal on stand-ins for them.
+- `disc` - CD images and archives of an IWAD, which it makes, play as the
+  IWAD does; and damaged ones, by the thousand.
 - `link_play` - link play: two and three copies of the core on a link
   bus the host implements, and a fuzz pass of malformed packets.
 

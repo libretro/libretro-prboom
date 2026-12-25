@@ -25,10 +25,16 @@ You still need a valid IWAD — the engine provides the code, not the game data.
 ## Content formats
 
 - **IWAD / PWAD** `.wad` files, including multi-PWAD load orders
+- **The game's own CD**, as an image (`.iso`, `.img`, or the `.cue` / `.ccd`
+  sheet of one): Doom, Doom II, Heretic, Hexen, Chex Quest. The IWAD is read
+  off it; nothing is installed or unpacked to disk
+- **Archives** (`.zip`, `.7z`, `.rar`) of a game's directory, of its CD image,
+  or of a mod's wad. On a disc or in an archive with more than one game a
+  playlist line picks one: `heretic.iso#hexen.wad`
 - **PK3 / ZIP** archives (`.pk3`, `.zip`) with ZDoom folder-namespace layout
 - **DeHackEd / BEX** patches (`.deh`, `.bex`), standalone or in-wad (`DEHACKED`)
 - **`.lmp`** demos and **`.m3u`** playlists for multi-file sets — playlist
-  entries may freely mix WADs, PK3/ZIP archives, and DEH/BEX patches
+  entries may freely mix WADs, discs, archives, and DEH/BEX patches
 - Embedded `prboom.wad` resource lump is baked into the core
 
 ## Feature highlights

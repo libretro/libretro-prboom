@@ -57,6 +57,7 @@ static int hw_scale_option = 1;
 #include "../src/p_setup.h"
 #include "../src/m_random.h"
 #include "../src/w_wad.h"
+#include "../src/w_disc.h"
 #include "../src/r_draw.h"
 #include "../src/r_main.h"
 #include "../src/doomdef.h"
@@ -1039,8 +1040,11 @@ void retro_get_system_info(struct retro_system_info *info)
 #endif
    info->library_version  = "v2.5.0" GIT_VERSION;
    info->need_fullpath    = true;
-   info->valid_extensions = "wad|iwad|pwad|lmp|m3u|pk3|ipk3|zip";
-   info->block_extract    = false;
+   info->valid_extensions = "wad|iwad|pwad|lmp|m3u|pk3|ipk3|zip|7z|rar|iso|img|cue|ccd";
+   /* An archive comes as it is: it is a mod's, or has the game's whole
+    * directory in it.  The frontend would hand over the first file in it
+    * whose name it liked. */
+   info->block_extract    = true;
 }
 
 void retro_get_system_av_info(struct retro_system_av_info *info)
@@ -2366,7 +2370,9 @@ static bool wad_directory_fits(const wadinfo_t *header, int64_t size)
 static bool wad_contains_playpal(const char *path, const wadinfo_t *header)
 {
    bool found = false;
-   RFILE *fp;
+   RFILE *fp = NULL;
+   /* out of an archive: in memory, its directory gone through already */
+   const unsigned char *image = W_DiscWad(path, NULL);
    filelump_t lump;
    int i;
    int numlumps     = LONG(header->numlumps);
@@ -2374,19 +2380,22 @@ static bool wad_contains_playpal(const char *path, const wadinfo_t *header)
 
    if (numlumps <= 0 || infotableofs <= 0)
       return false;
-   fp = filestream_open(path,
+   if (image)
+      image += infotableofs;
+   else if (!(fp = filestream_open(path,
          RETRO_VFS_FILE_ACCESS_READ,
-         RETRO_VFS_FILE_ACCESS_HINT_NONE);
-   if (!fp)
+         RETRO_VFS_FILE_ACCESS_HINT_NONE)))
       return false;
-   if (filestream_seek(fp, infotableofs, SEEK_SET) != 0)
+   if (fp && filestream_seek(fp, infotableofs, SEEK_SET) != 0)
    {
       filestream_close(fp);
       return false;
    }
    for (i = 0; i < numlumps; i++)
    {
-      if (rfread(&lump, sizeof(lump), 1, fp) != 1)
+      if (image)
+         memcpy(&lump, image + i * sizeof(lump), sizeof(lump));
+      else if (rfread(&lump, sizeof(lump), 1, fp) != 1)
          break;
       /* PLAYPAL is exactly 7 chars; byte 7 of the 8-byte name slot
        * is either NUL or a trailing space-pad depending on the
@@ -2397,7 +2406,8 @@ static bool wad_contains_playpal(const char *path, const wadinfo_t *header)
          break;
       }
    }
-   filestream_close(fp);
+   if (fp)
+      filestream_close(fp);
    return found;
 }
 
@@ -2431,7 +2441,9 @@ typedef enum
 static pwad_map_kind_t scan_pwad_map_kind(const char *path,
                                           const wadinfo_t *header)
 {
-   RFILE *fp;
+   RFILE *fp = NULL;
+   /* out of an archive: in memory, its directory gone through already */
+   const unsigned char *image = W_DiscWad(path, NULL);
    filelump_t lump;
    int i;
    int numlumps     = LONG(header->numlumps);
@@ -2442,12 +2454,13 @@ static pwad_map_kind_t scan_pwad_map_kind(const char *path,
 
    if (numlumps <= 0 || infotableofs <= 0)
       return PWAD_MAP_NONE;
-   fp = filestream_open(path,
+   if (image)
+      image += infotableofs;
+   else if (!(fp = filestream_open(path,
          RETRO_VFS_FILE_ACCESS_READ,
-         RETRO_VFS_FILE_ACCESS_HINT_NONE);
-   if (!fp)
+         RETRO_VFS_FILE_ACCESS_HINT_NONE)))
       return PWAD_MAP_NONE;
-   if (filestream_seek(fp, infotableofs, SEEK_SET) != 0)
+   if (fp && filestream_seek(fp, infotableofs, SEEK_SET) != 0)
    {
       filestream_close(fp);
       return PWAD_MAP_NONE;
@@ -2455,7 +2468,9 @@ static pwad_map_kind_t scan_pwad_map_kind(const char *path,
    for (i = 0; i < numlumps; i++)
    {
       const char *n;
-      if (rfread(&lump, sizeof(lump), 1, fp) != 1)
+      if (image)
+         memcpy(&lump, image + i * sizeof(lump), sizeof(lump));
+      else if (rfread(&lump, sizeof(lump), 1, fp) != 1)
          break;
       n = lump.name;
       /* "ExMy": e.g. E1M1..E4M9 plus the SIGIL E5Mx extension.  The
@@ -2488,7 +2503,8 @@ static pwad_map_kind_t scan_pwad_map_kind(const char *path,
       else if (!strncmp(n, "M_HTIC", 6) && (n[6] == '\0' || n[6] == ' '))
          saw_heretic = true;
    }
-   filestream_close(fp);
+   if (fp)
+      filestream_close(fp);
    /* Heretic maps live in the ExMy namespace, so require an ExMy marker
     * before honouring the Heretic signature -- a stray MUS_ lump in an
     * otherwise MAPxx (Hexen/DOOM 2) PWAD must not be mis-routed here. */
@@ -2499,6 +2515,45 @@ static pwad_map_kind_t scan_pwad_map_kind(const char *path,
    if (saw_exmy)
       return PWAD_MAP_DOOM1;
    return PWAD_MAP_NONE;
+}
+
+/* One of these IWADs on a disc image beside the content, or in an archive
+ * that is called as the IWAD is (there may be any number of others). */
+static char *find_iwad_on_disc(const char *const *list, int count)
+{
+   struct RDIR *dh = retro_opendir(g_wad_dir);
+   char *hit = NULL;
+
+   while (dh && !hit && retro_readdir(dh))
+   {
+      const char *name = retro_dirent_get_name(dh);
+      const char *ext  = name ? strrchr(name, '.') : NULL;
+      const char *game;
+      char *path;
+      int i = 0;
+
+      if (!ext)
+         continue;
+      if (!strcasecmp(ext, ".zip") || !strcasecmp(ext, ".rar")
+            || !strcasecmp(ext, ".7z"))
+      {
+         while (i < count && (strlen(list[i]) - 4 != (size_t)(ext - name)
+                  || strncasecmp(list[i], name, (size_t)(ext - name) + 1)))
+            i++;
+      }
+      else if (strcasecmp(ext, ".iso") && strcasecmp(ext, ".cue")
+            && strcasecmp(ext, ".ccd"))
+         i = count;
+      if (i == count || !(path = malloc(strlen(g_wad_dir) + strlen(name) + 2)))
+         continue;
+      sprintf(path, "%s%c%s", g_wad_dir, DIR_SLASH, name);
+      if ((game = W_OpenDisc(path, list, count)))
+         hit = strdup(game);
+      free(path);
+   }
+   if (dh)
+      retro_closedir(dh);
+   return hit;
 }
 
 /* Probe the wad-dir / system-dir / system-dir/prboom hierarchy for an
@@ -2570,7 +2625,7 @@ static char *find_iwad_for_kind(pwad_map_kind_t kind)
       if (system_dir && *system_dir && (hit = FindFileInDir(system_dir, list[i], NULL)))
          goto done;
    }
-   hit = NULL;
+   hit = find_iwad_on_disc(list, (int)list_n);
 done:
    free(prboom_subdir);
    return hit;
@@ -2615,6 +2670,13 @@ done:
    return hit;
 }
 
+
+/* A RAR or a 7z, by its first bytes. */
+static bool is_packed(const wadinfo_t *header)
+{
+   return !memcmp(header->identification, "Rar!", 4)
+       || !memcmp(header->identification, "7z\xbc\xaf", 4);
+}
 
 /* Classification of a single playlist entry.  Used by the m3u
  * loader (issue #196) so each line of the playlist is routed to
@@ -2738,6 +2800,26 @@ static int parse_m3u_playlist(const char *m3u_path,
          }
       }
 
+      /* a disc or an archive with a game in it is that game's IWAD, and one
+       * of a mod's wad that wad */
+      {
+         const char *wad = W_OpenDisc(resolved, NULL, 0);
+         k = ENTRY_IWAD;
+         if (!wad)
+         {
+            wadinfo_t header = get_wadinfo(resolved, NULL);
+            if (is_packed(&header))
+               wad = W_OpenPackedMod(resolved);
+            k = ENTRY_PWAD;
+         }
+         if (wad)
+         {
+            paths[n] = strdup(wad);
+            kinds[n] = k;
+            n++;
+            continue;
+         }
+      }
       k = classify_entry(resolved);
       if (k == ENTRY_INVALID)
       {
@@ -2915,7 +2997,38 @@ bool retro_load_game(const struct retro_game_info *info)
       }
       else
       {
-         header = get_wadinfo(info->path, &wad_size);
+         const char *game    = W_OpenDisc(info->path, NULL, 0);
+         const char *content = info->path;
+         const char *wad     = g_basename;   /* as the IWAD is looked for */
+
+         if (!game && W_IsDisc(info->path))
+         {
+            I_Error("retro_load_game: there is no IWAD on the disc '%s'",
+                    info->path);
+            goto failed;
+         }
+         if (game)
+         {
+            memset(&header, 0, sizeof(header));
+            memcpy(header.identification, "DISC", 4);
+         }
+         else
+            header = get_wadinfo(info->path, &wad_size);
+         if (is_packed(&header))
+         {
+            /* A RAR or 7z without a game: a mod, for the game it is of */
+            const char *mod = W_OpenPackedMod(info->path);
+            int length      = 0;
+            if (!mod)
+            {
+               I_Error("retro_load_game: there is no wad that can be read in '%s'",
+                       info->path);
+               goto failed;
+            }
+            memcpy(&header, W_DiscWad(mod, &length), sizeof(header));
+            wad_size = length;
+            content  = wad = mod;
+         }
          // header.identification is static array, always non-NULL, but it might be empty if it couldn't be read
          if(header.identification[0] == 0)
          {
@@ -2932,10 +3045,19 @@ bool retro_load_game(const struct retro_game_info *info)
                     (long long)wad_size);
             goto failed;
          }
-         if(!strncmp(header.identification, "IWAD", 4))
+         if (game)
+         {
+            /* A CD image, or a ZIP of the game's directory: the IWAD in it.
+             * The wads beside it there are the port's own as often as not
+             * (FastDoom's video modes), so they are left; a playlist adds
+             * what is wanted. */
+            argv[argc++] = strdup("-iwad");
+            argv[argc++] = strdup(game);
+         }
+         else if(!strncmp(header.identification, "IWAD", 4))
          {
             argv[argc++] = strdup("-iwad");
-            argv[argc++] = strdup(g_basename);
+            argv[argc++] = strdup(wad);
          }
          else if(!strncmp(header.identification, "PWAD", 4))
          {
@@ -2958,7 +3080,7 @@ bool retro_load_game(const struct retro_game_info *info)
              * be found do we fall back to treating a PLAYPAL-bearing PWAD
              * as a standalone IWAD (preserving the chex.wad-with-no-doom
              * case). */
-            pwad_map_kind_t kind = scan_pwad_map_kind(info->path, &header);
+            pwad_map_kind_t kind = scan_pwad_map_kind(content, &header);
             char *iwad_match = (kind != PWAD_MAP_NONE)
                                ? find_iwad_for_kind(kind) : NULL;
 
@@ -3002,9 +3124,9 @@ bool retro_load_game(const struct retro_game_info *info)
                argv[argc++] = strdup("-iwad");
                argv[argc++] = iwad_match;  /* already heap from FindFileInDir */
                argv[argc++] = strdup("-file");
-               argv[argc++] = strdup(info->path);
+               argv[argc++] = strdup(content);
             }
-            else if (wad_contains_playpal(info->path, &header))
+            else if (wad_contains_playpal(content, &header))
             {
                /* No standard IWAD found anywhere, but the PWAD carries its
                 * own palette: a genuine standalone game shipped with PWAD
@@ -3016,7 +3138,7 @@ bool retro_load_game(const struct retro_game_info *info)
                          "it has a PLAYPAL, treating it as a standalone "
                          "IWAD\n", g_basename);
                argv[argc++] = strdup("-iwad");
-               argv[argc++] = strdup(g_basename);
+               argv[argc++] = strdup(wad);
             }
             else
             {
@@ -3041,7 +3163,7 @@ bool retro_load_game(const struct retro_game_info *info)
                          "name the IWAD explicitly.\n",
                          g_basename, g_basename);
                argv[argc++] = strdup("-file");
-               argv[argc++] = strdup(info->path);
+               argv[argc++] = strdup(content);
             }
          }
          else if(header.identification[0] == 'P' &&
@@ -3054,7 +3176,20 @@ bool retro_load_game(const struct retro_game_info *info)
              * core does not support yet), so pair them with whatever IWAD
              * is findable.  ZDoom-targeted archives overwhelmingly assume
              * doom2.wad, so prefer the DOOM2 generation. */
-            char *iwad_match = find_iwad_for_kind(PWAD_MAP_DOOM2);
+            char *iwad_match = NULL;
+            /* A .zip of a wad and its text file says by its maps which */
+            const char *mod  = W_OpenPackedMod(info->path);
+            if (mod)
+            {
+               pwad_map_kind_t kind;
+               memcpy(&header, W_DiscWad(mod, NULL), sizeof(header));
+               kind = scan_pwad_map_kind(mod, &header);
+               if (kind != PWAD_MAP_NONE)
+                  iwad_match = find_iwad_for_kind(kind);
+               W_CloseDisc(mod);
+            }
+            if (!iwad_match)
+               iwad_match = find_iwad_for_kind(PWAD_MAP_DOOM2);
             if (!iwad_match)
                iwad_match = find_iwad_for_kind(PWAD_MAP_DOOM1);
             if (iwad_match)
@@ -5482,6 +5617,8 @@ char* I_FindFile(const char* wfname, const char* ext)
     * ("nerve/doom2.wad" when content was loaded as nerve/nerve.wad from
     * the command line): it is relative to the working directory, and
     * prefixing g_wad_dir ("nerve") doubles the folder. */
+   if (W_DiscWad(wfname, NULL))
+      return strdup(wfname);
    if (wfname && (wfname[0] == '/' || wfname[0] == '\\' ||
                   (wfname[0] && wfname[1] == ':') ||
                   strchr(wfname, '/') || strchr(wfname, '\\')))

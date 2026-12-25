@@ -45,6 +45,9 @@ jobs:
       - name: A loaded state plays on as the saved run did
         run: make -C tests/state_replay check IWAD=$PWD/tests/load_no_frame/freedoom1.wad
 
+      - name: A CD image or an archive plays as its IWAD does
+        run: make -C tests/disc check IWAD=$PWD/tests/load_no_frame/freedoom1.wad
+
       - name: Sound kernel builds with mingw-w64
         run: |
           sudo apt-get update
@@ -103,6 +106,14 @@ jobs:
         run: |
           make -C tests/state_replay clean
           make -C tests/state_replay check SAN=address,undefined IWAD=$PWD/tests/load_no_frame/freedoom1.wad
+
+      - name: Discs and archives under ASan/UBSan
+        env:
+          ASAN_OPTIONS: detect_leaks=1:abort_on_error=1
+          UBSAN_OPTIONS: print_stacktrace=1:halt_on_error=1
+        run: |
+          make -C tests/disc clean
+          make -C tests/disc check SAN=address,undefined FRAMES=60 ROUNDS=1000 IWAD=$PWD/tests/load_no_frame/freedoom1.wad
 
       - name: Link play under ASan/UBSan
         env:

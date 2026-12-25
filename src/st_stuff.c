@@ -1160,15 +1160,12 @@ static void ST_HereticDrawer(void)
    * of a ~2.5 ms HUD pass at 2560x1200).  Since the art never changes, stretch
    * it once into the offscreen BG buffer and copy the bar region to the
    * visible FG screen each frame with V_CopyRect (a flat row copy, no
-   * per-pixel scaling).  Re-stretch only when the internal resolution changes,
-   * mirroring how the Doom status bar caches its background. */
+   * per-pixel scaling).  Re-stretch only when the internal resolution or the
+   * palette changes, or a level starts, as the Doom status bar does. */
   {
     static int   barback_cached_w = -1;
     static int   barback_cached_h = -1;
-    static int   barback_lump     = -2; /* -2 = unresolved, -1 = absent */
-
-    if (barback_lump == -2)
-      barback_lump = W_CheckNumForName("BARBACK");
+    int          barback_lump     = W_CheckNumForName("BARBACK");
 
     if (barback_lump >= 0)
     {
@@ -1178,7 +1175,7 @@ static void ST_HereticDrawer(void)
       int bar_dst_y     = (HST_Y * SCREENHEIGHT) / 200;
       int bar_scaled_h  = SCREENHEIGHT - bar_dst_y;
 
-      if (barback_cached_w != SCREENWIDTH || barback_cached_h != SCREENHEIGHT)
+      if (st_firsttime || barback_cached_w != SCREENWIDTH || barback_cached_h != SCREENHEIGHT)
       {
         /* Stretch BARBACK once into the top of the BG buffer (y=0). */
         V_DrawNumPatch(ST_X, 0, BG, barback_lump, CR_DEFAULT, VPT_STRETCH);
@@ -1640,7 +1637,10 @@ void ST_Drawer(dbool statusbaron, dbool refresh, dbool fullmenu)
   if (heretic)
   {
     if (statusbaron)
+    {
       ST_HereticDrawer();
+      st_firsttime = FALSE;
+    }
     else
       ST_HereticFullscreenDrawer();
     return;

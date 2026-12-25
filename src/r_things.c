@@ -1477,7 +1477,7 @@ static void R_ProjectSprite (mobj_t* thing, int lightlevel)
    // to the sides -- skips the 64-bit projection divide it would never
    // use.  The cull condition is unchanged, so the set of rendered sprites
    // and the output are identical.)
-   if (D_abs(tx)>(tz<<2))
+   if ((int64_t)D_abs(tx) > (int64_t)tz * 4)
       return;
 
    xscale = FixedDiv(projectionx, tz);

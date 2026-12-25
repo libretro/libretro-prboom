@@ -4841,7 +4841,9 @@ dbool P_TestMobjLocation(mobj_t *mobj);  /* heretic/p_action.c */
 void A_SorcUpdateBallAngle(mobj_t *actor)
 {
   if (actor->type == HEXEN_MT_SORCBALL1)
-    actor->target->special1.i += ANG1 * actor->target->special_args[4];
+    /* an angle, which goes round */
+    actor->target->special1.i = (int)((angle_t)actor->target->special1.i
+        + (angle_t)ANG1 * (angle_t)actor->target->special_args[4]);
 }
 
 void A_AccelBalls(mobj_t *actor)

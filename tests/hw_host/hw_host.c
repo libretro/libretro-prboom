@@ -914,12 +914,26 @@ static int wad_from(char *arg, int maps)
  * is in a frame it has no picture for. */
 #define YARD_X 4
 #define YARD_Y 4
-static const short yard_x[YARD_X + 1] = { 0, 256, 384, 512, 640 };
-static const short yard_y[YARD_Y + 1] = { 0, 96, 192, 288, 384 };
+static const short yard_xs[3][YARD_X + 1] = { { 0, 256, 384, 512, 640 }, { 0, 256, 384, 640, 1024 },
+   { 0, 128, 256, 384, 640 } };
+static const short yard_ys[3][YARD_Y + 1] = { { 0, 96, 192, 288, 384 }, { 0, 128, 256, 384, 512 },
+   { 0, 128, 256, 384, 512 } };
 /* each cell's sector: 0 the yard, 1 the hedge, 2 the building, 3 the niche,
  * 4 the far end */
-static const signed char yard_cell[YARD_X][YARD_Y] = {
-   { 0, 0, 0, 0 }, { 1, -1, 0, 3 }, { -1, 2, 0, -1 }, { -1, -1, 4, -1 } };
+static const signed char yard_cells[3][YARD_X][YARD_Y] = {
+   { { 0, 0, 0, 0 }, { 1, -1, 0, 3 }, { -1, 2, 0, -1 }, { -1, -1, 4, -1 } },
+/* and in the court: 0 the court, 1 a pool with its lines' both sides its
+ * own, 2 shut behind a gate drawn as a middle, 3 shut but seen with the
+ * heights of 4, which is by itself, 5 a lower sky in another light, 6 the
+ * tall wall it hides, 7 the sky for a floor and 8 a floor under it, 9 and
+ * 10 raised over the view with nothing drawn on their sides; in the second
+ * court 3 is a pit by the heights of 4 */
+   { { 0, 0, 1, 0 }, { 0, 0, 0, 0 }, { 2, 7, 5, 3 }, { 4, 8, 6, 0 } },
+   { { 0, 0, 0, 0 }, { 3, 0, 9, 9 }, { 0, 0, 10, 9 }, { 4, 0, 9, 0 } } };
+#define COURT_POOL    1
+#define COURT_CONTROL 4
+static const short *yard_x, *yard_y;
+static const signed char (*yard_cell)[YARD_Y];
 static struct
 {
    unsigned char node[4096];
@@ -973,7 +987,7 @@ static int64_t yard_tree(int x0, int y0, int x1, int y1, int make)
    return yard.nodes++;
 }
 
-static int make_yard(const char *path)
+static int make_yard(const char *path, int court)
 {
    static const char *const names[5] = { "E1M1", "TEXTMAP", "ZNODES", "ENDMAP", "DEHACKED" };
    static const char deh[] = "Patch File for DeHackEd v3.0\n\nDoom version = 19\nPatch format = 6\n\n"
@@ -982,16 +996,38 @@ static int make_yard(const char *path)
    static const int dir[4][6] = {
       { -1, 0, 0, 0, 0, 1 }, { 0, 1, 0, 1, 1, 1 }, { 1, 0, 1, 1, 1, 0 }, { 0, -1, 1, 0, 0, 0 } };
    static char map[32768];
-   int side[YARD_X * YARD_Y * 4], line[YARD_X * YARD_Y * 4], lines = 0, sides = 0, m = 0, i, k;
+   int side[YARD_X * YARD_Y * 4], line[YARD_X * YARD_Y * 4], lines = 0, sides = 0, m = 0, i, k, lumps = court ? 4 : 5;
    uint32_t len[5], pos = 12, v;
    unsigned char ent[16];
    FILE *f = fopen(path, "wb");
    if (!f)
       return 2;
    memset(&yard, 0, sizeof(yard));
+   yard_x    = yard_xs[court];
+   yard_y    = yard_ys[court];
+   yard_cell = yard_cells[court];
    yard_tree(0, 0, YARD_X, YARD_Y, 0);
    k = yard.nodes;
    yard.nodes = 0;
+   if (court)
+   {
+      static const short sec[11][3] = { { 0, 128, 200 }, { -24, 128, 200 }, { 0, 1, 200 }, { 0, 0, 200 },
+         { 0, 128, 200 }, { 0, 96, 144 }, { 0, 400, 200 }, { 0, 128, 200 },
+         { -64, 128, 200 }, { 64, 128, 200 }, { 56, 128, 200 } };
+      static const short thing[5][3] = { { 48, 192, 1 }, { 208, 176, 2035 }, { 208, 176, 2028 },
+         { 200, 510, 2035 }, { 330, 96, 2028 } };
+      m += sprintf(map + m, "namespace = \"doom\";\n");
+      for (i = 0; i < 5; i++)
+         m += sprintf(map + m, "thing { x = %d.0; y = %d.0; angle = 0; type = %d; skill1 = true; skill2 = true; "
+               "skill3 = true; skill4 = true; skill5 = true; single = true; }\n", thing[i][0], thing[i][1], thing[i][2]);
+      for (i = 0; i < 11; i++)
+         m += sprintf(map + m, "sector { heightfloor = %d; heightceiling = %d; texturefloor = \"%s\"; "
+               "textureceiling = \"%s\"; lightlevel = %d;%s }\n",
+               court == 2 && i == COURT_CONTROL ? -48 : sec[i][0], court == 2 && i == 3 ? 128 : sec[i][1],
+               i == 7 ? "F_SKY1" : i == 1 ? "FLAT5_4" : "FLOOR4_8", i == 2 || (court == 1 && (i == 3 || i == COURT_CONTROL)) ? "CEIL3_5" : "F_SKY1",
+               sec[i][2], i == 3 ? " id = 8;" : "");
+   }
+   else
    m += sprintf(map + m, "namespace = \"doom\";\n"
          "thing { x = 48.0; y = 240.0; angle = 0; type = 1; skill1 = true; skill2 = true; "
          "skill3 = true; skill4 = true; skill5 = true; single = true; }\n"
@@ -1024,15 +1060,27 @@ static int make_yard(const char *path)
    for (i = 0; i < yard.subs * 4; i++)
    {
       int x = yard.leaf[i / 4] / YARD_Y, y = yard.leaf[i / 4] % YARD_Y, sec = yard_cell[x][y];
-      const int *d = dir[i & 3];
+      /* what is east of the pool begins with another side than the pool's */
+      int turn = court == 1 && x == 1, at = (i + turn) & 3, own = sec;
+      const int *d = dir[at];
       int nx = x + d[0], ny = y + d[1], back = -1, other = -1;
       int v1 = (x + d[2]) * (YARD_Y + 1) + y + d[3], v2 = (x + d[4]) * (YARD_Y + 1) + y + d[5];
-      if (nx >= 0 && nx < YARD_X && ny >= 0 && ny < YARD_Y && yard_cell[nx][ny] >= 0)
+      if (nx >= 0 && nx < YARD_X && ny >= 0 && ny < YARD_Y && yard_cell[nx][ny] >= 0
+            && !(court && (sec == COURT_CONTROL || yard_cell[nx][ny] == COURT_CONTROL)))
       {
          back  = yard_cell[nx][ny];
-         other = yard.seg[nx][ny] + ((i + 2) & 3);
+         other = yard.seg[nx][ny] + ((at + 2 - (court == 1 && nx == 1)) & 3);
+         if (court && back == COURT_POOL)
+            own = back;
       }
       side[i] = sides++;
+      if (court)
+         m += sprintf(map + m, "sidedef { sector = %d;%s }\n", own,
+               back < 0 ? sec == 6 ? " texturemiddle = \"BROWN96\";" : " texturemiddle = \"STARTAN2\";"
+               : sec == COURT_POOL || own == COURT_POOL ? "" : back == 2 ? " texturemiddle = \"BROWN96\"; offsety = 128;"
+               : back == 3 && court == 1 ? " texturemiddle = \"BROWN96\"; offsety = 128;"
+               : court == 1 && x == 0 && y == 3 && at == 2 ? " texturemiddle = \"BROWN96\";" : "");
+      else
       m += sprintf(map + m, "sidedef { sector = %d;%s%s%s }\n", sec, i ? "" : " texturetop = \"STARTAN2\";",
             back < 0 ? sec == 2 ? " texturemiddle = \"BROWN96\";" : sec == 3 ? " texturemiddle = \"SAW2\";" : " texturemiddle = \"STARTAN2\";" : "",
             back == 1 ? " texturebottom = \"STARTAN2\";" : "");
@@ -1048,22 +1096,24 @@ static int make_yard(const char *path)
       {
          m += sprintf(map + m, "linedef { v1 = %d; v2 = %d; sidefront = %d; ", v1, v2, side[i]);
          if (other >= 0)
-            m += sprintf(map + m, "sideback = %d; twosided = true; dontpegbottom = true; }\n", other);
+            m += sprintf(map + m, "sideback = %d; twosided = true;%s }\n", other,
+                  !court ? " dontpegbottom = true;" : court == 1 && x == 0 && y == 3 && at == 2 ? " special = 260;" : "");
          else
-            m += sprintf(map + m, "blocking = true;%s }\n", i ? "" : " special = 271; id = 9;");
+            m += sprintf(map + m, "blocking = true;%s }\n",
+                  court ? sec == COURT_CONTROL && !at ? " special = 242; id = 8;" : "" : i ? "" : " special = 271; id = 9;");
       }
    }
    yard_put((uint32_t)k, 4);
    yard_tree(0, 0, YARD_X, YARD_Y, 1);
    len[0] = 0; len[1] = (uint32_t)m; len[2] = (uint32_t)yard.n; len[3] = 0;
-   len[4] = (uint32_t)sizeof(deh) - 1;
+   len[4] = court ? 0 : (uint32_t)sizeof(deh) - 1;
    fwrite("PWAD", 1, 4, f);
-   v = 5;                        fwrite(&v, 4, 1, f);
+   v = (uint32_t)lumps;          fwrite(&v, 4, 1, f);
    v = 12 + len[1] + len[2] + len[4]; fwrite(&v, 4, 1, f);
    fwrite(map, 1, len[1], f);
    fwrite(yard.node, 1, len[2], f);
    fwrite(deh, 1, len[4], f);
-   for (k = 0; k < 5; k++)
+   for (k = 0; k < lumps; k++)
    {
       memset(ent, 0, sizeof(ent));
       memcpy(ent, &pos, 4);
@@ -1294,7 +1344,11 @@ int main(int argc, char **argv)
       return 0;
    }
    if (argc == 2 && !strncmp(argv[1], "mkyard=", 7))
-      return make_yard(argv[1] + 7);
+      return make_yard(argv[1] + 7, 0);
+   if (argc == 2 && !strncmp(argv[1], "mkcourt=", 8))
+      return make_yard(argv[1] + 8, 1);
+   if (argc == 2 && !strncmp(argv[1], "mkcourt2=", 9))
+      return make_yard(argv[1] + 9, 2);
    /* mkportals=<path>: mkportal's, with two more walls that are line portals.
     * mkportal=<path>: writes a PWAD whose E1M1 is a room with its floor
     * in two halves, each a window by a pair of stacked-sector things
@@ -1313,14 +1367,18 @@ int main(int argc, char **argv)
     * mkwater=<path>: those two under deep water, which the line between
     * them raises over the view when used.
     * mkcrowd=<path>: those two, the second full of bodies, which lie into
-    * the floor and into each other */
+    * the floor and into each other.
+    * mkopen=<path>: mkportal's windows alone, under the sky; mkopen2: with
+    * the rooms they show not as deep */
    if (argc == 2 && (!strncmp(argv[1], "mkportal=", 9) || !strncmp(argv[1], "mkportals=", 10) || !strncmp(argv[1], "mkhorizon=", 10)
             || !strncmp(argv[1], "mkslope=", 8) || !strncmp(argv[1], "mkslab=", 7)
-            || !strncmp(argv[1], "mkwater=", 8) || !strncmp(argv[1], "mkcrowd=", 8)))
+            || !strncmp(argv[1], "mkwater=", 8) || !strncmp(argv[1], "mkcrowd=", 8)
+            || !strncmp(argv[1], "mkopen=", 7) || !strncmp(argv[1], "mkopen2=", 8)))
    {
       int hor = argv[1][2] == 'h', slo = !strncmp(argv[1], "mkslope", 7), slab = !strncmp(argv[1], "mkslab", 6);
       int wet = !strncmp(argv[1], "mkwater", 7), crowd = !strncmp(argv[1], "mkcrowd", 7);
-      int many = !strncmp(argv[1], "mkportals", 9);
+      int many = !strncmp(argv[1], "mkportals", 9), under = !strncmp(argv[1], "mkopen", 6);
+      int deep = under && argv[1][6] == '2' ? 32 : 160;
       static const short vert[14][2] = {
          {0, 0}, {0, 256}, {128, 256}, {128, 0}, {256, 256}, {256, 0},
          {1024, 0}, {1024, 256}, {1280, 256}, {1280, 0},
@@ -1374,8 +1432,9 @@ int main(int argc, char **argv)
                k < 2 ? " id = 7;" : k == 2 ? " id = 8;" : "");
       for (k = 0; k < 4 && !slab && !wet; k++)
          m += sprintf(map + m, "sector { heightfloor = %d; heightceiling = %d; "
-               "texturefloor = \"%s\"; textureceiling = \"CEIL3_5\"; lightlevel = %d;%s }\n",
-               slo && k == 1 ? 40 : k < 2 ? 0 : -160, slo && k == 1 ? 104 : k < 2 ? 128 : 0, k == 2 && hor ? "NUKAGE1" : flat[k], k < 2 ? 160 : 255,
+               "texturefloor = \"%s\"; textureceiling = \"%s\"; lightlevel = %d;%s }\n",
+               slo && k == 1 ? 40 : k < 2 ? 0 : -deep, slo && k == 1 ? 104 : k < 2 || under ? 128 : 0, k == 2 && hor ? "NUKAGE1" : flat[k],
+               under && k < 2 ? "F_SKY1" : "CEIL3_5", k < 2 ? 160 : 255,
                k == 1 && hor ? " id = 6;" : k < 2 ? " id = 5;" : "");
       for (k = 0; k < 15; k++)
          m += sprintf(map + m, "sidedef { sector = %d; texturemiddle = \"%s\"; }\n",
@@ -1385,7 +1444,7 @@ int main(int argc, char **argv)
          m += sprintf(map + m, "linedef { v1 = %d; v2 = %d; sidefront = %d; %s%s }\n",
                line[k][0], line[k][1], k,
                k == 2 ? "sideback = 15; twosided = true;" : "blocking = true;",
-               crowd ? "" : wet ? k == 2 ? " special = 161; id = 8;" : k == 7 ? " special = 242; id = 7;" : ""
+               crowd || under ? "" : wet ? k == 2 ? " special = 161; id = 8;" : k == 7 ? " special = 242; id = 7;" : ""
                : slab ? k == 2 ? " special = 20; arg0 = 8; arg1 = 8; arg2 = 24; playeruse = true; repeatspecial = true;"
                   : k == 7 ? " special = 160; arg0 = 7; arg1 = 1; arg3 = 255;"
                   : k == 11 ? " special = 160; arg0 = 7; arg1 = 3; arg3 = 128;" : ""

@@ -47,7 +47,7 @@ void P_AddSkyCam(fixed_t x, fixed_t y, fixed_t z, angle_t angle, int secnum)
 typedef struct {
   int     upper;        /* 1 = UpperStackLookOnly (9077), 0 = Lower (9078) */
   int     tid;
-  fixed_t x, y, z;
+  fixed_t x, y;
   int     alpha;
 } stackpt_t;
 
@@ -79,7 +79,6 @@ void P_AddStackPoint(int upper, int tid, fixed_t x, fixed_t y, int alpha)
   points[numpoints].tid   = tid;
   points[numpoints].x     = x;
   points[numpoints].y     = y;
-  points[numpoints].z     = 0;          /* resolved from sector at spawn */
   points[numpoints].alpha = alpha;
   numpoints++;
 }
@@ -458,18 +457,12 @@ void P_SpawnSectorPortals(void)
     return;
   }
 
-  /* resolve each point's z from the floor of the sector it sits in */
-  for (i = 0; i < numpoints; i++)
-  {
-    subsector_t *ss = R_PointInSubsector(points[i].x, points[i].y);
-    points[i].z = ss && ss->sector ? ss->sector->floorheight : 0;
-  }
-
   /* A shared tid links a whole stacked window that may span many sectors,
    * but the displacement between the two rooms is a single constant for the
    * tid.  Derive that constant once per tid from the lowest-positioned
    * upper/lower of that tid (sorting both the same way makes them
-   * correspond), then:
+   * correspond).  It is across only, as in ZDoom: the two rooms are at
+   * their own heights, one under the other.  Then:
    *   - every Upper-anchor sector gets a ceiling portal (looks up) with
    *     offset (lower - upper);
    *   - every Lower-anchor sector gets a floor portal (looks down) with
@@ -477,7 +470,7 @@ void P_SpawnSectorPortals(void)
    * Anchors with no partner of the opposite kind are skipped. */
   for (i = 0; i < numpoints; i++)
   {
-    fixed_t ux, uy, uz, lx, ly, lz, dx, dy, dz;
+    fixed_t ux, uy, lx, ly, dx, dy;
     int tid = points[i].tid;
     int have_u = 0, have_l = 0;
 
@@ -490,7 +483,7 @@ void P_SpawnSectorPortals(void)
 
     /* pick the lowest-x,y upper and lower of this tid as the corresponding
      * reference pair (both lists ordered identically => same window cell) */
-    ux = uy = uz = lx = ly = lz = 0;
+    ux = uy = lx = ly = 0;
     for (j = 0; j < numpoints; j++)
     {
       if (points[j].tid != tid)
@@ -499,14 +492,14 @@ void P_SpawnSectorPortals(void)
       {
         if (!have_u || points[j].x < ux ||
             (points[j].x == ux && points[j].y < uy))
-        { ux = points[j].x; uy = points[j].y; uz = points[j].z; }
+        { ux = points[j].x; uy = points[j].y; }
         have_u = 1;
       }
       else
       {
         if (!have_l || points[j].x < lx ||
             (points[j].x == lx && points[j].y < ly))
-        { lx = points[j].x; ly = points[j].y; lz = points[j].z; }
+        { lx = points[j].x; ly = points[j].y; }
         have_l = 1;
       }
     }
@@ -514,7 +507,7 @@ void P_SpawnSectorPortals(void)
       continue;                          /* unpaired tid */
 
 
-    dx = lx - ux; dy = ly - uy; dz = lz - uz;
+    dx = lx - ux; dy = ly - uy;
 
     /* assign every anchor sector of this tid */
     for (j = 0; j < numpoints; j++)
@@ -536,7 +529,7 @@ void P_SpawnSectorPortals(void)
         floorportals[sec - sectors].active = 1;
         floorportals[sec - sectors].dx = dx;
         floorportals[sec - sectors].dy = dy;
-        floorportals[sec - sectors].dz = dz;
+        floorportals[sec - sectors].dz = 0;
         floorportals[sec - sectors].alpha = points[j].alpha;
       }
       else
@@ -547,7 +540,7 @@ void P_SpawnSectorPortals(void)
         ceilingportals[sec - sectors].active = 1;
         ceilingportals[sec - sectors].dx = -dx;
         ceilingportals[sec - sectors].dy = -dy;
-        ceilingportals[sec - sectors].dz = -dz;
+        ceilingportals[sec - sectors].dz = 0;
         ceilingportals[sec - sectors].alpha = points[j].alpha;
       }
     }

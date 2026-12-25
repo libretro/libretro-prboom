@@ -89,6 +89,17 @@ CROWD_FAR  ?= 20
 # no picture for, for which software drew another thing's, or crashed.
 # The frame had 1652 solid blocks unlike software's, now 0.
 YARD_ARGS  ?= far=8 holes=12 solid=5
+# and a court: a pool whose lines have it on both sides, which is not to be
+# seen, a gate that is the middle of a line onto a sector nearly shut, a
+# sector that is shut but seen with another's heights, a tall wall behind a
+# lower sky in another light, the sky for a floor, a wall half seen through
+# and two things on one spot.  The frame had 1483 solid blocks unlike
+# software's, now 0.  The second has blocks over the view, one past another,
+# with nothing drawn on their sides, and a pit by another sector's heights.
+COURT_ARGS ?= far=8 holes=12 solid=5
+# software draws nothing where a block is against an outer wall, which is 334
+# of them; it was 2022
+COURT2_ARGS ?= far=12 holes=12 solid=360
 # still, then on the way and arrived: a 3D floor down, deep water up over
 # the view
 SLAB_PRESS ?= $(PORTAL_PRESS),8@400
@@ -384,6 +395,28 @@ check: all
 	      bar=0 $(YARD_ARGS) 2>check.log >check_cmp.txt \
 	      || { grep '^against' check_cmp.txt; cat check.log; echo "FAILED: $$r, a yard"; exit 1; }; \
 	done; \
+	./hw_host mkcourt=check_court.wad; \
+	printf '%s\n%s\n' "$(abspath $(IWAD))" check_court.wad > check_court.m3u; \
+	./hw_host $(CORE) check_court.m3u frames=402 dump=400 out=check_usw $(SAME) press=$(PORTAL_PRESS) \
+	   prboom-renderer=software >/dev/null 2>check.log \
+	   || { cat check.log; echo "FAILED: software reference, a court"; exit 1; }; \
+	for r in gl1 arb2 es2 es3 es31 vulkan; do \
+	   VK_ICD_FILENAMES=$(LVP) ./hw_host $(CORE) check_court.m3u frames=402 dump=400 out=check_ucmp \
+	      $(SAME) press=$(PORTAL_PRESS) prboom-renderer=$$r misses=0 against=check_usw \
+	      bar=0 $(COURT_ARGS) 2>check.log >check_cmp.txt \
+	      || { grep '^against' check_cmp.txt; cat check.log; echo "FAILED: $$r, a court"; exit 1; }; \
+	done; \
+	./hw_host mkcourt2=check_court2.wad; \
+	printf '%s\n%s\n' "$(abspath $(IWAD))" check_court2.wad > check_court2.m3u; \
+	./hw_host $(CORE) check_court2.m3u frames=402 dump=400 out=check_usw $(SAME) press=$(PORTAL_PRESS) \
+	   prboom-renderer=software >/dev/null 2>check.log \
+	   || { cat check.log; echo "FAILED: software reference, a second court"; exit 1; }; \
+	for r in gl1 arb2 es2 es3 es31 vulkan; do \
+	   VK_ICD_FILENAMES=$(LVP) ./hw_host $(CORE) check_court2.m3u frames=402 dump=400 out=check_ucmp \
+	      $(SAME) press=$(PORTAL_PRESS) prboom-renderer=$$r misses=0 against=check_usw \
+	      bar=0 $(COURT2_ARGS) 2>check.log >check_cmp.txt \
+	      || { grep '^against' check_cmp.txt; cat check.log; echo "FAILED: $$r, a second court"; exit 1; }; \
+	done; \
 	./hw_host mkportal=check_portal.wad; \
 	printf '%s\n%s\n' "$(abspath $(IWAD))" check_portal.wad > check_portal.m3u; \
 	./hw_host $(CORE) check_portal.m3u frames=402 dump=400 out=check_psw $(SAME) press=$(PORTAL_PRESS) \
@@ -407,6 +440,22 @@ check: all
 	      against=check_psw bar=0 far=$(PORTAL_FAR) holes=8 solid=5 2>check.log >check_cmp.txt \
 	      || { grep '^against' check_cmp.txt; cat check.log; echo "FAILED: $$r against the software renderer, sector portals, six of them"; exit 1; }; \
 	   grep -c '^against' check_cmp.txt | grep -q '^1$$' || { echo "FAILED: $$r compared no frame, six of them"; exit 1; }; \
+	done; \
+	for w in open open2; do \
+	   ./hw_host mk$$w=check_$$w.wad; \
+	   printf '%s\n%s\n' "$(abspath $(IWAD))" check_$$w.wad > check_$$w.m3u; \
+	   ./hw_host $(CORE) check_$$w.m3u frames=402 dump=400 out=check_psw_$$w $(SAME) press=$(PORTAL_PRESS) \
+	      prboom-renderer=software >/dev/null 2>check.log \
+	      || { cat check.log; echo "FAILED: software reference, windows under the sky"; exit 1; }; \
+	done; \
+	if ./hw_host $(CORE) check_open.m3u frames=402 dump=400 out=check_pcmp $(SAME) press=$(PORTAL_PRESS) \
+	      prboom-renderer=software against=check_psw_open2 bar=0 solid=100 >/dev/null 2>&1; then \
+	   echo "FAILED: a room under a window looks as deep however deep it is"; exit 1; fi; \
+	for r in gl1 arb2 es2 es3 es31 vulkan; do \
+	   VK_ICD_FILENAMES=$(LVP) ./hw_host $(CORE) check_open.m3u frames=402 dump=400 out=check_pcmp \
+	      $(SAME) press=$(PORTAL_PRESS) prboom-renderer=$$r prboom-render_threads=4 misses=0 \
+	      against=check_psw_open bar=0 far=$(PORTAL_FAR) holes=8 solid=5 2>check.log >check_cmp.txt \
+	      || { grep '^against' check_cmp.txt; cat check.log; echo "FAILED: $$r against the software renderer, windows under the sky"; exit 1; }; \
 	done; \
 	./hw_host mkhorizon=check_horizon.wad; \
 	printf '%s\n%s\n' "$(abspath $(IWAD))" check_horizon.wad > check_horizon.m3u; \
@@ -653,9 +702,9 @@ clean:
 	   check_lights.wad check_lights.m3u check_glow.wad check_glow.m3u \
 	   check_vox.wad check_vox.m3u check_portal.wad check_portal.m3u check_slope.wad check_slope.m3u \
 	   check_slab.wad check_slab.m3u check_water.wad check_water.m3u \
-	   check_crowd.wad check_crowd.m3u check_yard.wad check_yard.m3u \
+	   check_crowd.wad check_crowd.m3u check_yard.wad check_yard.m3u check_court.wad check_court.m3u check_court2.wad check_court2.m3u check_open.wad check_open.m3u check_open2.wad check_open2.m3u \
 	   check_portals.wad check_portals.m3u \
 	   check_horizon.wad check_horizon.m3u
-	rm -rf check_wine check_sink check_dim check_invuln check_cmap check_hz check_nopnames check_lights check_glow check_vox check_portal check_horizon check_slope check_slab check_water check_crowd check_yard check_portals
+	rm -rf check_wine check_sink check_dim check_invuln check_cmap check_hz check_nopnames check_lights check_glow check_vox check_portal check_horizon check_slope check_slab check_water check_crowd check_yard check_court check_court2 check_open check_open2 check_portals
 
 .PHONY: all check check-d3d check-deko3d check-deko3d-san clean

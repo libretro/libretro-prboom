@@ -379,11 +379,17 @@ void *S_ChannelSave(int cnum, int32_t *out)
   const channel_t *c = &channels[cnum];
 
   out[0] = c->sfxinfo ? (int32_t)(c->sfxinfo - S_sfx) : 0;
+  if (!c->sfxinfo)
+  {
+    /* what its last sound was is no part of the state */
+    out[1] = out[2] = out[3] = out[4] = 0;
+    return NULL;
+  }
   out[1] = c->handle;
   out[2] = c->is_pickup;
   out[3] = c->priority;
   out[4] = c->volscale;
-  return c->sfxinfo ? c->origin : NULL;
+  return c->origin;
 }
 
 /* every channel let go of, with nothing said to the mixer */

@@ -987,7 +987,16 @@ size_t D_LinkStateSize(void)
 void D_LinkStateSave(void *buf)
 {
   L.maketic = maketic;
-  memcpy(L.cmds, netcmds, sizeof(L.cmds));
+  if (L.phase == PHASE_PLAYING)
+    memcpy(L.cmds, netcmds, sizeof(L.cmds));
+  else
+  {
+    /* alone, only what is waiting for the next tic */
+    memset(L.cmds, 0, sizeof(L.cmds));
+    if (maketic == gametic + 1)
+      L.cmds[consoleplayer][gametic % BACKUPTICS] =
+        netcmds[consoleplayer][gametic % BACKUPTICS];
+  }
   memcpy(buf, &L, sizeof(L));
 }
 
@@ -1028,6 +1037,13 @@ dbool D_LinkStateLoad(const void *buf, size_t len)
     netgame       = FALSE;
     deathmatch    = FALSE;
     consoleplayer = displayplayer = 0;
+  }
+  if (L.phase != PHASE_PLAYING && L.maketic == gametic + 1)
+  {
+    /* what the frames since the last tic had the player do */
+    maketic = L.maketic;
+    netcmds[consoleplayer][gametic % BACKUPTICS] =
+      L.cmds[consoleplayer][gametic % BACKUPTICS];
   }
   D_LinkLocalPlayer();
   return TRUE;

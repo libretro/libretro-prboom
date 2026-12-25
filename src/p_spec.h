@@ -863,6 +863,10 @@ typedef struct {
 // list of retriggerable buttons active
 extern button_t buttonlist[MAXBUTTONS];
 
+void P_ButtonsSave(int *out, int cap);
+void P_ButtonsLoad(const int *in, int count);
+mobj_t *P_ButtonOrigin(int i);     /* NULL past the last */
+
 extern platlist_t *activeplats;        // killough 2/14/98
 
 extern ceilinglist_t *activeceilings;  // jff 2/22/98

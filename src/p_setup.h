@@ -38,6 +38,7 @@
 
 void P_SetupLevel(int episode, int map, int playermask, skill_t skill);
 void P_Init(void);               /* Called by startup code. */
+size_t P_LargestMap(size_t thing, size_t line, size_t sector);
 void P_Deinit(void);
 
 /* Session teardown for the play-sim tables that are grown to a

@@ -415,7 +415,9 @@ void R_InterpolationGet(int i, int32_t *out)
   out[0] = (int32_t)curipos[i].type;
   out[1] = idx < 0 ? -1 : (int32_t)idx;
   out[2] = oldipos[i][0];
-  out[3] = oldipos[i][1];
+  /* a height has no second value */
+  out[3] = curipos[i].type == INTERP_SectorFloor || curipos[i].type == INTERP_SectorCeiling
+    || curipos[i].type == INTERP_SectorLight ? 0 : oldipos[i][1];
 }
 
 void R_InterpolationPut(const int32_t *in)

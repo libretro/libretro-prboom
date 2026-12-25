@@ -63,8 +63,31 @@ static int y_lookup[MAX_SCREENWIDTH];
 
 /* Non-zero while a melt is in progress. */
 static dbool wipe_go;
-/* which melt: one more for each that begins */
+/* which melt: from where the game stood as it began, so that two
+ * machines give the same one the same number */
 static unsigned wipe_serial;
+
+static unsigned wipe_NameMelt(void)
+{
+  const mobj_t *mo = players[displayplayer].mo;
+  unsigned v[7], h = 2166136261u;
+  int      i;
+
+  v[0] = (unsigned)gametic;
+  v[1] = (unsigned)gamestate;
+  v[2] = (unsigned)rng.rndindex;
+  v[3] = v[4] = v[5] = v[6] = 0;
+  if (gamestate == GS_LEVEL && mo)
+  {
+    v[3] = (unsigned)mo->x;
+    v[4] = (unsigned)mo->y;
+    v[5] = (unsigned)mo->angle;
+    v[6] = (unsigned)(gameepisode * 256 + gamemap);
+  }
+  for (i = 0; i < 7; i++)
+    h = (h ^ v[i]) * 16777619u;
+  return h ? h : 1;
+}
 /* the two screens are that melt's still: they are kept until the next
  * melt takes its own, so that a load can carry a melt on, or take up
  * again one that ran its last step after the state was saved */
@@ -284,7 +307,7 @@ int wipe_ScreenWipe(int ticks)
    {
       wipe_go = 1;
       wipe_valid = 1;
-      wipe_serial++;
+      wipe_serial = wipe_NameMelt();
       wipe_scr = screens[0];
       wipe_initMelt(ticks);
    }

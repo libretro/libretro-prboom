@@ -34,6 +34,7 @@
 #include "doomstat.h"
 #include "w_wad.h"
 #include "r_main.h"
+#include "r_data.h"
 #include "p_spec.h"
 #include "g_game.h"
 #include "s_sound.h"
@@ -254,6 +255,54 @@ static void P_StartButton
   }
 
   I_Error("P_StartButton: no button slots left!");
+}
+
+/* Where a button's popout is heard from in Doom: (0,0), for want of
+ * anything better, each its own so that one does not cut off another. */
+mobj_t *P_ButtonOrigin(int i)
+{
+  static degenmobj_t origin[MAXBUTTONS];
+
+  return i >= 0 && i < MAXBUTTONS ? (mobj_t *)&origin[i] : NULL;
+}
+
+/* The switches waiting to come back out, for a save state: four words
+ * each (the line, or -1; where on it; the texture; the tics left).  A
+ * level being set up forgets them, and so would every load. */
+void P_ButtonsSave(int *out, int cap)
+{
+  int i;
+
+  for (i = 0; i < MAXBUTTONS && cap >= 4; i++, out += 4, cap -= 4)
+  {
+    const button_t *b = &buttonlist[i];
+
+    out[0] = b->btimer ? (int)(b->line - lines) : -1;
+    out[1] = b->btimer ? (int)b->where : 0;
+    out[2] = b->btimer ? b->btexture : 0;
+    out[3] = b->btimer;
+  }
+}
+
+void P_ButtonsLoad(const int *in, int count)
+{
+  int i;
+
+  memset(buttonlist, 0, sizeof(buttonlist));
+  for (i = 0; i < MAXBUTTONS && count >= 4; i++, in += 4, count -= 4)
+  {
+    button_t *b = &buttonlist[i];
+
+    if (in[0] < 0 || in[0] >= numlines || in[1] < SWTCH_TOP || in[1] > SWTCH_BOTTOM
+        || in[2] < 0 || in[2] >= numtextures || in[3] <= 0
+        || lines[in[0]].sidenum[0] == NO_INDEX)
+      continue;
+    b->line     = &lines[in[0]];
+    b->where    = (bwhere_e)in[1];
+    b->btexture = in[2];
+    b->btimer   = in[3];
+    b->soundorg = (mobj_t *)&b->line->soundorg;
+  }
 }
 
 //

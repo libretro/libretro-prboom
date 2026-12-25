@@ -701,7 +701,8 @@ int sts_traditional_keys; // killough 2/28/98: traditional status bar keys
 
 static int  largeammo = 1994; // means "n/a"
 
-static void ST_updateWidgets(void)
+/* What the widgets show, from the player alone. */
+static void ST_updateCounts(void)
 {
   int         i;
 
@@ -740,9 +741,6 @@ static void ST_updateWidgets(void)
         keyboxes[i] = keyboxes[i]==-1 || sts_traditional_keys ? i+3 : i+6;
     }
 
-  // refresh everything if this is him coming back to life
-  ST_updateFaceWidget();
-
   // used by the w_armsbg widget
   st_notdeathmatch = !deathmatch;
 
@@ -760,6 +758,14 @@ static void ST_updateWidgets(void)
       else
         st_fragscount -= plyr->frags[i];
     }
+}
+
+static void ST_updateWidgets(void)
+{
+  ST_updateCounts();
+
+  // refresh everything if this is him coming back to life
+  ST_updateFaceWidget();
 
   // get rid of chat window if up because of message
   if (!--st_msgcounter)
@@ -941,6 +947,7 @@ static void ST_doPaletteStuff(void)
   if (palette != st_palette) {
     st_pal_last[0] = 1;
     st_pal_last[1] = palette;
+    st_pal_last[2] = st_pal_last[3] = 0;
     V_SetPalette(st_palette = palette); // CPhipps - use new palette function
 
     // have to redraw the entire status bar when the palette changes
@@ -2087,6 +2094,8 @@ void ST_FaceLoad(const int *in)
   /* the palette in use is worked out again from the loaded player, now:
    * the frame before the next tic is drawn with it too */
   st_palette = -1;
+  for (i = 0; i < 4; i++)
+    st_pal_last[i] = in[14 + NUMWEAPONS + i];
   if (gamestate == GS_LEVEL && plyr)
   {
     /* the palette that was up when saved, where the state says: it is
@@ -2095,25 +2104,17 @@ void ST_FaceLoad(const int *in)
 
     if (pal[0] == 1)
     {
-      st_pal_last[0] = 1;
-      st_pal_last[1] = pal[1];
       V_SetPalette(st_palette = pal[1]);
     }
     else if (pal[0] == 2)
     {
-      for (i = 0; i < 4; i++)
-        st_pal_last[i] = pal[i];
       V_SetPaletteBlend(pal[1], pal[2], pal[3]);
       st_palette   = -2;
       st_firsttime = TRUE;
     }
     else
       ST_doPaletteStuff();
-    /* and what the ammo widget points at: the ready weapon's */
-    if (weaponinfo[plyr->readyweapon].ammo == AM_NOAMMO)
-      w_ready.num = &largeammo;
-    else
-      w_ready.num = &plyr->ammo[weaponinfo[plyr->readyweapon].ammo];
-    w_ready.data = plyr->readyweapon;
+    /* and the ammo, the keys and the frags */
+    ST_updateCounts();
   }
 }

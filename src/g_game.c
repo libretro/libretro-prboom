@@ -145,6 +145,9 @@ int             demover;
 wbstartstruct_t wminfo;               // parms for world map / intermission
 dbool           haswolflevels = FALSE;// jff 4/18/98 wolf levels present
 static uint8_t     *savebuffer;          // CPhipps - static
+/* The last one written, savegamesize long, for the next: a state may be
+ * asked for in every frame. */
+static uint8_t     *savebuffer_kept;
 int             autorun = TRUE;      // always running?          // phares
 int             totalleveltimes;      // CPhipps - total time for all completed levels
 int		longtics;
@@ -2447,7 +2450,11 @@ static int G_DoSaveGameToSaveBuffer() {
 
   description = savedescription;
 
-  save_p = savebuffer = malloc(savegamesize);
+  savebuffer = savebuffer_kept ? savebuffer_kept : malloc(savegamesize);
+  savebuffer_kept = NULL;
+  if (!savebuffer)
+    return 0;
+  save_p = savebuffer;
 
   CheckSaveGame(SAVESTRINGSIZE+VERSIONSIZE+sizeof(uint64_t));
   memcpy (save_p, description, SAVESTRINGSIZE);
@@ -2601,10 +2608,16 @@ static void G_DoSaveGame (dbool   menu)
          ? s_GGSAVED /* Ty - externalised */
          : "Game save failed!"); // CPhipps - not externalised
 
-  free(savebuffer);  // killough
+  savebuffer_kept = savebuffer;
   savebuffer = save_p = NULL;
 
   savedescription[0] = 0;
+}
+
+void G_FreeSaveBuffer(void)
+{
+  free(savebuffer_kept);
+  savebuffer_kept = NULL;
 }
 
 bool G_DoSaveGameToBuffer(void *buf, size_t size) {
@@ -2616,6 +2629,7 @@ bool G_DoSaveGameToBuffer(void *buf, size_t size) {
 
 
   memcpy(description_saved, savedescription, SAVEDESCLEN);
+  memset(savedescription, 0, SAVEDESCLEN);
   strcpy(savedescription, "BUFFER");
 
   length = G_DoSaveGameToSaveBuffer();
@@ -2627,7 +2641,7 @@ bool G_DoSaveGameToBuffer(void *buf, size_t size) {
     memset(((char*)buf)+length, 0, size - length);
   }
 
-  free(savebuffer);  // killough
+  savebuffer_kept = savebuffer;
   savebuffer = save_p = NULL;
   memcpy(savedescription, description_saved, SAVEDESCLEN);
 
@@ -2874,6 +2888,19 @@ void G_ReloadDefaults(void)
   demo_insurance = default_demo_insurance == 1;
 
   rngseed += gametic; /* the tic count is the only seed: no clock */
+}
+
+/* What the player asked for and no command holds yet, for a save state */
+void G_StagedSave(int *out)
+{
+  out[0] = pending_artifact;
+  out[1] = (int)special_event;
+}
+
+void G_StagedLoad(const int *in)
+{
+  pending_artifact = in[0];
+  special_event    = (buttoncode_t)in[1];
 }
 
 void G_DoNewGame (void)

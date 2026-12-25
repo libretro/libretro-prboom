@@ -70,6 +70,9 @@ void G_ForcedLoadGame(void);           // killough 5/15/98: forced loadgames
 void G_DoLoadGame(void);
 bool G_DoLoadGameFromBuffer(void *data, size_t length);
 bool G_DoSaveGameToBuffer(void *buf, size_t size);
+void G_FreeSaveBuffer(void);   /* the one kept for it */
+void G_StagedSave(int *out);   /* two words */
+void G_StagedLoad(const int *in);
 void G_SaveGame(int slot, char *description); // Called by M_Responder.
 void G_ExitLevel(void);
 /* Hexen Teleport_NewMap (map -1 = Teleport_EndGame) */

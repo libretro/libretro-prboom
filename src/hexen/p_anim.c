@@ -222,6 +222,12 @@ void P_SpawnLineSpecials(void)
   }
 }
 
+static void P_ShowAnimFrame(const animDef_t *ad)
+{
+  int *shown = ad->type == ANIM_FLAT ? flattranslation : texturetranslation;
+  shown[ad->index] = FrameDefs[ad->currentFrameDef].index;
+}
+
 void P_AnimateHexenSurfaces(void)
 {
   int        i;
@@ -248,10 +254,7 @@ void P_AnimateHexenSurfaces(void)
         ad->tics = (ad->tics >> 16)
                  + P_Random(pr_heretic) % ((ad->tics & 0xff00) >> 8);
       }
-      if (ad->type == ANIM_FLAT)
-        flattranslation[ad->index] = FrameDefs[ad->currentFrameDef].index;
-      else
-        texturetranslation[ad->index] = FrameDefs[ad->currentFrameDef].index;
+      P_ShowAnimFrame(ad);
     }
   }
 
@@ -325,7 +328,11 @@ void P_HexenAnimStateLoad(const int *in, int count)
   {
     AnimDefs[i].tics = in[n++];
     if (in[n] >= AnimDefs[i].startFrameDef && in[n] <= AnimDefs[i].endFrameDef)
+    {
       AnimDefs[i].currentFrameDef = in[n];
+      /* shown from the next frame on, not from its next change */
+      P_ShowAnimFrame(&AnimDefs[i]);
+    }
     n++;
   }
 }

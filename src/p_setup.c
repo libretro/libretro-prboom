@@ -34,6 +34,7 @@
 
 #include <math.h>
 #include <stdarg.h>
+#include <ctype.h>
 
 #include "config.h"
 #include "doomstat.h"
@@ -2577,6 +2578,79 @@ static int P_FindUDMFLump(int lumpnum, const char *name)
       return i;
   }
   return -1;
+}
+
+/* How many blocks of each kind a TEXTMAP has: "thing", then a brace,
+ * with perhaps a comment between them. */
+static void P_CountUDMF(const char *p, size_t len, size_t *count)
+{
+  static const char *const kind[3] = { "thing", "linedef", "sector" };
+  const char *end = p + len;
+  dbool word = FALSE;             /* in a word, or a number */
+
+  for (; p < end; p++)
+  {
+    int k;
+
+    if (isalnum((unsigned char)*p) || *p == '_')
+    {
+      for (k = 0; k < 3 && !word; k++)
+      {
+        size_t      w = strlen(kind[k]);
+        const char *q = p + w;
+        if (w > (size_t)(end - p) || strncasecmp(p, kind[k], w))
+          continue;
+        while (q < end && *q != '{' && (isspace((unsigned char)*q) || *q == '/'))
+          if (*q++ == '/')
+            while (q < end && *q != '\n')
+              q++;
+        if (q < end && *q == '{')
+          count[k]++;
+        break;
+      }
+      word = TRUE;
+    }
+    else
+      word = FALSE;
+  }
+}
+
+/* The most a map there is comes to, at so many bytes for each thing,
+ * line and sector. */
+size_t P_LargestMap(size_t thing, size_t line, size_t sector)
+{
+  size_t most = 0;
+  int    i;
+
+  for (i = 1; i < numlumps; i++)
+  {
+    size_t count[3] = { 0, 0, 0 };
+    size_t need;
+
+    if (!strncasecmp(lumpinfo[i].name, "TEXTMAP", 8))
+    {
+      P_CountUDMF((const char *)W_CacheLumpNum(i), (size_t)W_LumpLength(i), count);
+      W_UnlockLumpNum(i);
+    }
+    else if (!strncasecmp(lumpinfo[i].name, "THINGS", 8)
+          && i - ML_THINGS + ML_BLOCKMAP < numlumps
+          && !strncasecmp(lumpinfo[i - ML_THINGS + ML_LINEDEFS].name, "LINEDEFS", 8)
+          && !strncasecmp(lumpinfo[i - ML_THINGS + ML_SECTORS].name, "SECTORS", 8))
+    {
+      int at   = i - ML_THINGS;
+      int more = at + ML_BLOCKMAP + 1 < numlumps
+              && !strncasecmp(lumpinfo[at + ML_BLOCKMAP + 1].name, "BEHAVIOR", 8);
+      count[0] = (size_t)W_LumpLength(at + ML_THINGS)   / (more ? 20 : 10);
+      count[1] = (size_t)W_LumpLength(at + ML_LINEDEFS) / (more ? 16 : 14);
+      count[2] = (size_t)W_LumpLength(at + ML_SECTORS)  / 26;
+    }
+    else
+      continue;
+    need = count[0] * thing + count[1] * line + count[2] * sector;
+    if (need > most)
+      most = need;
+  }
+  return most;
 }
 
 /* Resolve a map lump by its marker.  A pk3 may carry several lumps that

@@ -853,6 +853,7 @@ static void TranslateToStartSpot(int tag, int originX, int originY)
   }
   po->originalPts = Z_Malloc(po->numsegs * sizeof(vertex_t), PU_LEVEL, 0);
   po->prevPts = Z_Malloc(po->numsegs * sizeof(vertex_t), PU_LEVEL, 0);
+  memset(po->prevPts, 0, po->numsegs * sizeof(vertex_t));   /* until it moves */
   deltaX = originX - po->startSpot.x;
   deltaY = originY - po->startSpot.y;
 

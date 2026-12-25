@@ -2828,7 +2828,7 @@ void P_UpdateSpecials (void)
           if (comp[comp_sound] || compatibility_level < prboom_6_compatibility)
             /* since the buttonlist array is usually zeroed out,
              * button popouts generally appear to come from (0,0) */
-            so = (mobj_t *)&buttonlist[i].soundorg;
+            so = P_ButtonOrigin(i);
           S_StartSound(so, g_sfx_swtchn);
         }
         memset(&buttonlist[i],0,sizeof(button_t));
@@ -3223,6 +3223,7 @@ static void Add_Scroller(int type, fixed_t dx, fixed_t dy,
                          int control, int affectee, int accel)
 {
   scroll_t *s = Z_Malloc(sizeof *s, PU_LEVSPEC, 0);
+  memset(s, 0, sizeof(*s));
   s->thinker.function.arg1 = (void (*)(void *))T_Scroll;
   s->type = type;
   s->dx = dx;
@@ -3623,6 +3624,7 @@ static void P_SpawnFriction(void)
 static void Add_Pusher(int type, int x_mag, int y_mag, mobj_t* source, int affectee)
 {
     pusher_t *p = Z_Malloc(sizeof *p, PU_LEVSPEC, 0);
+    memset(p, 0, sizeof(*p));
 
     p->thinker.function.arg1 = (void (*)(void *))T_Pusher;
     p->source = source;

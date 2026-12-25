@@ -401,8 +401,16 @@ ever edited in this core.
   the thinkers ran in, each object's place in its sector's and blockmap
   cell's lists, and Hexen's animated flats, sky scroll and lightning.
   A static that outlives a load is a bug waiting for one.
-- **The same world is the same bytes.** Links a load makes again are
-  left out of what is written.
+- **The same world is the same bytes,** in any process, after any
+  history, and saved again after a load. Netplay compares states by
+  their checksum. No address, no padding (`PADSAVEOUT`, a struct cleared
+  before it is filled), nothing a load works out again, no counter that
+  only this process has had, and the rest of the buffer cleared.
+- **What a frame leaves for the next tic is in a state too:** the
+  command being put together, an artifact or a special staged. Under
+  run-ahead every frame ends in a load, and what is not there is lost.
+- **`retro_serialize_size` says at load what the largest map needs.** A
+  frontend makes its rewind and run-ahead buffers once, then.
 - **What is made from the palette is keyed on `V_PaletteSerial`,**
   never on the palette's address: the blended palette's two blocks
   come round again with other contents.
@@ -425,8 +433,10 @@ ever edited in this core.
   and compares picture and sound frame for frame; then it runs a frame
   ahead of every frame, as a frontend's run-ahead does, and compares
   with a plain run.
-  Not held to it: a state's own bytes (pointers and padding are in
-  them), and music from players other than OPL. A savegame is read by
+  The state's bytes are compared after every frame, rolled back and
+  forth as well, and between two processes.
+  Not held to it: music from players other than OPL after a load from
+  far off. A savegame is read by
   the compatibility level it was written at, not the one the game is
   then run at.
 

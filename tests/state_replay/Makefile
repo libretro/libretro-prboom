@@ -4,12 +4,14 @@
 #   make -C tests/state_replay check IWAD=/abs/path/to/freedoom1.wad
 #
 # Each run saves at a point of the title sequence, plays on, loads the
-# state and plays the same span again.  The picture and the sound must
-# be the same frame for frame.  The run-ahead runs then do what a
-# frontend running a frame ahead does: after every frame they save, run
-# a frame nobody sees or hears, and load, and what was seen and heard
-# must be what a plain run gave.  What the state's own bytes do is
-# printed; "strict" as a fifth argument makes those count too.
+# state and plays the same span again.  The picture, the sound and the
+# bytes of the state must be the same frame for frame.  The run-ahead
+# runs then do what a frontend running a frame ahead does: after every
+# frame they save, run a frame nobody sees or hears, and load, and what
+# was seen and heard must be what a plain run gave.  The rollback runs
+# go back seven frames in every eight, as play over a network does.  The
+# same is done in a game played by hand, and last, two processes with
+# their memory filled in two ways must save the same state.
 #
 # SAN= builds the harness under a sanitizer, to be paired with a core
 # built the same way.
@@ -28,7 +30,10 @@ endif
 POINTS ?= 150 400 1000 1500 12300
 # run-ahead: over the melt into the first demo, inside it, and over its end
 AHEAD  ?= 150 1000 12300
-SPAN   ?= 300
+SPAN   ?= 304
+# by hand: before the switch is pressed, while it is in, turning about
+HAND   ?= 220 270 340
+TWICE  ?= 150 1000 1500 5000
 
 all: state_replay_test
 
@@ -45,11 +50,30 @@ check: all
 	   echo "run-ahead from frame $$p"; \
 	   ./state_replay_test $(CORE) $(IWAD) $$p $(SPAN) runahead || exit 1; \
 	done
+	@for p in $(AHEAD); do \
+	   echo "rolled back from frame $$p"; \
+	   ./state_replay_test $(CORE) $(IWAD) $$p $(SPAN) rollback || exit 1; \
+	done
+	@for m in sound runahead rollback; do for p in $(HAND); do \
+	   echo "played by hand, $$m from frame $$p"; \
+	   STATE_REPLAY_PLAY=1 \
+	   ./state_replay_test $(CORE) $(IWAD) $$p 200 $$m || exit 1; \
+	done; done
+	@for p in $(TWICE); do \
+	   echo "two processes, frame $$p"; \
+	   MALLOC_PERTURB_=85 STATE_REPLAY_WRITE=replay_a.bin \
+	   ./state_replay_test $(CORE) $(IWAD) $$p || exit 1; \
+	   MALLOC_PERTURB_=170 STATE_REPLAY_WRITE=replay_b.bin \
+	   ./state_replay_test $(CORE) $(IWAD) $$p || exit 1; \
+	   cmp replay_a.bin replay_b.bin || exit 1; \
+	done
 	@# its config is one empty line, which the config reader once
 	@# read for ever
 	@echo "run-ahead from frame 1000, a module for music"
 	@STATE_REPLAY_MOD=1 \
 	   ./state_replay_test $(CORE) $(IWAD) 1000 $(SPAN) runahead
+	@STATE_REPLAY_MOD=1 \
+	   ./state_replay_test $(CORE) $(IWAD) 1000 $(SPAN) rollback
 	@echo "saved at frame 1000, four render threads"
 	@STATE_REPLAY_OPT=prboom-render_threads=4 \
 	   ./state_replay_test $(CORE) $(IWAD) 1000 $(SPAN) sound
@@ -57,6 +81,6 @@ check: all
 clean:
 	rm -f state_replay_test replay_pass0.ppm replay_pass1.ppm \
 	   replay_pass0.raw replay_pass1.raw replay_run.m3u replay_run.prboom.cfg \
-	   replay_mod.wad
+	   replay_mod.wad replay_room.wad replay_a.bin replay_b.bin
 
 .PHONY: all check clean

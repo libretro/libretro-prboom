@@ -2748,6 +2748,8 @@ static int parse_m3u_playlist(const char *m3u_path,
    return n;
 }
 
+static void state_measure(void);
+
 bool retro_load_game(const struct retro_game_info *info)
 {
    int argc = 0;
@@ -3242,6 +3244,7 @@ bool retro_load_game(const struct retro_game_info *info)
       }
    }
 
+   state_measure();
    return true;
 
 failed:
@@ -3298,12 +3301,20 @@ failed:
 static void  *state_aligned;
 static size_t state_aligned_size;
 
+/* room to sort the thinkers of a state in, kept for the next */
+static thinker_t **state_order_scratch;
+static size_t      state_order_cap;
+
 void retro_unload_game(void)
 {
    I_LinkClose();
    free(state_aligned);
    state_aligned      = NULL;
    state_aligned_size = 0;
+   G_FreeSaveBuffer();
+   free(state_order_scratch);
+   state_order_scratch = NULL;
+   state_order_cap     = 0;
    HW_Shutdown();
 
    D_DoomDeinit();
@@ -3432,6 +3443,7 @@ static bool old_input[MAX_BUTTON_BINDS];
 
 /* hexen/p_anim.c */
 #define STATE_HEXEN_WORDS 160
+#define STATE_BUTTON_WORDS (MAXPLAYERS * 4 * 4)
 #define STATE_INTERP_WORDS 4
 int  P_HexenAnimStateSave(int *out, int cap);
 void P_HexenAnimStateLoad(const int *in, int count);
@@ -3536,11 +3548,16 @@ struct extra_serialize {
   int32_t  music_which;
   char     music_name[8];
   int32_t  hexen_anim[STATE_HEXEN_WORDS];
+  /* the switches that are to come back out: P_ButtonsSave */
+  int32_t  buttons[STATE_BUTTON_WORDS];
+  /* asked for between tics, for the next one's command: G_StagedSave */
+  int32_t  staged[2];
 };
 
 #define STATE_MOBJ_WORDS 5
 /* a channel's five words, then what its sound comes from: 0 nothing,
- * 1 an object (its table entry), 2 a sector, 3 a polyobject */
+ * 1 an object (its table entry), 2 a sector, 3 a polyobject, 4 a line
+ * (a switch pressed), 5 a switch coming back out */
 #define STATE_CHAN_WORDS (S_CHANNEL_WORDS + 2)
 
 static void state_put(void *table, size_t entry, int word, int32_t v)
@@ -3557,6 +3574,9 @@ static int32_t state_get(const void *table, size_t entry, int word)
 
 /* p_spec.h cannot be had here: it names a door type close */
 void P_AnimatePics(void);
+void P_ButtonsSave(int *out, int cap);
+void P_ButtonsLoad(const int *in, int count);
+mobj_t *P_ButtonOrigin(int i);
 
 void P_UnsetThingPosition(mobj_t *thing);
 void P_SetThingPosition(mobj_t *thing);
@@ -3575,8 +3595,6 @@ static dbool state_is_live(const thinker_t *th)
 
 /* Puts the loaded thinkers back in the order the bytes at order[] give.
  * Left as they are when the two do not tally. */
-static thinker_t **state_order_scratch;
-static size_t      state_order_cap;
 
 static void state_restore_order(const unsigned char *order, uint32_t count)
 {
@@ -3655,6 +3673,27 @@ static void state_name_origin(void *origin, int level, int32_t *out)
       }
       return;
    }
+   if (lines && (char *)origin >= (char *)lines
+         && (char *)origin < (char *)(lines + numlines))
+   {
+      size_t k = (size_t)((char *)origin - (char *)lines) / sizeof(line_t);
+      if (origin == (void *)&lines[k].soundorg)
+      {
+         out[0] = 4;
+         out[1] = (int32_t)k;
+      }
+      return;
+   }
+   {
+      int k;
+      for (k = 0; P_ButtonOrigin(k); k++)
+         if (origin == (void *)P_ButtonOrigin(k))
+         {
+            out[0] = 5;
+            out[1] = k;
+            return;
+         }
+   }
    if (thinkercap.next)
       for (th = thinkercap.next; th != &thinkercap; th = th->next)
          if ((void *)th == origin && state_is_mobj(th))
@@ -3675,6 +3714,10 @@ static void *state_find_origin(int32_t kind, int32_t idx, int level)
       return &sectors[idx].soundorg;
    if (kind == 3 && hexen && polyobjs && idx < po_NumPolyobjs)
       return &polyobjs[idx].startSpot;
+   if (kind == 4 && lines && idx < numlines)
+      return &lines[idx].soundorg;
+   if (kind == 5)
+      return P_ButtonOrigin(idx);
    if (kind == 1 && thinkercap.next)
       for (th = thinkercap.next; th != &thinkercap; th = th->next)
          if (state_is_mobj(th) && ((mobj_t *)th)->archiveNum == idx)
@@ -3682,45 +3725,54 @@ static void *state_find_origin(int32_t kind, int32_t idx, int level)
    return NULL;
 }
 
-size_t retro_serialize_size(void)
+/* What a savegame may come to, a thing, a line and a sector at a time.
+ * Mobj thinkers dominate it, and half as many again as the map holds
+ * leaves room for what is spawned later (lost souls, resurrections, the
+ * icon of sin). */
+#define STATE_PER_THING  ((sizeof(mobj_t) + 64) * 3 / 2)
+#define STATE_PER_LINE   64
+#define STATE_PER_SECTOR 96
+
+/* Of the largest map there is; worked out when the game is loaded. */
+static size_t state_need;
+
+/* A frontend takes the size once, when the game is loaded, for the
+ * buffers it rewinds, runs ahead and plays over a network from, and a
+ * state that has grown since is refused by all three: so it is that of
+ * the largest map from the start. */
+static void state_measure(void)
 {
   /* Hexen savegames are much larger than Doom/Heretic ones: the maps carry
    * far more mobjs plus the ACS/polyobj/sound-sequence world state, and the
    * save now also embeds the hub map archives -- a retail map at skill 4
    * needs ~390KB on its own and a fully explored hub several times that. */
-  size_t need = 0x30000;
+  size_t least = hexen ? 0x400000 : 0x30000;
 
-  /* The old fixed 192KB Doom/Heretic budget is too small for large
-   * megawad maps (nova4.wad MAP16 carries ~700 thinkers and its save
-   * exceeds the cap), which made retro_serialize fail outright; under
-   * run-ahead or rewind the frontend then restores a stale state every
-   * frame and the world appears frozen -- monsters stuck on one frame,
-   * death animations never advancing.  Size the budget from the live
-   * world instead: mobj thinkers dominate a savegame, sector and line
-   * deltas scale with the map, and the thinker term is doubled so
-   * mid-level spawning (lost souls, arch-vile resurrections, the icon
-   * of sin) has headroom.  The old constant stays as the floor so
-   * small maps report a stable size. */
-  if (!hexen && thinkercap.next != NULL)
+  state_need = 0x10000
+     + P_LargestMap(STATE_PER_THING, STATE_PER_LINE, STATE_PER_SECTOR);
+  if (state_need < least)
+    state_need = least;
+}
+
+size_t retro_serialize_size(void)
+{
+  /* A world that has outgrown even that (scripts that spawn without end)
+   * is still saved whole, for a frontend that asks again. */
+  if (thinkercap.next != NULL)
   {
-    size_t      nthinkers = 0;
+    size_t      live = 0x10000 + (size_t)numsectors * STATE_PER_SECTOR
+                     + (size_t)numlines * STATE_PER_LINE;
     thinker_t  *th;
     for (th = thinkercap.next; th != &thinkercap; th = th->next)
-      nthinkers++;
-    {
-      size_t est = nthinkers * (sizeof(mobj_t) + 64) * 2
-                 + (size_t)numsectors * 96
-                 + (size_t)numlines * 64
-                 + 0x10000;
-      if (est > need)
-        need = est;
-    }
+      live += sizeof(mobj_t) + 64;
+    if (live > state_need)
+      state_need = live + live / 2;
   }
 
   return sizeof(struct extra_serialize) + D_LinkStateSize()
      + I_SoundStateSize() + 32 * STATE_CHAN_WORDS * sizeof(int32_t)
      + STATE_MUSIC_MAX + MAX_SCREENWIDTH * sizeof(int32_t)
-     + (hexen ? 0x400000 : need);
+     + state_need;
 }
 
 /* Each sector's and each blockmap cell's list of objects, put back in
@@ -3987,11 +4039,16 @@ bool retro_serialize(void *data_, size_t size)
      }
   }
 
+  /* the savegame starts where it can be read in place */
+  while ((head & 15) && head < size)
+     ((unsigned char *) data_)[head++] = 0;
+
   if (gamestate == GS_LEVEL)
   {
      int ret = G_DoSaveGameToBuffer((char *) data_ + head, size - head);
      if (!ret)
         return false;
+     head = size;               /* it clears what it leaves */
 
      if (viewplayer && viewplayer->mo)
      {
@@ -4002,6 +4059,9 @@ bool retro_serialize(void *data_, size_t size)
         extra->prevpitch = viewplayer->prev_viewpitch;
      }
   }
+
+  /* nor is the rest what the frontend's memory held */
+  memset((char *) data_ + head, 0, size - head);
 
   extra->gametic     = gametic;
   extra->basetic     = basetic;
@@ -4016,6 +4076,19 @@ bool retro_serialize(void *data_, size_t size)
      for (k = 0; k < n; k++)
         extra->hexen_anim[k] = words[k];
      extra->hexen_count = n;
+  }
+  if (gamestate == GS_LEVEL)
+  {
+     int words[STATE_BUTTON_WORDS], k;
+     P_ButtonsSave(words, STATE_BUTTON_WORDS);
+     for (k = 0; k < STATE_BUTTON_WORDS; k++)
+        extra->buttons[k] = words[k];
+  }
+  {
+     int words[2];
+     G_StagedSave(words);
+     extra->staged[0] = words[0];
+     extra->staged[1] = words[1];
   }
   memcpy(extra->rng, &rng, sizeof(rng));
   extra->fuzz[0] = R_FuzzPos(-1);
@@ -4115,6 +4188,7 @@ bool retro_unserialize(const void *data_, size_t size)
       return false;
     melt_at = head;
     head   += (size_t)extra->melt_count * sizeof(int32_t);
+    head    = (head + 15) & ~(size_t)15;
   }
   if (size < head)
     return false;
@@ -4257,6 +4331,19 @@ bool retro_unserialize(const void *data_, size_t size)
      }
      if (gameless)
         memcpy(&rng, extra->rng, sizeof(rng));
+     else
+     {
+        int words[STATE_BUTTON_WORDS], k;
+        for (k = 0; k < STATE_BUTTON_WORDS; k++)
+           words[k] = extra->buttons[k];
+        P_ButtonsLoad(words, STATE_BUTTON_WORDS);
+     }
+     {
+        int words[2];
+        words[0] = extra->staged[0];
+        words[1] = extra->staged[1];
+        G_StagedLoad(words);
+     }
      if (extra->fuzz[0] >= 0) R_FuzzPos(extra->fuzz[0]);
      if (extra->fuzz[1] >= 0) R_FuzzPosTC(extra->fuzz[1]);
      D_PageLoad(extra->page_seq, extra->page_tic, extra->page_advance, extra->page_name);

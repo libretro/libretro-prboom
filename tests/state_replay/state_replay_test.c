@@ -1,14 +1,20 @@
 /* state_replay_test.c: a state that is loaded plays on exactly as the
  * run it was saved from did, and saves again as the same bytes.
  *
- *   state_replay_test <core.so> <iwad> [warm] [span] [sound|runahead|strict]
+ *   state_replay_test <core.so> <iwad> [warm] [span] [sound|runahead|rollback]
  *
  * Runs <warm> frames, saves, runs <span> frames noting each frame's
  * picture and sound; loads the state, saves again, runs <span> frames
  * and compares.  Rewind, run-ahead and link play all rest on this.
  *
- * The picture must match.  The sound and the state's bytes are reported,
- * and count as well when "strict" is given. */
+ * The picture, the sound and the bytes of the state after every frame
+ * must match.  "runahead" and "rollback" do between the frames of the
+ * second run what a frontend running ahead and one playing over a
+ * network do.  STATE_REPLAY_WRITE=<path> writes the state after <warm>
+ * frames there and stops: two processes, given memory filled in two
+ * ways (MALLOC_PERTURB_), must write the same file.  Nor may a state
+ * need more than retro_serialize_size() said when the game was loaded:
+ * that is when a frontend makes its room for them. */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -19,7 +25,7 @@
 
 #define MAXSPAN 2048
 
-static uint32_t vhash[2][MAXSPAN], ahash[2][MAXSPAN];
+static uint32_t vhash[2][MAXSPAN], ahash[2][MAXSPAN], shash[2][MAXSPAN];
 static int pass = -1, at;
 /* a frame run ahead of the one shown: not seen, not heard */
 static int ahead;
@@ -99,14 +105,45 @@ static size_t audio_batch(const int16_t *d, size_t frames)
 }
 static void audio_sample(int16_t l, int16_t r) { int16_t s[2]; s[0] = l; s[1] = r; audio_batch(s, 1); }
 static void input_poll(void) { }
+
+/* STATE_REPLAY_PLAY=1: a game is started from the menu and played by
+ * hand in a room written here.  The player presses the switch on the
+ * wall ahead, which comes back out a second later, then looks about by
+ * an amount that differs from frame to frame, so that anything the
+ * core keeps between frames and leaves out of its state shows. */
+#define PLAY_USE  240
+#define PLAY_TURN 330
+static int playing, now;
 static int16_t input_state(unsigned p, unsigned d, unsigned i, unsigned id)
-{ (void)p; (void)d; (void)i; (void)id; return 0; }
+{
+   static const struct { int at; unsigned id; } keys[] = {
+      { 30, RETRO_DEVICE_ID_JOYPAD_START }, { 50, RETRO_DEVICE_ID_JOYPAD_Y },
+      { 70, RETRO_DEVICE_ID_JOYPAD_Y },     { 90, RETRO_DEVICE_ID_JOYPAD_Y },
+      { PLAY_USE, RETRO_DEVICE_ID_JOYPAD_Y } };
+   unsigned k;
+
+   if (!playing || p)
+      return 0;
+   if (d == RETRO_DEVICE_JOYPAD)
+   {
+      for (k = 0; k < sizeof(keys) / sizeof(keys[0]); k++)
+         if (id == keys[k].id && now >= keys[k].at && now < keys[k].at + 3)
+            return 1;
+   }
+   else if (d == RETRO_DEVICE_ANALOG && i == RETRO_DEVICE_INDEX_ANALOG_RIGHT
+         && id == RETRO_DEVICE_ID_ANALOG_X && now >= PLAY_TURN)
+      return (int16_t)(((now * 7919) % 17 - 6) * 2500);
+   return 0;
+}
 
 static bool environ_cb(unsigned cmd, void *data)
 {
    switch (cmd)
    {
       case RETRO_ENVIRONMENT_GET_LOG_INTERFACE:
+         /* STATE_REPLAY_NOLOG=1: a frontend that has none */
+         if (getenv("STATE_REPLAY_NOLOG"))
+            return false;
          ((struct retro_log_callback *)data)->log = log_cb;
          return true;
       case RETRO_ENVIRONMENT_SET_PIXEL_FORMAT:
@@ -243,6 +280,127 @@ static int write_mod_wad(const char *path)
    return 1;
 }
 
+static void put16(unsigned char *p, int v)
+{
+   p[0] = (unsigned char)(v & 255);
+   p[1] = (unsigned char)((v >> 8) & 255);
+}
+
+/* The room: 256 on a side, one subsector, the player looking north at
+ * a wall that is a switch to be pressed again and again (its light). */
+static int write_room_wad(const char *path)
+{
+   static const short vx[4][2] = { { 0, 0 }, { 0, 256 }, { 256, 256 }, { 256, 0 } };
+   static const int angle[4] = { 0x4000, 0, 0xC000, 0x8000 };
+   static const char *const names[11] = { "E1M1", "THINGS", "LINEDEFS",
+      "SIDEDEFS", "VERTEXES", "SEGS", "SSECTORS", "NODES", "SECTORS",
+      "REJECT", "BLOCKMAP" };
+   unsigned char things[10], lines[56], sides[120], verts[16], segs[48],
+                 ssect[4], sector[26], reject[1];
+   const unsigned char *data[11];
+   unsigned long len[11], off = 12;
+   FILE *o;
+   int i;
+
+   memset(things, 0, sizeof(things)); memset(lines, 0, sizeof(lines));
+   memset(sides, 0, sizeof(sides));   memset(segs, 0, sizeof(segs));
+   memset(sector, 0, sizeof(sector)); memset(reject, 0, sizeof(reject));
+   put16(things, 128); put16(things + 2, 210); put16(things + 4, 90);
+   /* STATE_REPLAY_PLAY=2: a start for the second player alone */
+   put16(things + 6, atoi(getenv("STATE_REPLAY_PLAY"))); put16(things + 8, 7);
+   for (i = 0; i < 4; i++)
+   {
+      put16(verts + i * 4, vx[i][0]); put16(verts + i * 4 + 2, vx[i][1]);
+      put16(lines + i * 14, i);       put16(lines + i * 14 + 2, (i + 1) & 3);
+      put16(lines + i * 14 + 4, 1);   put16(lines + i * 14 + 10, i);
+      put16(lines + i * 14 + 12, -1);
+      sides[i * 30 + 4] = sides[i * 30 + 12] = '-';
+      memcpy(sides + i * 30 + 20, i == 1 ? "SW1BRN1" : "STARTAN3", i == 1 ? 7 : 8);
+      put16(segs + i * 12, i);        put16(segs + i * 12 + 2, (i + 1) & 3);
+      put16(segs + i * 12 + 4, angle[i]); put16(segs + i * 12 + 6, i);
+   }
+   put16(lines + 14 + 6, 138);        /* SR: the light turned on to 255 */
+   put16(lines + 14 + 8, 1);
+   put16(ssect, 4); put16(ssect + 2, 0);
+   put16(sector + 2, 128);
+   memcpy(sector + 4, "FLOOR4_8", 8); memcpy(sector + 12, "CEIL3_5", 7);
+   put16(sector + 20, 192); put16(sector + 24, 1);
+
+   memset(len, 0, sizeof(len));
+   memset((void *)data, 0, sizeof(data));
+   data[1] = things; len[1] = sizeof(things); data[2] = lines;  len[2] = sizeof(lines);
+   data[3] = sides;  len[3] = sizeof(sides);  data[4] = verts;  len[4] = sizeof(verts);
+   data[5] = segs;   len[5] = sizeof(segs);   data[6] = ssect;  len[6] = sizeof(ssect);
+   data[8] = sector; len[8] = sizeof(sector); data[9] = reject; len[9] = sizeof(reject);
+   if (!(o = fopen(path, "wb")))
+      return 0;
+   for (i = 0; i < 11; i++)
+      off += len[i];
+   fwrite("PWAD", 1, 4, o);
+   put32(o, 11);
+   put32(o, off);
+   for (i = 0; i < 11; i++)
+      if (len[i])
+         fwrite(data[i], 1, len[i], o);
+   for (off = 12, i = 0; i < 11; off += len[i++])
+   {
+      char name[8];
+      memset(name, 0, sizeof(name));
+      memcpy(name, names[i], strlen(names[i]));
+      put32(o, off);
+      put32(o, len[i]);
+      fwrite(name, 1, 8, o);
+   }
+   fclose(o);
+   return 1;
+}
+
+/* the state now, in a block of its own; its size goes with the level */
+static bool (*core_serialize)(void *, size_t);
+static bool (*core_unserialize)(const void *, size_t);
+static size_t (*core_size)(void);
+static size_t size_loaded, grew;
+
+#define KEPT 8
+static unsigned char *kept[KEPT];
+static size_t kept_size[KEPT], kept_cap[KEPT];
+
+static int keep(int k, uint32_t *hash)
+{
+   size_t i, n = core_size();
+   uint32_t h = 2166136261u;
+
+   if (n > kept_cap[k])
+   {
+      free(kept[k]);
+      kept[k]     = (unsigned char *)malloc(n);
+      kept_cap[k] = kept[k] ? n : 0;
+   }
+   kept_size[k] = n;
+   if (n > size_loaded)
+      grew = n;
+   if (n > kept_cap[k])
+      return 0;
+   /* what the core leaves unwritten shows */
+   memset(kept[k], pass > 0 ? 0xA5 : 0x5A, n);
+   if (!core_serialize(kept[k], n))
+      return 0;
+   for (i = 0; i + 4 <= n; i += 4)
+   {
+      uint32_t w;
+      memcpy(&w, kept[k] + i, 4);
+      h  = (h ^ w) * 16777619u;
+      h ^= h >> 15;
+   }
+   *hash = h;
+   return 1;
+}
+
+static int go_back(int k)
+{
+   return core_unserialize(kept[k], kept_size[k]);
+}
+
 int main(int argc, char **argv)
 {
    void (*retro_set_environment)(retro_environment_t);
@@ -263,10 +421,9 @@ int main(int argc, char **argv)
    unsigned char *s1, *s2;
    size_t size, i;
    int warm = argc > 3 ? atoi(argv[3]) : 400, span = argc > 4 ? atoi(argv[4]) : 300;
-   int f, bad_v = -1, bad_a = -1, rc = 0;
-   int strict = argc > 5 && !strcmp(argv[5], "strict");
+   int f, bad_v = -1, bad_a = -1, bad_s = -1, back = 0, rc = 0;
+   int rollback = argc > 5 && !strcmp(argv[5], "rollback");
    int runahead = argc > 5 && !strcmp(argv[5], "runahead");
-   int sound = runahead || (argc > 5 && !strcmp(argv[5], "sound"));
    long first = -1, differ = 0;
    void *h;
    char *slash;
@@ -283,6 +440,9 @@ int main(int argc, char **argv)
    SYM(h, retro_init); SYM(h, retro_deinit); SYM(h, retro_load_game);
    SYM(h, retro_unload_game); SYM(h, retro_run);
    SYM(h, retro_serialize_size); SYM(h, retro_serialize); SYM(h, retro_unserialize);
+
+   core_serialize = retro_serialize; core_unserialize = retro_unserialize;
+   core_size = retro_serialize_size;
 
    strncpy(sysdir, argv[2], sizeof(sysdir) - 1);
    slash = strrchr(sysdir, '/');
@@ -301,7 +461,7 @@ int main(int argc, char **argv)
     * a playlist with those lines as its config, in the working
     * directory; STATE_REPLAY_PWAD=<path> adds a WAD to the playlist */
    if (getenv("STATE_REPLAY_CFG") || getenv("STATE_REPLAY_PWAD")
-         || getenv("STATE_REPLAY_MOD"))
+         || getenv("STATE_REPLAY_MOD") || getenv("STATE_REPLAY_PLAY"))
    {
       static char list[4096 + 32];
       char cwd[4096], iwad[4096];
@@ -315,6 +475,13 @@ int main(int argc, char **argv)
          if (!write_mod_wad("replay_mod.wad"))
             return 2;
          w = "replay_mod.wad";
+      }
+      if (getenv("STATE_REPLAY_PLAY"))
+      {
+         if (!write_room_wad("replay_room.wad"))
+            return 2;
+         w       = "replay_room.wad";
+         playing = 1;
       }
       if (!realpath(".", cwd) || !realpath(argv[2], iwad))
          return 2;
@@ -339,25 +506,45 @@ int main(int argc, char **argv)
       info.path = list;
    }
    if (!retro_load_game(&info)) { printf("FAIL: load\n"); return 2; }
+   if (playing)
+   {
+      /* the gamepad with two sticks: "Modern" */
+      void (*retro_set_controller_port_device)(unsigned, unsigned);
+      SYM(h, retro_set_controller_port_device);
+      retro_set_controller_port_device(0, RETRO_DEVICE_SUBCLASS(RETRO_DEVICE_ANALOG, 2));
+   }
 
-   for (f = 0; f < warm; f++)
+   size_loaded = retro_serialize_size();
+   for (f = 0; f < warm; f++, now++)
       retro_run();
    size = retro_serialize_size();
    s1 = (unsigned char *)calloc(1, size);
-   s2 = (unsigned char *)calloc(1, size);
+   s2 = (unsigned char *)malloc(size);
+   memset(s2, 0xA5, size);
    if (!size || !retro_serialize(s1, size)) { printf("FAIL: save\n"); return 2; }
+   if (getenv("STATE_REPLAY_WRITE"))
+   {
+      FILE *o = fopen(getenv("STATE_REPLAY_WRITE"), "wb");
+      if (!o || fwrite(s1, 1, size, o) != size) { printf("FAIL: write\n"); return 2; }
+      fclose(o);
+      retro_unload_game();
+      retro_deinit();
+      free(s1); free(s2);
+      return 0;
+   }
    for (pass = 0; pass < 2; pass++)
    {
       /* "runahead": the plain run starts from a load too, and one from
        * as far on as the other run's, so that the two differ by the
        * running ahead and nothing else; what a load alone does is the
        * "sound" runs' to hold */
-      if (pass == 0 && runahead)
+      if (pass == 0 && (runahead || rollback))
       {
          ahead = 1;
-         for (at = 0; at < span; at++)
+         for (at = 0; at < span; at++, now++)
             retro_run();
          ahead = 0;
+         now   = warm;
          if (!retro_unserialize(s1, size))
          {
             printf("FAIL: load state\n");
@@ -377,7 +564,7 @@ int main(int argc, char **argv)
          sprintf(name, "replay_pass%d.raw", pass);
          audio_out = fopen(name, "wb");
       }
-      for (at = 0; at < span; at++)
+      for (at = 0, now = warm; at < span; at++, now++)
       {
          acc_a = 2166136261u;
          retro_run();
@@ -387,27 +574,55 @@ int main(int argc, char **argv)
           * sees or hears, and loads */
          if (pass == 1 && runahead)
          {
-            /* a state's size goes with the level */
-            static unsigned char *s3;
-            static size_t size3;
-            if (retro_serialize_size() > size3)
-            {
-               size3 = retro_serialize_size();
-               s3    = (unsigned char *)realloc(s3, size3);
-            }
-            if (!s3 || !retro_serialize(s3, size3)) { printf("FAIL: save\n"); return 2; }
+            if (!keep(0, &shash[pass][at])) { printf("FAIL: save\n"); return 2; }
             ahead = 1;
             retro_run();
             ahead = 0;
-            if (!retro_unserialize(s3, size3)) { printf("FAIL: load state\n"); return 2; }
+            if (!go_back(0)) { printf("FAIL: load state\n"); return 2; }
          }
-         /* STATE_REPLAY_SNAP=n: the state after frame n of each pass */
+         /* "rollback": the state is kept after every frame, and after
+          * every eighth it is taken back seven and those are run again,
+          * their states kept again: word has come of what another
+          * player did.  Each has to be the state it was. */
+         else if (pass == 1 && rollback)
+         {
+            int slot = at % 8;
+            if (!keep(slot, &shash[pass][at])) { printf("FAIL: save\n"); return 2; }
+            if (slot == 7)
+            {
+               int k, end = now;
+               if (!go_back(0)) { printf("FAIL: load state\n"); return 2; }
+               ahead = 1;
+               for (k = 1; k < 8; k++)
+               {
+                  uint32_t h;
+                  now = end - 7 + k;
+                  retro_run();
+                  if (!keep(k, &h)) { printf("FAIL: save\n"); return 2; }
+                  if (h != shash[0][at - 7 + k])
+                     back++;
+               }
+               ahead = 0;
+            }
+         }
+         else if (!keep(0, &shash[pass][at])) { printf("FAIL: save\n"); return 2; }
+         /* STATE_REPLAY_SNAP=n: where the state after frame n of the
+          * second run differs from the first's */
          if (getenv("STATE_REPLAY_SNAP") && at == atoi(getenv("STATE_REPLAY_SNAP")))
          {
             static unsigned char *snap[2];
-            size_t zs = retro_serialize_size(), k, runs = 0;
-            snap[pass] = (unsigned char *)calloc(1, zs);
-            retro_serialize(snap[pass], zs);
+            static size_t snap_size;
+            int    slot = pass == 1 && rollback ? at % 8 : 0;
+            size_t zs = kept_size[slot], k, runs = 0;
+            snap[pass] = (unsigned char *)malloc(zs);
+            memcpy(snap[pass], kept[slot], zs);
+            if (pass == 1 && zs != snap_size)
+            {
+               printf("  snap %d: %lu bytes -> %lu\n", at, (unsigned long)snap_size, (unsigned long)zs);
+               if (zs > snap_size)
+                  zs = snap_size;
+            }
+            snap_size = zs;
             if (pass == 1)
                for (k = 0; k < zs && runs < 40; k++)
                   if (snap[0][k] != snap[1][k])
@@ -458,6 +673,7 @@ int main(int argc, char **argv)
       {
          if (vhash[0][f] != vhash[1][f]) { if (bad_v < 0) bad_v = f; nv++; lv = f; }
          if (ahash[0][f] != ahash[1][f]) { if (bad_a < 0) bad_a = f; na++; la = f; }
+         if (shash[0][f] != shash[1][f] && bad_s < 0) bad_s = f;
       }
       if (getenv("STATE_REPLAY_LIST"))
          for (f = 0; f < span; f++)
@@ -478,9 +694,15 @@ int main(int argc, char **argv)
    printf("\n%d frames after the load: picture ", span);
    if (bad_v < 0) printf("the same"); else printf("differs from frame %d", bad_v);
    printf(", sound ");
-   if (bad_a < 0) printf("the same\n"); else printf("differs from frame %d\n", bad_a);
-   /* the picture always counts; the sound and the bytes with "strict" */
-   if (bad_v >= 0 || (sound && bad_a >= 0) || (strict && (differ || bad_a >= 0)))
+   if (bad_a < 0) printf("the same"); else printf("differs from frame %d", bad_a);
+   printf(", state ");
+   if (bad_s < 0) printf("the same\n"); else printf("differs from frame %d\n", bad_s);
+   if (back)
+      printf("%d frames run again gave another state\n", back);
+   if (grew)
+      printf("the state grew from %lu bytes to %lu\n",
+            (unsigned long)size_loaded, (unsigned long)grew);
+   if (bad_v >= 0 || bad_a >= 0 || bad_s >= 0 || differ || back || grew)
    {
       printf("FAIL\n");
       rc = 1;
@@ -490,5 +712,7 @@ int main(int argc, char **argv)
    retro_unload_game();
    retro_deinit();
    free(s1); free(s2);
+   for (f = 0; f < KEPT; f++)
+      free(kept[f]);
    return rc;
 }

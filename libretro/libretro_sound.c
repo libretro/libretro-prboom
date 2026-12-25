@@ -148,12 +148,52 @@ static int music_last_looping;
  * So the player is left where it is, the frames it gave from the
  * state's position on are played from here, and it is asked for more
  * only when they run out.  That holds while the player has played on
- * unbroken since the state was saved: mus_epoch says so. */
+ * unbroken since the state was saved: mus_epoch says so, and mus_saved
+ * which state was saved in which.  The state itself says nothing of
+ * either, or two machines at the same place would save different
+ * bytes. */
 #define MUS_RING 16384   /* frames, a power of two: a third of a second at 48 kHz */
 static float    mus_ring[MUS_RING * 2];
 static uint64_t mus_made;      /* frames the player has given since it started */
 static uint64_t mus_ring_from; /* the first of them the ring can stand for */
 static uint32_t mus_epoch;     /* one more each time the player's course breaks */
+static uint32_t mus_song;      /* which song, by its data */
+
+/* The states saved last, more of them than the ring has frames of video.
+ * A player that keeps no more than a place in the song has it here, for
+ * a state saved at the same point again while the player is ahead. */
+#define MUS_SAVED 256
+#define MUS_PLACE 64
+typedef struct
+{
+   uint64_t at;
+   uint32_t sum, epoch;
+   uint32_t size;
+   uint8_t  place[MUS_PLACE];
+} mus_saved_t;
+static mus_saved_t mus_saved[MUS_SAVED];
+static unsigned    mus_saved_next;
+
+/* The whole state of a player that has one, where such a load put the
+ * music, while it is ahead of that: one saved before it is caught up
+ * starts here. */
+static uint8_t *mus_back;
+static size_t   mus_back_cap, mus_back_size;
+static uint64_t mus_back_at;
+
+static uint32_t I_MusicSum(uint32_t sum, const uint8_t *p, size_t n)
+{
+   uint32_t w;
+   for (; n >= 4; n -= 4, p += 4)
+   {
+      memcpy(&w, p, 4);
+      sum  = (sum ^ w) * 16777619u;
+      sum ^= sum >> 15;
+   }
+   for (; n; n--)
+      sum = (sum ^ *p++) * 16777619u;
+   return sum;
+}
 
 /* The player's course breaks here: it starts, stops, pauses or is sent
  * elsewhere.  What was kept is no use past this, and what was still
@@ -161,6 +201,7 @@ static uint32_t mus_epoch;     /* one more each time the player's course breaks 
 static void I_MusicBreak(void)
 {
    mus_epoch++;
+   mus_back_size        = 0;
    mus_ring_from        = mus_made;
    music_samples_played = mus_made;
 }
@@ -1033,9 +1074,19 @@ void I_PlaySong(int handle, int looping)
 
   if (current_player)
   {
+     size_t need;
+
      current_player->play(music_handle, looping);
      I_MusicVolume(snd_MusicVolume);
      mus_cut = 1;
+     /* its state's size is known now that it plays */
+     need = current_player->serialize ? current_player->serialize(NULL, 0) : 0;
+     if (need > mus_back_cap)
+     {
+        free(mus_back);
+        mus_back     = (uint8_t*)malloc(need);
+        mus_back_cap = mus_back ? need : 0;
+     }
   }
 }
 
@@ -1090,6 +1141,9 @@ void I_UnRegisterSong(int handle)
   }
 
    free(song_data);
+   free(mus_back);
+   mus_back     = NULL;
+   mus_back_cap = 0;
    I_MusicBreak();
    mus_cut      = 1;
    music_handle = NULL;
@@ -1147,7 +1201,7 @@ void I_UnRegisterSong(int handle)
  */
 #define MUSIC_GENERIC_MAGIC     0x474D5553u   /* 'GMUS' */
 #define MUSIC_GENERIC_VERSION   2u
-/* magic, version, the position, then mus_epoch and four bytes of 0 */
+/* magic, version, the position, then mus_song and four bytes of 0 */
 #define MUSIC_GENERIC_HDR_SIZE  24u
 
 size_t I_MusicSerializeMaxSize(void)
@@ -1162,6 +1216,31 @@ size_t I_MusicSerializeMaxSize(void)
    return total;
 }
 
+/* The player goes back to where the music is: from the state it was
+ * loaded with, over the same frames again. */
+static void I_MusicCatchUp(void)
+{
+   if (music_samples_played >= mus_made || !mus_back_size
+         || !current_player->render_float)
+      return;
+   if (current_player->unserialize(mus_back, mus_back_size) == 2)
+   {
+      mus_made = mus_back_at;
+      while (mus_made < music_samples_played)
+      {
+         size_t at = (size_t)(mus_made & (MUS_RING - 1));
+         size_t n  = (size_t)(music_samples_played - mus_made);
+         if (n > MUS_RING - at)
+            n = MUS_RING - at;
+         if (n > SND_MAX_FRAMES)
+            n = SND_MAX_FRAMES;
+         current_player->render_float(mus_ring + at * 2, (unsigned)n);
+         mus_made += n;
+      }
+   }
+   mus_back_size = 0;
+}
+
 size_t I_MusicSerialize(void *dest, size_t cap)
 {
    uint8_t *p = (uint8_t*)dest;
@@ -1173,6 +1252,7 @@ size_t I_MusicSerialize(void *dest, size_t cap)
       return 0;
    if (cap < total)
       return 0;
+   I_MusicCatchUp();
 
    /* GMUS header first -- the cross-backend portion every reader
     * can extract regardless of which backend was active at save
@@ -1182,7 +1262,7 @@ size_t I_MusicSerialize(void *dest, size_t cap)
    memcpy(p + 0, &magic,                4);
    memcpy(p + 4, &version,              4);
    memcpy(p + 8, &music_samples_played, 8);
-   memcpy(p + 16, &mus_epoch,           4);
+   memcpy(p + 16, &mus_song,            4);
    memset(p + 20, 0,                    4);
 
    /* Then the backend's fast-path payload, if any.  It writes into
@@ -1194,9 +1274,29 @@ size_t I_MusicSerialize(void *dest, size_t cap)
     * restored via render-replay. */
    if (current_player->serialize)
    {
-      size_t n = current_player->serialize(p + total, cap - total);
+      mus_saved_t *s = NULL;
+      size_t       n = 0;
+      int          i;
+
+      for (i = 0; i < MUS_SAVED && music_samples_played < mus_made; i++)
+         if (mus_saved[i].epoch == mus_epoch && mus_saved[i].size
+               && mus_saved[i].at == music_samples_played)
+            s = &mus_saved[i];
+      if (s && s->size <= cap - total)
+         memcpy(p + total, s->place, n = s->size);
+      else
+         n = current_player->serialize(p + total, cap - total);
       if (n > 0)
          total += n;
+   }
+   {
+      mus_saved_t *s = &mus_saved[mus_saved_next++ % MUS_SAVED];
+      size_t       n = total - MUSIC_GENERIC_HDR_SIZE;
+      s->at          = music_samples_played;
+      s->sum         = I_MusicSum(0, p, total);
+      s->epoch       = mus_epoch;
+      s->size        = n <= MUS_PLACE ? (uint32_t)n : 0;
+      memcpy(s->place, p + MUSIC_GENERIC_HDR_SIZE, s->size);
    }
    return total;
 }
@@ -1232,14 +1332,25 @@ int I_MusicUnserialize(const void *src, size_t size)
 
       /* A little way back on the player's unbroken course: it is left
        * alone and what it gave from there on is played again. */
+      if (target <= mus_made && target >= mus_ring_from)
       {
-         uint32_t epoch;
-         memcpy(&epoch, p + 16, 4);
-         if (epoch == mus_epoch && target <= mus_made
-               && target >= mus_ring_from)
+         uint32_t sum = I_MusicSum(0, p, size);
+         int      i;
+         for (i = 0; i < MUS_SAVED; i++)
          {
+            const mus_saved_t *s = &mus_saved[i];
+            if (s->epoch != mus_epoch || s->at != target || s->sum != sum)
+               continue;
             music_samples_played = target;
             mus_exact            = 1;
+            mus_back_size        = 0;
+            size                -= MUSIC_GENERIC_HDR_SIZE;
+            if (target < mus_made && size > MUS_PLACE && size <= mus_back_cap)
+            {
+               memcpy(mus_back, p + MUSIC_GENERIC_HDR_SIZE, size);
+               mus_back_size = size;
+               mus_back_at   = target;
+            }
             return 1;
          }
       }
@@ -1304,6 +1415,8 @@ int I_RegisterSong(const void* data, size_t len)
 {
   music_player_t *chosen_midi = NULL;
   music_handle = NULL;
+  mus_song     = I_MusicSum((uint32_t)len, (const uint8_t*)data,
+        len < 65536 ? len : 65536);
 
   /* Pick the MIDI player according to the user's "MIDI Hardware"
    * menu setting (defaults table in m_misc.c, midi_player_opts in

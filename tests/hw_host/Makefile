@@ -698,6 +698,166 @@ check-deko3d: hw_host_dk
 	cmp check_a.txt check_b.txt || { echo "FAILED: deko3d that cannot start does not leave software to draw"; exit 1; }; \
 	echo "hw_host: deko3d passed"
 
+# Metal: there is no Mac here, so Metal and the Objective-C runtime are a
+# stand-in (metal/mtlsim.h) that holds the renderer to Metal's rules and
+# draws by running the shaders: metal/air_native.py makes this machine's
+# code of the AIR in src/hw/air, the bytes the core hands to Metal.  The
+# frontend goes about frames as RetroArch's Metal driver does, and the
+# frames are held up against the software renderer as the others are.
+# x86-64 only; needs clang and llvm-dis.  On a Mac the same host runs on
+# Metal itself: check-metal-mac.
+#
+#   make HAVE_HW_METAL=1 METAL_HEADERS=tests/hw_host/metal
+#   make -C tests/hw_host check-metal IWAD=freedoom1.wad
+CLANG    ?= clang
+MTL       = ./hw_host_mtl $(CORE)
+MTLREN    = prboom-renderer=metal misses=0
+AIR_SRC   = $(wildcard ../../src/hw/air/*.h)
+AIR_OBJ   = $(patsubst ../../src/hw/air/%.h,metal/native/%.o,$(AIR_SRC))
+# where the index stands still for a fast-forward, the frontend has one to
+# four indices, and the GPU is late, or later than the renderer has slots
+# for: nothing is written that is still read
+MTL_PACES ?= FRAMES=1 FRAMES=2 FRAMES=4 SKIP=4 SKIP=50 LAG=0 LAG=3 LAG=9 "SKIP=3 HOST_MTL_LAG=9"
+# and where the frontend draws from a picture only when its index has come
+# round again: it has to be the picture that was handed over.  Every
+# frame is drawn and looked at for these, so they are short
+MTL_LATE  ?= LATE=1 "LATE=1 HOST_MTL_FRAMES=1" "LATE=1 HOST_MTL_FRAMES=4 HOST_MTL_SKIP=3"
+
+metal/native/air_native.c: metal/air_native.py $(AIR_SRC)
+	@mkdir -p metal/native
+	python3 metal/air_native.py metal/native $(AIR_SRC)
+
+metal/native/%.o: metal/native/air_native.c
+	$(CLANG) -O2 -w -c -x ir metal/native/$*.ll -o $@
+
+hw_host_mtl: hw_host.c hw_host_mtl.c hw_host_mtl.h metal/mtlsim.c metal/mtlsim.h metal/native/air_native.c $(AIR_OBJ)
+	$(CC) $(filter-out -DHOST_VULKAN,$(CFLAGS)) -O3 -DHOST_METAL -DHOST_MTLSIM -isystem metal -Imetal -rdynamic -o $@ \
+	   hw_host.c hw_host_mtl.c metal/mtlsim.c metal/native/air_native.c $(AIR_OBJ) -ldl -lEGL -lm
+
+check-metal: hw_host_mtl
+	@test -f $(IWAD) || { echo "no IWAD at $(IWAD); pass IWAD=<path>"; exit 2; }
+	@set -e; MTL="$(MTL)"; \
+	pair() { \
+	   what=$$1; vars=$$2; content=$$3; limits=$$4; mode=$$5; shift 5; \
+	   if [ $$mode = hdr ]; then set -- "$$@" $(HDR); else set -- "$$@" $(SAME); fi; \
+	   env $$vars $$MTL $$content "$$@" out=check_msw prboom-renderer=software >check_a.txt 2>check.log \
+	      || { cat check.log; echo "FAILED: software reference, $$what"; exit 1; }; \
+	   env $$vars $$MTL $$content "$$@" out=check_mcmp $(MTLREN) prboom-render_threads=4 \
+	      against=check_msw $$limits >check_cmp.txt 2>check.log \
+	      || { grep '^against\|^metal' check_cmp.txt; cat check.log; echo "FAILED: Metal, $$what"; exit 1; }; \
+	   [ $$(grep -c '^against' check_cmp.txt) = $$(grep -c '^frame' check_a.txt) ] \
+	      || { echo "FAILED: Metal compared too few frames, $$what"; exit 1; }; \
+	   grep '^metal' check_cmp.txt | sed "s|^metal|Metal, $$what|"; \
+	}; \
+	pair "the demos" A= $(IWAD) "bar=0 far=5 holes=6 rows=40 drawn=160 kept=$(STORE_KEPT)" same frames=$(LONG) dump=$(LONG_DUMP); \
+	pair "the demos, depth not in tile memory" MTLSIM_TILED=0 $(IWAD) "bar=0 far=5 holes=6" same frames=1402 dump=1260,1400; \
+	for a in 0 1; do \
+	   pair "the melt (run-ahead $$a)" HOST_MTL_ALL=200 $(IWAD) "bar=0 far=$(MELT_FAR)" same \
+	      frames=$(MELT_FRAMES) dump=$(MELT_DUMP) press=$(MELT_PRESS) again=$$a; \
+	done; \
+	pair "the menu and the automap" A= $(IWAD) far=4 same frames=$(UI_FRAMES) dump=$(UI_DUMP) press=$(UI_PRESS); \
+	pair "palette flashes" A= $(IWAD) "bar=0 far=$(FLASH_FAR) rows=1" same frames=$(FLASH_FRAMES) dump=$(FLASH_DUMP); \
+	$(MTL) $(IWAD) frames=$(FRAMES) dump=$(DUMP) out=check_mscale $(MTLREN) prboom-hw_scale=3 2>check.log \
+	   | grep -q '^frame' || { cat check.log; echo "FAILED: Metal at 3x"; exit 1; }; \
+	./hw_host_mtl mklights=check_lights.wad; ./hw_host_mtl mkglow=check_glow.wad; \
+	./hw_host_mtl mkvoxel=check_vox.wad; ./hw_host_mtl mkportal=check_portal.wad; \
+	./hw_host_mtl mkhorizon=check_horizon.wad; \
+	for m in dim invuln cmap; do ./hw_host_mtl mk$$m=$(IWAD)=check_$$m.wad; done; \
+	for m in lights glow vox portal horizon dim invuln cmap; do \
+	   printf '%s\n%s\n' "$(abspath $(IWAD))" check_$$m.wad > check_$$m.m3u; \
+	done; \
+	pair "dynamic lights" A= check_lights.m3u "bar=0 far=$(LIGHT_FAR) holes=8 kept=$(LIT_KEPT)" same frames=$(LONG) dump=$(LONG_DUMP); \
+	pair "glowing flats and walls" A= check_glow.m3u "bar=0 $(GLOW_ARGS) kept=$(LIT_KEPT)" same \
+	   frames=$(LONG) dump=$(LONG_DUMP); \
+	pair "voxel models" A= check_vox.m3u "bar=0 far=$(VOX_FAR) holes=8" same frames=$(LONG) dump=$(LONG_DUMP); \
+	pair "sector portals" A= check_portal.m3u "bar=0 far=$(PORTAL_FAR) holes=8 solid=5" same frames=402 dump=400 press=$(PORTAL_PRESS); \
+	pair "horizons" A= check_horizon.m3u "bar=0 $(HORIZON_ARGS)" same frames=402 dump=400 press=$(PORTAL_PRESS); \
+	pair "a dim room" A= check_dim.m3u bar=0 same frames=1402 $(DIM_ARGS); \
+	pair "invulnerability" A= check_invuln.m3u "bar=0 kept=$(INVULN_KEPT)" same frames=1402 $(INVULN_ARGS); \
+	pair "a colormap" A= check_cmap.m3u bar=0 same frames=1402 $(CMAP_ARGS); \
+	pair "HDR" A= $(IWAD) "bar=0 far=$(HDR_FAR) holes=16 solid=5" hdr $(HDR_ARGS); \
+	pair "HDR and horizons" A= check_horizon.m3u "$(HORIZON_ARGS)" hdr frames=402 dump=400 hdr=1 press=$(PORTAL_PRESS); \
+	pair "HDR and a melt" HOST_MTL_ALL=200 $(IWAD) "bar=0 far=$(MELT_FAR)" hdr hdr=1 \
+	   frames=$(MELT_FRAMES) dump=$(MELT_DUMP) press=$(MELT_PRESS); \
+	for p in $(MTL_PACES); do \
+	   pair "HOST_MTL_$$p" "HOST_MTL_$$p" $(IWAD) "bar=0 far=5" same frames=1402 dump=1260,1400; \
+	done; \
+	for p in $(MTL_LATE); do \
+	   pair "HOST_MTL_$$p" "HOST_MTL_$$p" $(IWAD) "bar=0 far=20 holes=30" same frames=422 dump=400,420; \
+	   grep -q ' [1-9][0-9]* pictures held' check_cmp.txt \
+	      || { echo "FAILED: Metal, HOST_MTL_$$p held no picture to what it was"; exit 1; }; \
+	done; \
+	pair "HDR, HOST_MTL_LATE=1" HOST_MTL_LATE=1 $(IWAD) "bar=0 far=20 holes=30" hdr frames=422 dump=400,420 hdr=1; \
+	HOST_MTL_SKIP=4 HOST_MTL_LAG=9 $(MTL) $(IWAD) frames=900 $(SAME) $(MTLREN) >check_cmp.txt 2>check.log \
+	   || { cat check.log; echo "FAILED: Metal with the GPU far behind"; exit 1; }; \
+	pair "the context lost" A= $(IWAD) "bar=0 far=5" same frames=1402 dump=1260,1400 lose=1200; \
+	$(MTL) $(IWAD) frames=$(FRAMES) driver=metal misses=0 2>&1 | grep -q 'prboom: Metal renderer:' \
+	   || { echo "FAILED: Auto on a Metal frontend did not draw with Metal"; exit 1; }; \
+	HOST_MTL_NONE=1 $(MTL) $(IWAD) frames=$(FRAMES) dump=$(DUMP) out=check_mno $(SAME) prboom-renderer=metal \
+	   2>check.log | grep '^frame' > check_a.txt; \
+	$(MTL) $(IWAD) frames=$(FRAMES) dump=$(DUMP) out=check_mno $(SAME) prboom-renderer=software \
+	   2>check.log | grep '^frame' > check_b.txt; \
+	cmp check_a.txt check_b.txt || { echo "FAILED: Metal that cannot start does not leave software to draw"; exit 1; }; \
+	echo "hw_host: Metal passed"
+
+# On a Mac: the same host on Metal itself, with its API validation on,
+# which ends the run where the renderer breaks a rule.  This is where it
+# shows whether Apple's Metal takes the AIR.  77: the machine has no
+# Metal device, and nothing was drawn.
+#
+#   make platform=osx
+#   make -C tests/hw_host check-metal-mac IWAD=freedoom1.wad
+CORE_MAC ?= ../../prboom_libretro.dylib
+MTLMAC    = env MTL_DEBUG_LAYER=1 ./hw_host_mtl_mac $(CORE_MAC)
+
+hw_host_mtl_mac: hw_host.c hw_host_mtl.c hw_host_mtl.h
+	$(CC) $(filter-out -DHOST_VULKAN,$(CFLAGS)) -DHOST_METAL -o $@ hw_host.c hw_host_mtl.c \
+	   -framework Metal -framework Foundation -lobjc -lm
+
+check-metal-mac: hw_host_mtl_mac
+	@test -f $(IWAD) || { echo "no IWAD at $(IWAD); pass IWAD=<path>"; exit 2; }
+	@set -e; MTL="$(MTLMAC)"; \
+	pair() { \
+	   what=$$1; vars=$$2; content=$$3; limits=$$4; mode=$$5; shift 5; \
+	   if [ $$mode = hdr ]; then set -- "$$@" $(HDR); else set -- "$$@" $(SAME); fi; \
+	   env $$vars $$MTL $$content "$$@" out=check_msw prboom-renderer=software >check_a.txt 2>check.log \
+	      || { cat check.log; echo "FAILED: software reference, $$what"; exit 1; }; \
+	   rc=0; env $$vars $$MTL $$content "$$@" out=check_mcmp $(MTLREN) prboom-render_threads=4 \
+	      against=check_msw $$limits >check_cmp.txt 2>check.log || rc=$$?; \
+	   if [ $$rc = 77 ]; then echo "no Metal device here: nothing was drawn"; exit 77; fi; \
+	   [ $$rc = 0 ] || { grep '^against\|^metal' check_cmp.txt; cat check.log; echo "FAILED: Metal, $$what"; exit 1; }; \
+	   [ $$(grep -c '^against' check_cmp.txt) = $$(grep -c '^frame' check_a.txt) ] \
+	      || { cat check.log; echo "FAILED: Metal compared too few frames, $$what"; exit 1; }; \
+	   grep '^metal' check_cmp.txt | sed "s|^metal|Metal, $$what|"; \
+	}; \
+	pair "the demos" A= $(IWAD) "bar=0 far=5 holes=6 rows=40 drawn=160 kept=$(STORE_KEPT)" same frames=$(LONG) dump=$(LONG_DUMP); \
+	pair "the melt" A= $(IWAD) "bar=0 far=$(MELT_FAR)" same frames=$(MELT_FRAMES) dump=$(MELT_DUMP) press=$(MELT_PRESS); \
+	pair "the menu and the automap" A= $(IWAD) far=4 same frames=$(UI_FRAMES) dump=$(UI_DUMP) press=$(UI_PRESS); \
+	./hw_host_mtl_mac mklights=check_lights.wad; ./hw_host_mtl_mac mkhorizon=check_horizon.wad; \
+	for m in lights horizon; do printf '%s\n%s\n' "$(abspath $(IWAD))" check_$$m.wad > check_$$m.m3u; done; \
+	pair "dynamic lights" A= check_lights.m3u "bar=0 far=$(LIGHT_FAR) holes=8 kept=$(LIT_KEPT)" same frames=$(LONG) dump=$(LONG_DUMP); \
+	pair "horizons" A= check_horizon.m3u "bar=0 $(HORIZON_ARGS)" same frames=402 dump=400 press=$(PORTAL_PRESS); \
+	pair "HDR" A= $(IWAD) "bar=0 far=$(HDR_FAR) holes=16 solid=5" hdr $(HDR_ARGS); \
+	pair "HDR and a melt" A= $(IWAD) "bar=0 far=$(MELT_FAR)" hdr hdr=1 \
+	   frames=$(MELT_FRAMES) dump=$(MELT_DUMP) press=$(MELT_PRESS); \
+	for p in SKIP=4 LATE=1 "LATE=1 HOST_MTL_FRAMES=1"; do \
+	   pair "HOST_MTL_$$p" "HOST_MTL_$$p" $(IWAD) "bar=0 far=5" same frames=1402 dump=1260,1400; \
+	done; \
+	pair "the context lost" A= $(IWAD) "bar=0 far=5" same frames=1402 dump=1260,1400 lose=1200; \
+	echo "hw_host: Metal passed, on Metal"
+
+# the same under a sanitizer, with a core built the same way
+check-metal-san:
+	@rm -f hw_host_mtl; $(MAKE) hw_host_mtl SAN=$(SAN) IWAD=$(IWAD)
+	@set -e; ./hw_host_mtl mklights=check_lights.wad; \
+	printf '%s\n%s\n' "$(abspath $(IWAD))" check_lights.wad > check_lights.m3u; \
+	for x in "HOST_MTL_LAG=2 $(MTL) check_lights.m3u frames=1262 dump=1260 lose=700" \
+	   "HOST_MTL_ALL=200 $(MTL) $(IWAD) frames=242 dump=240 press=$(MELT_PRESS)"; do \
+	   $(SAN_ENV) $$x out=check_msan $(SAME) $(MTLREN) prboom-render_threads=4 \
+	      >check_cmp.txt 2>check.log || { tail -40 check.log; echo "FAILED: Metal, $(SAN)"; exit 1; }; \
+	done; rm -f hw_host_mtl; \
+	echo "hw_host: Metal passed, $(SAN)"
+
 # the same under a sanitizer, with a core built the same way: the demos
 # with their lights, a melt, and a context that goes and comes back
 SAN_ENV ?= env ASAN_OPTIONS=detect_leaks=0 UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1
@@ -713,7 +873,8 @@ check-deko3d-san:
 	echo "hw_host: deko3d passed, $(SAN)"
 
 clean:
-	rm -f hw_host hw_host_dk hw_host_d3d.exe d3d12.dll d3d12core.dll check_*.ppm check_*.txt check.log check_nopnames.wad \
+	rm -rf metal/native
+	rm -f hw_host hw_host_dk hw_host_mtl hw_host_mtl_mac hw_host_d3d.exe d3d12.dll d3d12core.dll check_*.ppm check_*.txt check.log check_nopnames.wad \
 	   check_sink.wad check_sink.m3u check_dim.wad check_dim.m3u \
 	   check_invuln.wad check_invuln.m3u check_cmap.wad check_cmap.m3u check_hz.m3u check_hz.state \
 	   check_lights.wad check_lights.m3u check_glow.wad check_glow.m3u \
@@ -724,4 +885,4 @@ clean:
 	   check_horizon.wad check_horizon.m3u
 	rm -rf check_wine check_sink check_dim check_invuln check_cmap check_hz check_nopnames check_lights check_glow check_vox check_portal check_horizon check_slope check_slab check_water check_crowd check_yard check_court check_court2 check_field check_open check_open2 check_portals
 
-.PHONY: all check check-d3d check-deko3d check-deko3d-san clean
+.PHONY: all check check-d3d check-deko3d check-deko3d-san check-metal check-metal-san check-metal-mac clean

@@ -61,7 +61,8 @@ and nothing of Doom.
   are kept equal to `world.vert`/`world.frag` by hand: a change to one is
   a change to all three. The AIR is made from the SPIR-V itself
   (`tools/hw_shaders/gen_air.py`): an instruction a shader newly uses has
-  to be taught to it,.
+  to be taught to it, and a function of Metal's it newly calls to
+  `tests/hw_host/metal/air_native.py`.
 - **No graphics library or header from the system.** OpenGL is declared
   in `hw_gl.c` and resolved through the frontend, Vulkan through the
   frontend's device with the headers in `src/hw/vulkan-headers`, and the
@@ -221,7 +222,16 @@ and nothing of Doom.
   runs the renderer on a stand-in for the library (`deko3d/dksim.h`) that
   holds it to deko3d's rules and draws by running the shaders' Switch
   machine code. What a call newly used there asks of its caller is taken
-  from deko3d's source and goes into the stand-in with it.
+  from deko3d's source and goes into the stand-in with it. Metal has
+  none either: `make -C tests/hw_host check-metal IWAD=...`, with a core
+  built with `HAVE_HW_METAL=1 METAL_HEADERS=tests/hw_host/metal`, runs the
+  renderer on a stand-in for Metal and the Objective-C runtime
+  (`metal/mtlsim.h`, x86-64) that holds it to Metal's rules and draws by
+  running the AIR in `src/hw/air` as this machine's code. A message newly
+  sent there goes into the stand-in with what Metal asks of its caller.
+  That Apple's Metal takes the AIR, and draws the same with it, only a Mac
+  shows: `make -C tests/hw_host check-metal-mac IWAD=...` there, which
+  `.github/workflows/metal.yml` runs under Metal's API validation.
 
 Dynamic lights are the renderers' (`light.vert`, `light.frag`): the
 builder lists what adds light to a wall or a plane (`hw_src_lights`) and
@@ -432,8 +442,8 @@ load a game need an IWAD: `IWAD=<path to freedoom1.wad>`.
   its worker; a stand-in unit, so no ROMs.
 - `hw_host` - the hardware renderers, on Mesa's software OpenGL and
   Vulkan drivers: every OpenGL mode and Vulkan draw the demo, nothing is
-  made on the draw path, and the upscaler's inputs arrive; and deko3d on
-  a stand-in for it.
+  made on the draw path, and the upscaler's inputs arrive; and deko3d and
+  Metal on stand-ins for them.
 - `link_play` - link play: two and three copies of the core on a link
   bus the host implements, and a fuzz pass of malformed packets.
 

@@ -16,7 +16,7 @@ jobs:
           sudo apt-get install -y --no-install-recommends \
             libegl1-mesa-dev libgl1-mesa-dev libgl1-mesa-dri mesa-vulkan-drivers \
             libvulkan-dev vulkan-validationlayers gcc-mingw-w64-x86-64 \
-            gcc-aarch64-linux-gnu libc6-dev-arm64-cross
+            gcc-aarch64-linux-gnu libc6-dev-arm64-cross clang llvm
 
       - name: Shader bytecode matches its sources
         run: tools/hw_shaders/check.sh
@@ -30,6 +30,9 @@ jobs:
           DK="$F -isystem tests/hw_host/deko3d -Dinline=__inline -DHAVE_HW_DEKO3D"
           gcc $DK src/hw/hw_deko3d.c
           aarch64-linux-gnu-gcc $DK src/hw/hw_deko3d.c
+          # the Objective-C runtime's headers are stand-ins here
+          gcc $F -isystem tests/hw_host/metal -DHAVE_HW_METAL src/hw/hw_metal.c
+          aarch64-linux-gnu-gcc $F -isystem tests/hw_host/metal -DHAVE_HW_METAL src/hw/hw_metal.c
 
       - name: The Switch renderer builds for it, and asks no frontend for deko3d
         run: |
@@ -72,6 +75,19 @@ jobs:
           make -j$(nproc) HAVE_HW_DEKO3D=1 DEKO3D_HEADERS=tests/hw_host/deko3d \
             CC="gcc -fsanitize=address,undefined -fno-omit-frame-pointer"
           make -C tests/hw_host check-deko3d-san SAN=address,undefined
+
+      - name: The Metal renderer draws, on a stand-in for Metal that runs its AIR
+        run: |
+          make clean
+          make -j$(nproc) HAVE_HW_METAL=1 METAL_HEADERS=tests/hw_host/metal
+          make -C tests/hw_host check-metal
+
+      - name: And writes nowhere it should not
+        run: |
+          make clean
+          make -j$(nproc) HAVE_HW_METAL=1 METAL_HEADERS=tests/hw_host/metal \
+            CC="gcc -fsanitize=address,undefined -fno-omit-frame-pointer"
+          make -C tests/hw_host check-metal-san SAN=address,undefined
 
       - name: The Windows core links all five, importing no graphics library
         run: |

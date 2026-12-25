@@ -1,0 +1,65 @@
+name: Metal
+
+# Whether Apple's Metal takes the AIR in src/hw/air, and draws with it what
+# the software renderer draws.  The Metal renderer's own rules are held on
+# Linux, on a stand-in (hw-renderers.yml): this is the real thing.
+
+on:
+  push:
+    paths:
+      - 'src/hw/**'
+      - 'libretro/libretro.c'
+      - 'tests/hw_host/**'
+      - 'Makefile*'
+      - '.github/workflows/metal.yml'
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  metal:
+    name: The demos on a Mac's GPU
+    runs-on: macos-latest
+    timeout-minutes: 30
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build core
+        run: make -j"$(sysctl -n hw.ncpu)" platform=osx
+
+      - name: The core links the Objective-C runtime, and not Metal
+        run: |
+          otool -L prboom_libretro.dylib | tee imports.txt
+          grep -q libobjc imports.txt
+          ! grep -i 'Metal' imports.txt
+
+      - name: Fetch IWAD
+        run: |
+          curl -sL -o freedoom.zip \
+            https://github.com/freedoom/freedoom/releases/download/v0.13.0/freedoom-0.13.0.zip
+          unzip -j -o freedoom.zip "*/freedoom1.wad" -d tests/hw_host
+
+      - name: Draw and compare, under Metal's API validation
+        run: |
+          rc=0
+          make -C tests/hw_host check-metal-mac 2>&1 | tee check-metal-mac.txt || true
+          rc=${PIPESTATUS[0]}
+          if grep -q 'no Metal device here' check-metal-mac.txt; then
+            echo "::warning::no Metal device on this runner; nothing was drawn"
+            exit 0
+          fi
+          exit "$rc"
+
+      - name: Keep the frames
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: metal-frames
+          path: |
+            tests/hw_host/check_m*.ppm
+            tests/hw_host/check.log
+            tests/hw_host/check_cmp.txt
+          if-no-files-found: ignore

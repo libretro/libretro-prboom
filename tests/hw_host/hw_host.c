@@ -15,6 +15,7 @@
  *           [busy=first-last] [again=1] [load=file@frame] [save=file@frame]
  *           [driver=deko3d] [lose=frame]     hw_host_dk, deko3d alone:
  *                               the context goes there and comes again
+ *           [driver=metal] [lose=frame]      hw_host_mtl, Metal alone
  *           [option=value ...]
  *
  * busy= has the GPU stay behind for those frames: a fence looked at is
@@ -30,6 +31,10 @@
 #include <math.h>
 #include <stdarg.h>
 #include <stdint.h>
+/* a Mac has no EGL: Metal is what there is */
+#if (defined(HOST_D3D) || defined(__APPLE__)) && !defined(HOST_NO_GL)
+#define HOST_NO_GL
+#endif
 #ifdef HOST_D3D
 #include <windows.h>
 #define dlopen(path, how) ((void *)LoadLibraryA(path))
@@ -38,10 +43,12 @@
 #else
 #include <dlfcn.h>
 
+#ifndef HOST_NO_GL
 #include <EGL/egl.h>
 #include <EGL/eglext.h>
 #include <GL/gl.h>
 #include <GL/glext.h>
+#endif
 #endif
 
 #include "libretro.h"
@@ -53,6 +60,9 @@
 #endif
 #ifdef HOST_D3D
 #include "hw_host_d3d.h"
+#endif
+#ifdef HOST_METAL
+#include "hw_host_mtl.h"
 #endif
 
 #define MAX_VARS 64
@@ -85,6 +95,10 @@ static unsigned frame_no, frames = 600;
 static int driver_vulkan;
 #ifdef HOST_DEKO3D
 static int driver_deko3d;
+static unsigned lose_at = ~0u;
+#endif
+#ifdef HOST_METAL
+static int driver_metal;
 static unsigned lose_at = ~0u;
 #endif
 /* hdr=1: the frontend takes HDR10, paper white at 200 nits and the peak at
@@ -135,7 +149,7 @@ static int saw_report;
 static int saw_open_mesh;
 static unsigned up_w, up_h;
 
-#ifndef HOST_D3D
+#ifndef HOST_NO_GL
 /* GL */
 static EGLDisplay dpy;
 static EGLContext ctx;
@@ -184,7 +198,7 @@ static void core_log(enum retro_log_level level, const char *fmt, ...)
       fputs(buf, stderr);
 }
 
-#ifndef HOST_D3D
+#ifndef HOST_NO_GL
 static uintptr_t get_fbo(void) { return fbo; }
 /* without=<function>: one the context is to be without */
 static const char *without;
@@ -293,6 +307,16 @@ static bool environment(unsigned cmd, void *data)
       case RETRO_ENVIRONMENT_SET_HW_RENDER:
       {
          struct retro_hw_render_callback *cb = (struct retro_hw_render_callback *)data;
+#ifdef HOST_METAL
+         if (cb->context_type == RETRO_HW_CONTEXT_METAL)
+         {
+            hw = *cb;
+            have_hw = 1;
+            return true;
+         }
+         if (driver_metal)
+            return false;
+#endif
 #ifdef HOST_DEKO3D
          if (cb->context_type == RETRO_HW_CONTEXT_DEKO3D)
          {
@@ -318,6 +342,8 @@ static bool environment(unsigned cmd, void *data)
          hw = *cb;
          have_hw = 1;
          return true;
+#elif defined(HOST_NO_GL)
+         return false;
 #else
          if (driver_vulkan)
             return false;
@@ -351,6 +377,13 @@ static bool environment(unsigned cmd, void *data)
          /* driver=vulkan: RetroArch on its Vulkan driver with driver
           * switching off, which names the driver and returns false */
          *(unsigned *)data = driver_vulkan ? RETRO_HW_CONTEXT_VULKAN : RETRO_HW_CONTEXT_OPENGL_CORE;
+#ifdef HOST_METAL
+         if (driver_metal)
+         {
+            *(unsigned *)data = RETRO_HW_CONTEXT_METAL;
+            return false;
+         }
+#endif
 #ifdef HOST_DEKO3D
          if (driver_deko3d)
          {
@@ -359,6 +392,13 @@ static bool environment(unsigned cmd, void *data)
          }
 #endif
          return !driver_vulkan;
+#ifdef HOST_METAL
+      case RETRO_ENVIRONMENT_GET_HW_RENDER_INTERFACE:
+         if (!have_hw || hw.context_type != RETRO_HW_CONTEXT_METAL)
+            return false;
+         *(const struct retro_hw_render_interface **)data = host_mtl_interface();
+         return *(void **)data != NULL;
+#endif
 #ifdef HOST_DEKO3D
       case RETRO_ENVIRONMENT_GET_HW_RENDER_INTERFACE:
          if (!have_hw || hw.context_type != RETRO_HW_CONTEXT_DEKO3D)
@@ -553,6 +593,13 @@ static void video_refresh(const void *data, unsigned w, unsigned h, size_t pitch
    unsigned x, y;
    uint32_t hash;
 
+#ifdef HOST_METAL
+   if (have_hw && hw.context_type == RETRO_HW_CONTEXT_METAL && (!data || !want_dump()))
+   {
+      host_mtl_show(NULL, w, h);     /* no picture is the last one, shown again */
+      return;
+   }
+#endif
 #ifdef HOST_DEKO3D
    if (have_hw && hw.context_type == RETRO_HW_CONTEXT_DEKO3D && (!data || !want_dump()))
    {
@@ -594,6 +641,23 @@ static void video_refresh(const void *data, unsigned w, unsigned h, size_t pitch
       }
       else
 #endif
+#ifdef HOST_METAL
+      if (hw.context_type == RETRO_HW_CONTEXT_METAL)
+      {
+         if (!host_mtl_show(rgb, w, h))
+         {
+            free(rgb);
+            return;
+         }
+      }
+      else
+#endif
+#ifdef HOST_NO_GL
+      {
+         free(rgb);
+         return;
+      }
+#else
       {
          unsigned char *tmp = (unsigned char *)malloc((size_t)w * h * 4);
          pglBindFramebuffer(GL_FRAMEBUFFER, fbo);
@@ -610,6 +674,7 @@ static void video_refresh(const void *data, unsigned w, unsigned h, size_t pitch
          while (pglGetError() != GL_NO_ERROR)
             gl_errors++;
       }
+#endif
 #endif
    }
    else
@@ -664,7 +729,7 @@ static int16_t input_state(unsigned port, unsigned dev, unsigned idx, unsigned i
    return 0;
 }
 
-#ifndef HOST_D3D
+#ifndef HOST_NO_GL
 static int gl_start(unsigned w, unsigned h)
 {
    EGLint cfg_attr[] = { EGL_SURFACE_TYPE, EGL_PBUFFER_BIT, EGL_RENDERABLE_TYPE, EGL_OPENGL_BIT, EGL_NONE };
@@ -1562,7 +1627,7 @@ int main(int argc, char **argv)
          again = atoi(argv[i] + 6);
       else if (!strncmp(argv[i], "kept=", 5))
          kept_wanted = (unsigned)strtoul(argv[i] + 5, NULL, 10);
-#ifndef HOST_D3D
+#ifndef HOST_NO_GL
       else if (!strncmp(argv[i], "without=", 8))
          without = argv[i] + 8;
       else if (!strncmp(argv[i], "busy=", 5))
@@ -1570,6 +1635,12 @@ int main(int argc, char **argv)
 #endif
       else if (!strcmp(argv[i], "driver=vulkan"))
          driver_vulkan = 1;
+#ifdef HOST_METAL
+      else if (!strcmp(argv[i], "driver=metal"))
+         driver_metal = 1;
+      else if (!strncmp(argv[i], "lose=", 5))
+         lose_at = (unsigned)atoi(argv[i] + 5);
+#endif
 #ifdef HOST_DEKO3D
       else if (!strcmp(argv[i], "driver=deko3d"))
          driver_deko3d = 1;
@@ -1677,8 +1748,21 @@ int main(int argc, char **argv)
       }
       else
 #endif
+#ifdef HOST_METAL
+      if (hw.context_type == RETRO_HW_CONTEXT_METAL)
+      {
+         int up = host_mtl_start();
+         if (up <= 0)
+            return up ? 77 : 2;     /* 77: this machine has no Metal device */
+      }
+      else
+#endif
+#ifdef HOST_NO_GL
+         return 2;
+#else
       if (!gl_start(av.geometry.max_width, av.geometry.max_height))
          return 2;
+#endif
 #endif
       hw.context_reset();
    }
@@ -1694,6 +1778,19 @@ int main(int argc, char **argv)
          hw.context_reset();
       }
       host_dk_draw(want_dump());
+#endif
+#ifdef HOST_METAL
+      if (have_hw && frame_no == lose_at)
+      {
+         /* the video comes back on another device: with the same one a
+          * core that keeps its context is told nothing */
+         host_mtl_leave();
+         hw.context_destroy();
+         if (!host_mtl_stop() || host_mtl_start() <= 0)
+            rc = 3;
+         hw.context_reset();
+      }
+      host_mtl_draw(want_dump());
 #endif
       /* before the first there is nothing to save */
       if (again && frame_no)
@@ -1743,6 +1840,10 @@ int main(int argc, char **argv)
 #ifdef HOST_DEKO3D
    host_dk_leave();
 #endif
+#ifdef HOST_METAL
+   if (have_hw)
+      host_mtl_leave();
+#endif
    if (have_hw && hw.context_destroy)
       hw.context_destroy();
    core.unload_game();
@@ -1755,6 +1856,11 @@ int main(int argc, char **argv)
    if (have_hw && hw.context_type == RETRO_HW_CONTEXT_DEKO3D && !host_dk_stop())
       rc = 3;
 #endif
+#ifdef HOST_METAL
+   if (have_hw && hw.context_type == RETRO_HW_CONTEXT_METAL && !host_mtl_stop())
+      rc = 3;
+#endif
+#ifndef HOST_NO_GL
    if (have_hw && hw.context_type != RETRO_HW_CONTEXT_VULKAN && gl_errors)
    {
       fprintf(stderr, "hw_host: %u GL errors\n", gl_errors);
@@ -1766,6 +1872,7 @@ int main(int argc, char **argv)
             busy_seen, busy_lost, busy_unflushed);
       rc = 3;
    }
+#endif
 #endif
 #ifdef HOST_VULKAN
    if (have_hw && hw.context_type == RETRO_HW_CONTEXT_VULKAN && !host_vk_stop())

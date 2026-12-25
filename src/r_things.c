@@ -521,9 +521,6 @@ static vissprite_t *R_NewVisSprite(void)
 int   *mfloorclip;   // dropoff overflow
 int   *mceilingclip; // dropoff overflow
 fixed_t spryscale;
-#ifndef DIRECT_COLUMN_MINPX
-#define DIRECT_COLUMN_MINPX 64
-#endif
 fixed_t sprtopscreen;
 
 /* Per-column fullbright mask base for the sprite currently being drawn by
@@ -634,9 +631,19 @@ static void R_DrawMaskedColumnDirect(const rpatch_t *patch,
   const fixed_t iscale = dcvars->iscale;
   const int     spr_th = patch->height;
   const int     x      = dcvars->x;
+  const int     numposts = column->numPosts;
+  const int     lowest = mfloorclip[x] - 1;
+  /* mceilingclip's default sentinel is -1, and a sprite whose picture starts
+   * above the viewport (a tall or oversized sprite) goes on above it: the
+   * destination pointer and run length below are derived from yl, so a
+   * negative yl would write the column into memory before the surface.  The
+   * canonical R_DrawMaskedColumn path relies on the column drawer clamping
+   * this; the direct path inlines the write, so it is clamped here.  frac is
+   * worked out from the clamped yl, keeping the texture sample aligned. */
+  const int     highest = mceilingclip[x] + 1 > 0 ? mceilingclip[x] + 1 : 0;
   int i;
 
-  for (i = 0; i < column->numPosts; i++)
+  for (i = 0; i < numposts; i++)
   {
     const rpost_t *post = &column->posts[i];
     int topscreen    = sprtopscreen + spryscale * post->topdelta;
@@ -644,30 +651,19 @@ static void R_DrawMaskedColumnDirect(const rpatch_t *patch,
     int yl = (topscreen + FRACUNIT - 1) >> FRACBITS;
     int yh = (bottomscreen - 1) >> FRACBITS;
 
-    if (yh >= mfloorclip[x])
-      yh = mfloorclip[x] - 1;
-    if (yl <= mceilingclip[x])
-      yl = mceilingclip[x] + 1;
-    /* mceilingclip's default sentinel is -1, so the clamp above can leave yl
-     * negative for a sprite whose top projects above the viewport (e.g. a tall
-     * or oversized sprite).  The destination pointer and run length below are
-     * derived from yl, so a negative yl writes the column into memory before
-     * the surface -- a torn strip of framebuffer garbage.  The canonical
-     * R_DrawMaskedColumn path relies on the column drawer clamping this; the
-     * direct path inlines the write, so clamp here too.  frac is recomputed
-     * from the clamped yl below, keeping the texture sample aligned. */
-    if (yl < 0)
-      yl = 0;
+    if (yh > lowest)
+      yh = lowest;
+    if (yl < highest)
+      yl = highest;
 
     if (yl <= yh && yh < viewheight)
     {
       const uint8_t *source = column->pixels + post->topdelta;
       fixed_t frac = (dcvars->texturemid - (post->topdelta << FRACBITS))
                    + (yl - centery) * iscale;
-      uint16_t *dest   = drawvars.short_topleft
-                       + yl * SURFACE_SHORT_PITCH + x;
-      uint32_t *destTC = ((uint32_t *)drawvars.int_topleft)
-                       + yl * SURFACE_SHORT_PITCH + x;
+      const int at     = yl * SURFACE_SHORT_PITCH + x;
+      uint16_t *dest   = tc ? NULL : drawvars.short_topleft + at;
+      uint32_t *destTC = tc ? (uint32_t *)drawvars.int_topleft + at : NULL;
       int count = yh - yl + 1;
       /* iscale (= FRACUNIT/scale) is always positive, so frac is monotonic
        * over the run: if the first and last texel indices both fall inside
@@ -1235,10 +1231,7 @@ static void R_DrawVisSprite(vissprite_t *vis, int x1, int x2)
                             : R_ComposedColormapTC(dcvars.colormap));
       uint16_t tinted_lut[256];
       uint32_t tinted_lutTC[256];
-      /* the table below is not the colormap's own: no column may go through
-       * the batcher, which draws with that */
       int tinted = (vis->tint_r | vis->tint_g | vis->tint_b) != 0;
-      int own_lut = tinted;
 
       if (xlat)
       {
@@ -1251,13 +1244,11 @@ static void R_DrawVisSprite(vissprite_t *vis, int x1, int x2)
                tinted_lut[i] = lut[xlat[i]];
          lut = tc ? NULL : tinted_lut;
          lutTC = tc ? tinted_lutTC : NULL;
-         own_lut = 1;
       }
 
-      /* Coloured light: tint the composed LUT once for the whole sprite, then
-       * route every column through the direct writer so only opaque texels
-       * (which index the LUT) get the colour and transparent posts are left
-       * alone.  White/unlit sprites keep the existing direct/batched split. */
+      /* Coloured light: tint the composed LUT once for the whole sprite; only
+       * opaque texels (which index it) get the colour, and transparent posts
+       * are left alone. */
       /* HDR10: a self-illuminated sprite -- muzzle flash, plasma, rocket,
        * explosion, powerup -- is exactly the content that should sit above
        * SDR white, so boost its colour table once for the whole sprite. */
@@ -1273,7 +1264,6 @@ static void R_DrawVisSprite(vissprite_t *vis, int x1, int x2)
              |  (uint32_t)vid_pq_boost[ px        & 1023];
          }
          lutTC = tinted_lutTC;
-         own_lut = 1;
       }
       else if (tinted)
       {
@@ -1301,48 +1291,18 @@ static void R_DrawVisSprite(vissprite_t *vis, int x1, int x2)
        * declines falls through here unchanged. */
       if (!R_DrawSpriteMagnified(patch, &dcvars, vis, frac, lut, lutTC))
       {
+        /* The temp-buffer batcher writes every pixel twice (colfunc, then the
+         * flush), sets up more for each column than the short ones of a
+         * crowd have pixels, and flushes at each post of a column with
+         * several; the tall ones of a close sprite pay for the second pass.
+         * So all go to the single-pass writer.  Output is bit-identical. */
         for (dcvars.x=vis->x1 ; dcvars.x<=vis->x2 ; dcvars.x++, frac += vis->xiscale)
         {
-          const rcolumn_t *column;
-
           texturecolumn = frac>>FRACBITS;
-          column = R_GetPatchColumnClamped(patch, texturecolumn);
-
-          /* Single-post columns batch well in the temp machinery (four
-           * adjacent columns flush as 4-wide rows); a column's second
-           * post fails the batcher's x-continuity test and forces a
-           * flush per post, so multi-post columns go direct.  The two
-           * paths never touch the same pixels -- columns are disjoint
-           * in x -- so they interleave safely within a sprite. */
-          /* Tall columns: the temp-buffer batcher writes every pixel twice
-           * (colfunc -> short_tempbuf, then R_FlushWhole16 -> framebuffer),
-           * which the 4-wide flush only amortises for short runs.  A close
-           * sprite's columns are hundreds of pixels tall, so the second pass
-           * dominates; send those straight to the single-pass direct writer.
-           * Multi-post columns already go direct (the batcher flushes per
-           * post for them).  Output is bit-identical either way.  The height
-           * test is overflow-safe: spryscale>>8 keeps the product well within
-           * 32 bits for any realistic scale/post length. */
-          if (own_lut || column->numPosts > 1 ||
-              (column->numPosts == 1 &&
-               (((spryscale >> 8) * column->posts[0].length) >> (FRACBITS - 8))
-                 >= DIRECT_COLUMN_MINPX))
-          {
-            dcvars.texheight = patch->height;
-            R_DrawMaskedColumnDirect(patch, &dcvars, column, lut, lutTC);
-          }
-          else
-          {
-            dcvars.texu = frac;
-            R_DrawMaskedColumn(
-              patch,
-              colfunc,
-              &dcvars,
-              column,
-              R_GetPatchColumnClamped(patch, texturecolumn-1),
-              R_GetPatchColumnClamped(patch, texturecolumn+1)
-            );
-          }
+          R_DrawMaskedColumnDirect(patch, &dcvars,
+              &patch->columns[texturecolumn < 0 ? 0
+                 : texturecolumn >= patch->width ? patch->width - 1 : texturecolumn],
+              lut, lutTC);
         }
       }
     }
@@ -1619,7 +1579,7 @@ static void R_ProjectSprite (mobj_t* thing, int lightlevel)
       return;
 
    {
-      const rpatch_t* patch = R_CachePatchNum(lump+firstspritelump);
+      const rpatch_t* patch = R_PeekPatchNum(lump+firstspritelump);
 
       /* calculate edges of the shape
        * cph 2003/08/1 - fraggle points out that this offset must be flipped
@@ -1636,7 +1596,6 @@ static void R_ProjectSprite (mobj_t* thing, int lightlevel)
 
       gzt = fz + (patch->topoffset * FRACUNIT);
       width = patch->width;
-      R_UnlockPatchNum(lump+firstspritelump);
    }
 
    // off the side?
@@ -2075,9 +2034,7 @@ static void R_DrawSprite (vissprite_t* spr)
    int     r2;
    fixed_t scale;
    fixed_t lowscale;
-
-   for (x = spr->x1 ; x<=spr->x2 ; x++)
-      clipbot[x] = cliptop[x] = -2;
+   dbool clipped = FALSE;      /* whether clipbot and cliptop are in use */
 
    // Scan drawsegs from end to start for obscuring segs.
    // The first drawseg that has a greater scale is the clip seg.
@@ -2136,6 +2093,13 @@ static void R_DrawSprite (vissprite_t* spr)
          // clip this piece of the sprite
          // killough 3/27/98: optimized and made much shorter
 
+         if (!clipped)
+         {
+            for (x = spr->x1 ; x<=spr->x2 ; x++)
+               clipbot[x] = cliptop[x] = -2;
+            clipped = TRUE;
+         }
+
          if (ds->silhouette&SIL_BOTTOM && spr->gz < ds->bsilheight) //bottom sil
             for (x=r1 ; x<=r2 ; x++)
                if (clipbot[x] == -2)
@@ -2159,6 +2123,12 @@ static void R_DrawSprite (vissprite_t* spr)
    {
       fixed_t h,mh;
       int phs = viewplayer->mo->subsector->sector->heightsec;
+      if (!clipped)
+      {
+         for (x = spr->x1 ; x<=spr->x2 ; x++)
+            clipbot[x] = cliptop[x] = -2;
+         clipped = TRUE;
+      }
       if ((mh = sectors[spr->heightsec].floorheight) > spr->gz &&
             (h = centeryfrac - FixedMul(mh-=viewz, spr->scale)) >= 0 &&
             (h >>= FRACBITS) < viewheight) {
@@ -2195,16 +2165,24 @@ static void R_DrawSprite (vissprite_t* spr)
    // all clipping has been performed, so draw the sprite
    // check for unclipped columns
 
-   for (x = spr->x1 ; x<=spr->x2 ; x++) {
-      if (clipbot[x] == -2)
-         clipbot[x] = viewheight;
+   if (clipped)
+   {
+      for (x = spr->x1 ; x<=spr->x2 ; x++) {
+         if (clipbot[x] == -2)
+            clipbot[x] = viewheight;
 
-      if (cliptop[x] == -2)
-         cliptop[x] = -1;
+         if (cliptop[x] == -2)
+            cliptop[x] = -1;
+      }
+
+      mfloorclip = clipbot;
+      mceilingclip = cliptop;
    }
-
-   mfloorclip = clipbot;
-   mceilingclip = cliptop;
+   else
+   {
+      mfloorclip = screenheightarray;
+      mceilingclip = negonearray;
+   }
    R_DrawVisSprite (spr, spr->x1, spr->x2);
 }
 

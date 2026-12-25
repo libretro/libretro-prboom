@@ -77,6 +77,7 @@ typedef struct {
 
 
 const rpatch_t *R_CachePatchNum(int id);
+const rpatch_t *R_PeekPatchNum(int id);
 void R_UnlockPatchNum(int id);
 #define R_CachePatchName(name) R_CachePatchNum(W_GetNumForName(name))
 #define R_UnlockPatchName(name) R_UnlockPatchNum(W_GetNumForName(name))

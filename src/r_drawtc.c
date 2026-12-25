@@ -358,9 +358,11 @@ static void R_InitTransStateTC(void)
  * change.  Restricted to point sampling with a single colormap: the
  * filtered (Linear/Rounded UV) and dithered (LinearZ) paths blend several
  * palette weights / two colormaps per pixel and cannot use one table. */
-static const lighttable_t *tc_composed_cm  = NULL;
-static unsigned      tc_composed_pal = 0;
-static uint32_t            tc_composed_lut[256];
+/* one for each light level, as in r_draw.c */
+#define COMPOSED_SLOTS 32
+static const lighttable_t *tc_composed_cm[COMPOSED_SLOTS];
+static unsigned            tc_composed_pal[COMPOSED_SLOTS];
+static uint32_t            tc_composed_lut[COMPOSED_SLOTS][256];
 
 /* Worker-private composed-table caches; see R_ScratchComposedColormap. */
 const uint32_t *R_ScratchComposedColormapTC(wallscratch_t *ws,
@@ -399,15 +401,17 @@ const uint32_t *R_ScratchComposedPaletteTC(wallscratch_t *ws)
 
 static INLINE const uint32_t *R_GetComposedColormapTC(const lighttable_t *colormap)
 {
-   if (colormap != tc_composed_cm || V_PaletteSerial != tc_composed_pal)
+   unsigned  slot = (unsigned)((size_t)colormap >> 8) % COMPOSED_SLOTS;
+   uint32_t *lut  = tc_composed_lut[slot];
+   if (colormap != tc_composed_cm[slot] || V_PaletteSerial != tc_composed_pal[slot])
    {
       int i;
       for (i = 0; i < 256; i++)
-         tc_composed_lut[i] = V_PaletteTC[ colormap[i]*64 + (64-1) ];
-      tc_composed_cm  = colormap;
-      tc_composed_pal = V_PaletteSerial;
+         lut[i] = V_PaletteTC[ colormap[i]*64 + (64-1) ];
+      tc_composed_cm[slot]  = colormap;
+      tc_composed_pal[slot] = V_PaletteSerial;
    }
-   return tc_composed_lut;
+   return lut;
 }
 
 /* No-colormap variant for the patch/HUD/UI point column
@@ -437,6 +441,7 @@ static INLINE const uint32_t *R_GetComposedPaletteTC(void)
 void R_ResetComposedPaletteTC(void)
 {
    tc_composed_nolight_pal = 0;
+   memset(tc_composed_pal, 0, sizeof(tc_composed_pal));
 }
 
 
@@ -914,8 +919,8 @@ static void R_DrawColumnTC_PointUV_PointZ(draw_column_vars_t *dcvars)
        * the distance light and is drawn through the undimmed base map
        * (fullcolormap, band 0).  fullcolormap's composed table is snapshot
        * into a column-local array first, because the shared tc_composed_lut
-       * cache holds a single entry -- fetching the distance `lut` would
-       * otherwise evict it.  Kept as one general loop (handles every
+       * slot may be the one the distance `lut` wants, and would then be
+       * lost.  Kept as one general loop (handles every
        * texheight); the SIMD select lands in a later step. */
       if (dcvars->brightmask)
       {
@@ -5683,8 +5688,8 @@ static void R_DrawSpanTC_PointUV_PointZ(draw_span_vars_t *dsvars)
    /* Brightmap path: where the 64x64 row-major mask is set, the texel is
     * drawn through the undimmed base map (fullcolormap) instead of the
     * distance-lit table.  fullcolormap's composed table is snapshot into
-    * a local first (the shared tc_composed_lut cache is single-entry, so
-    * fetching the distance `lut` would evict it).  Kept scalar; the SIMD
+    * a local first (fetching the distance `lut` may build that one in the
+    * same slot of tc_composed_lut).  Kept scalar; the SIMD
     * select lands in a later step.  NULL mask -> the vectorised path
     * below runs unchanged. */
    if (dsvars->brightmask)

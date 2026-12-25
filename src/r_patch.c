@@ -817,6 +817,17 @@ static void createTextureCompositePatch(int id) {
 }
 
 //---------------------------------------------------------------------------
+/* A patch to look at and not to keep: it is not locked, so the next thing
+ * allocated may take its pixels.  Its sizes stay. */
+const rpatch_t *R_PeekPatchNum(int id)
+{
+  if (id < 0 || !patches)
+    return R_CachePatchNum(id);   /* which says what is wrong */
+  if (!patches[id].data)
+    createPatch(id);
+  return &patches[id];
+}
+
 const rpatch_t *R_CachePatchNum(int id) {
   const int locks = 1;
 

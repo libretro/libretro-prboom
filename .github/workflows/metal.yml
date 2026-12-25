@@ -51,6 +51,12 @@ jobs:
             echo "::warning::no Metal device on this runner; nothing was drawn"
             exit 0
           fi
+          # What went wrong, where it is read without the log: the end of
+          # the output as an annotation on the run's page.
+          if [ "$rc" != 0 ]; then
+            echo "::error title=check-metal-mac::$(tail -n 40 check-metal-mac.txt | cut -c1-240 \
+              | sed 's/%/%25/g' | awk '{ printf "%s%%0A", $0 }')"
+          fi
           exit "$rc"
 
       - name: Keep the frames

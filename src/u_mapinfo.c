@@ -48,6 +48,8 @@ static void FreeMap(mapentry_t *mape)
   if (mape->intertext) free(mape->intertext);
   if (mape->intertextsecret) free(mape->intertextsecret);
   mape->mapname = NULL;
+  free(mape->bossactions);
+  mape->bossactions = NULL;
 }
 
 static void ReplaceString(char **pptr, const char *newstring)

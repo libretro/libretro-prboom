@@ -292,13 +292,16 @@ static int write_room_wad(const char *path)
 {
    static const short vx[4][2] = { { 0, 0 }, { 0, 256 }, { 256, 256 }, { 256, 0 } };
    static const int angle[4] = { 0x4000, 0, 0xC000, 0x8000 };
-   static const char *const names[11] = { "E1M1", "THINGS", "LINEDEFS",
+   static const char *const names[12] = { "E1M1", "THINGS", "LINEDEFS",
       "SIDEDEFS", "VERTEXES", "SEGS", "SSECTORS", "NODES", "SECTORS",
-      "REJECT", "BLOCKMAP" };
+      "REJECT", "BLOCKMAP", "UMAPINFO" };
+   /* what a map entry owns is to be given back with it */
+   static const char info[] =
+      "map E1M1 { levelname = \"Room\" bossaction = BaronOfHell, 23, 666 }\n";
    unsigned char things[10], lines[56], sides[120], verts[16], segs[48],
                  ssect[4], sector[26], reject[1];
-   const unsigned char *data[11];
-   unsigned long len[11], off = 12;
+   const unsigned char *data[12];
+   unsigned long len[12], off = 12;
    FILE *o;
    int i;
 
@@ -332,17 +335,18 @@ static int write_room_wad(const char *path)
    data[3] = sides;  len[3] = sizeof(sides);  data[4] = verts;  len[4] = sizeof(verts);
    data[5] = segs;   len[5] = sizeof(segs);   data[6] = ssect;  len[6] = sizeof(ssect);
    data[8] = sector; len[8] = sizeof(sector); data[9] = reject; len[9] = sizeof(reject);
+   data[11] = (const unsigned char *)info; len[11] = sizeof(info) - 1;
    if (!(o = fopen(path, "wb")))
       return 0;
-   for (i = 0; i < 11; i++)
+   for (i = 0; i < 12; i++)
       off += len[i];
    fwrite("PWAD", 1, 4, o);
-   put32(o, 11);
+   put32(o, 12);
    put32(o, off);
-   for (i = 0; i < 11; i++)
+   for (i = 0; i < 12; i++)
       if (len[i])
          fwrite(data[i], 1, len[i], o);
-   for (off = 12, i = 0; i < 11; off += len[i++])
+   for (off = 12, i = 0; i < 12; off += len[i++])
    {
       char name[8];
       memset(name, 0, sizeof(name));

@@ -67,7 +67,12 @@ def take_apart(lib, path):
     length = struct.unpack_from("<I", lib, entries + 4)[0]
     entry  = tags(lib[entries + 8:entries + 4 + length])
     offsets = struct.unpack("<3Q", entry[b"OFFT"])
-    bitcode = lib[code + offsets[2]:code + code_size]
+    if b"MDSZ" not in entry:
+        fail(path + ": no size of the bitcode (MDSZ)")
+    length  = struct.unpack("<Q", entry[b"MDSZ"])[0]
+    bitcode = lib[code + offsets[2]:code + offsets[2] + length]
+    if code + offsets[2] + length > size:
+        fail(path + ": the bitcode runs past the library")
     if hashlib.sha256(bitcode).digest() != entry[b"HASH"]:
         fail(path + ": the bitcode is not what its hash says")
     return entry[b"NAME"].rstrip(b"\0").decode(), entry[b"TYPE"][0], bitcode

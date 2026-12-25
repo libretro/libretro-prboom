@@ -831,7 +831,8 @@ def sized(data, itself=0):
 
 def metallib(functions, platform):
     """functions: (name, 0 for vertex or 1 for fragment, vertex attributes,
-    bitcode)"""
+    bitcode). An entry has the tags Apple's metallib writes, in its order:
+    MDSZ is the size of the function's bitcode."""
     entries = public = private = code = b""
     for name, stage, attributes, blob in functions:
         infos = b""
@@ -845,6 +846,7 @@ def metallib(functions, platform):
         entries += sized(tag(b"NAME", name.encode() + b"\0")
             + tag(b"TYPE", bytes([stage]))
             + tag(b"HASH", hashlib.sha256(blob).digest())
+            + tag(b"MDSZ", struct.pack("<Q", len(blob)))
             + tag(b"OFFT", struct.pack("<3Q", len(public), len(private),
                                        len(code)))
             + tag(b"VERS", struct.pack("<4H", 1, 8, 1, 1)) + b"ENDT", 4)

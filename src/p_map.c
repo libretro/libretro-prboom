@@ -63,6 +63,8 @@ extern mobjtype_t PuffType;   /* puff actor the next hitscan/melee spawns */
 #endif
 
 static mobj_t    *tmthing;
+subsector_t *found_subsector;
+fixed_t found_x, found_y;
 mobj_t *ffloor_clip_thing;   /* p_maputl's 3D-floor opening clip context */
 
 /* Raven (Hexen/Heretic): the most recent thing that blocked a move -- read
@@ -1279,6 +1281,9 @@ dbool P_CheckPosition (mobj_t* thing,fixed_t x,fixed_t y)
   tmbbox[BOXLEFT] = x - tmthing->radius;
 
   newsubsec = R_PointInSubsector (x,y);
+  found_subsector = newsubsec;
+  found_x = x;
+  found_y = y;
   floorline = blockline = ceilingline = NULL; // killough 8/1/98
 
   // Whether object can get out of a sticky situation:
@@ -1321,10 +1326,29 @@ dbool P_CheckPosition (mobj_t* thing,fixed_t x,fixed_t y)
 
   BlockingMobj = NULL;
 
+  if (xl < 0)
+    xl = 0;
+  if (yl < 0)
+    yl = 0;
+  if (xh >= bmapwidth)
+    xh = bmapwidth - 1;
+  if (yh >= bmapheight)
+    yh = bmapheight - 1;
   for (bx=xl ; bx<=xh ; bx++)
     for (by=yl ; by<=yh ; by++)
-      if (!P_BlockThingsIterator(bx,by,PIT_CheckThing))
-        return FALSE;
+      {
+        mobj_t *mo;
+        /* PIT_CheckThing's own test of the distance, done here first: in
+         * a crowd nearly everything is out of reach.  What it does to a
+         * thing can move tmthing and tmx. */
+        for (mo = blocklinks[by*bmapwidth+bx]; mo; mo = mo->bnext)
+          {
+            fixed_t reach = mo->radius + tmthing->radius;
+            if (D_abs(mo->x - tmx) < reach && D_abs(mo->y - tmy) < reach
+                && !PIT_CheckThing(mo))
+              return FALSE;
+          }
+      }
 
   // check lines
 
@@ -3250,7 +3274,7 @@ dbool P_CheckSector(sector_t* sector,dbool crunch)
 
 #include "z_bmalloc.h"
 
-IMPLEMENT_BLOCK_MEMORY_ALLOC_ZONE(secnodezone, sizeof(msecnode_t), PU_LEVEL, 32, "SecNodes");
+IMPLEMENT_BLOCK_MEMORY_ALLOC_ZONE(secnodezone, sizeof(msecnode_t), PU_LEVEL, 256, "SecNodes");
 
 static INLINE msecnode_t* P_GetSecnode(void)
 {
@@ -3509,9 +3533,11 @@ void P_CreateSecNodeList(mobj_t* thing,fixed_t x,fixed_t y)
  * Must clear tmthing at tic end, as it might contain a pointer to a removed thinker, or the level might have ended/been ended and we clear the objects it was pointing too. Hopefully we don't need to carry this between tics for sync. */
 void P_MapStart(void) {
 	if (tmthing) I_Error("P_MapStart: tmthing set!");
+	found_subsector = NULL;
 }
 void P_MapEnd(void) {
 	tmthing = ffloor_clip_thing = NULL;
+	found_subsector = NULL;
 }
 
 // e6y

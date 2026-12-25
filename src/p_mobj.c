@@ -208,30 +208,10 @@ dbool P_SetMobjState(mobj_t* mobj,statenum_t state)
 {
   state_t*  st;
 
-  // killough 4/9/98: remember states seen, to detect cycles:
-  // DSDHacked: these are sized to the (growable) state count rather than
-  // the fixed vanilla NUMSTATES.
-  static statenum_t *seenstate_tab = NULL;    // fast transition table
-  static int seenstate_size = 0;
-  statenum_t *seenstate;                      // pointer to table
-  statenum_t *tempstate = NULL;               // for use with recursion
-  static int recursion;                       // detects recursion
-  statenum_t i = state;                       // initial state
-  dbool ret = TRUE;                         // return value
-
-  if (seenstate_size < num_states)
-    {
-      seenstate_tab = realloc(seenstate_tab, num_states * sizeof(*seenstate_tab));
-      memset(seenstate_tab, 0, num_states * sizeof(*seenstate_tab));
-      seenstate_size = num_states;
-    }
-  seenstate = seenstate_tab;
-
-  if (recursion++)                            // if recursion detected,
-    {
-      tempstate = calloc(num_states, sizeof(*tempstate));
-      seenstate = tempstate;                  // use a private cleared table
-    }
+  statenum_t first = state;                   /* initial state */
+  int steps = 0;                              /* states gone through */
+  dbool seen = FALSE;                         /* back at one of them */
+  dbool ret = TRUE;                           /* return value */
 
   do
     {
@@ -245,7 +225,7 @@ dbool P_SetMobjState(mobj_t* mobj,statenum_t state)
 
     /* DSDHacked: nextstate comes from editable frame data and may point
      * outside the (grown) state table or be negative.  Indexing states[]
-     * and seenstate[] with it would read/write out of bounds, so treat an
+     * with it would read/write out of bounds, so treat an
      * invalid state like S_NULL: stop the actor rather than crash. */
     if ((unsigned)state >= (unsigned)num_states)
       {
@@ -275,20 +255,23 @@ dbool P_SetMobjState(mobj_t* mobj,statenum_t state)
         P_PersistentDebrisActive())
       P_PinDebris(mobj);
 
-    seenstate[state] = 1 + st->nextstate;   // killough 4/9/98
-
     state = st->nextstate;
-    } while (!mobj->tics && !seenstate[state]);   // killough 4/9/98
+    steps++;
+
+    /* killough 4/9/98: detect cycles.  What was gone through is the chain
+     * from the first state on, so it is looked up there and needs no table
+     * of its own, however deep the actions call back in here. */
+    if (!mobj->tics)
+      {
+      statenum_t was = first;
+      int i;
+      for (i = 0; i < steps && !seen; i++, was = states[was].nextstate)
+        seen = was == state;
+      }
+    } while (!mobj->tics && !seen);
 
   if (ret && !mobj->tics)  // killough 4/9/98: detect state cycles
     doom_printf("Warning: State Cycle Detected");
-
-  if (!--recursion)
-    for (;(state=seenstate[i]);i=state-1)
-      seenstate[i] = 0;  // killough 4/9/98: erase memory of states
-
-  if (tempstate)
-    free(tempstate);     // DSDHacked: release the recursion-private table
 
   return ret;
 }
@@ -1387,6 +1370,8 @@ static void P_NightmareRespawn(mobj_t* mobj)
 
   /* killough 11/98: transfer friendliness from deceased */
   mo->flags = (mo->flags & ~MF_FRIEND) | (mobj->flags & MF_FRIEND);
+  if (mo->flags & MF_FRIEND)
+    stray_friends = TRUE;
 
   mo->reactiontime = 18;
 

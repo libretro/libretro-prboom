@@ -46,6 +46,9 @@ int leveltime;
 
 static dbool   newthinkerpresent;
 
+thinker_t *hurt_run;
+dbool stray_friends;
+
 //
 // THINKERS
 // All thinkers should be allocated by Z_Malloc
@@ -74,6 +77,8 @@ void P_InitThinkers(void)
       thinkerclasscap[i].cprev = thinkerclasscap[i].cnext = &thinkerclasscap[i];
 
    thinkercap.prev = thinkercap.next  = &thinkercap;
+   P_ForgetHurtRun();
+   stray_friends = FALSE;
 }
 
 /* P_DeinitThinkers
@@ -93,6 +98,19 @@ void P_InitThinkers(void)
 void P_DeinitThinkers(void)
 {
    memset(thinkerclasscap, 0, sizeof(thinkerclasscap));
+   P_ForgetHurtRun();
+}
+
+void P_ForgetHurtRun(void)
+{
+   hurt_run = &thinkerclasscap[th_enemies];
+}
+
+void P_UnlinkThinkerClass(thinker_t *thinker)
+{
+   if (thinker == hurt_run)
+      hurt_run = thinker->cprev;
+   (thinker->cnext->cprev = thinker->cprev)->cnext = thinker->cnext;
 }
 
 //
@@ -115,11 +133,9 @@ void P_UpdateThinker(thinker_t *thinker)
     ((mobj_t *) thinker)->flags & MF_FRIEND ?
     th_friends : th_enemies : th_misc;
 
-  {
-    /* Remove from current thread, if in one */
-    if ((th = thinker->cnext)!= NULL)
-      (th->cprev = thinker->cprev)->cnext = th;
-  }
+  /* Remove from current thread, if in one */
+  if (thinker->cnext)
+    P_UnlinkThinkerClass(thinker);
 
   // Add to appropriate thread
   th = &thinkerclasscap[class];
@@ -177,7 +193,7 @@ static thinker_t *currentthinker;
 void P_RemoveThinkerDelayed(thinker_t *thinker)
 {
    thinker_t *next = NULL;
-   thinker_t *th   = NULL;
+
       if (thinker->references)
          return;
 
@@ -190,8 +206,7 @@ void P_RemoveThinkerDelayed(thinker_t *thinker)
    (next->prev = currentthinker = thinker->prev)->next = next;
 
    /* Remove from current thinker class list */
-   th = thinker->cnext;
-   (th->cprev = thinker->cprev)->cnext = th;
+   P_UnlinkThinkerClass(thinker);
    Z_Free(thinker);
 }
 
@@ -278,7 +293,9 @@ static void P_RunThinkers (void)
        currentthinker != &thinkercap;
        currentthinker = currentthinker->next)
   {
-    if (newthinkerpresent)
+    /* a thing moves no part of the map */
+    if (newthinkerpresent
+        && currentthinker->function.arg1 != (void (*)(void *))P_MobjThinker)
       R_ActivateThinkerInterpolations(currentthinker);
     if (currentthinker->function.arg1)
       currentthinker->function.arg1(currentthinker);

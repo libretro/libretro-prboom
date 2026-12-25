@@ -36,80 +36,32 @@
 #include "doomtype.h"
 #include "z_zone.h"
 #include "z_bmalloc.h"
-#include "lprintf.h"
 
-typedef struct bmalpool_s {
-  struct bmalpool_s *nextpool;
-  size_t             blocks;
-  uint8_t            used[0];
-} bmalpool_t;
-
-static INLINE void* getelem(bmalpool_t *p, size_t size, size_t n)
-{
-  return (((uint8_t*)p) + sizeof(bmalpool_t) + sizeof(uint8_t)*(p->blocks) + size*n);
-}
-
-static INLINE int iselem(const bmalpool_t *pool, size_t size, const void* p)
-{
-  // CPhipps - need portable # of bytes between pointers
-  int dif = (const char*)p - (const char*)pool;
-
-  dif -= sizeof(bmalpool_t);
-  dif -= pool->blocks;
-  if (dif<0) return -1;
-  dif /= size;
-  return (((size_t)dif >= pool->blocks) ? -1 : dif);
-}
-
-enum { unused_block = 0, used_block = 1};
+/* The unused blocks of every pool are one list, each holding the address of
+ * the next, so taking one and giving one back cost the same however many
+ * are in use.  A pool goes with its zone's tag. */
 
 void* Z_BMalloc(struct block_memory_alloc_s *pzone)
 {
-   register bmalpool_t **pool = (bmalpool_t **)&(pzone->firstpool);
-   while (*pool != NULL)
-   {
-      uint8_t *p = memchr((*pool)->used, unused_block, (*pool)->blocks); // Scan for unused marker
-      if (p) {
-         int n = p - (*pool)->used;
-         (*pool)->used[n] = used_block;
-         return getelem(*pool, pzone->size, n);
-      } else
-         pool = &((*pool)->nextpool);
-   }
+  void *p = pzone->unused;
 
-   {
-      // Nothing available, must allocate a new pool
-      bmalpool_t *newpool;
+  if (!p)
+  {
+    uint8_t *block = (uint8_t *)Z_Malloc(pzone->size * pzone->perpool,
+        pzone->tag, NULL);
+    size_t i;
 
-      // CPhipps: Allocate new memory, initialised to 0
-
-      *pool = newpool = Z_Calloc(sizeof(*newpool) + (sizeof(uint8_t) + pzone->size)*(pzone->perpool),
-            1,  pzone->tag, NULL);
-      newpool->nextpool = NULL; // NULL = (void*)0 so this is redundant
-
-      // Return element 0 from this pool to satisfy the request
-      newpool->used[0] = used_block;
-      newpool->blocks = pzone->perpool;
-      return getelem(newpool, pzone->size, 0);
-   }
+    p = block;
+    /* the lowest is handed out first */
+    for (i = 0; i < pzone->perpool; i++, block += pzone->size)
+      *(void **)block = i + 1 < pzone->perpool ? block + pzone->size : NULL;
+  }
+  pzone->unused = *(void **)p;
+  return p;
 }
 
 void Z_BFree(struct block_memory_alloc_s *pzone, void* p)
 {
-  register bmalpool_t **pool = (bmalpool_t**)&(pzone->firstpool);
-
-  while (*pool != NULL) {
-    int n = iselem(*pool, pzone->size, p);
-    if (n >= 0) {
-      (*pool)->used[n] = unused_block;
-      if (memchr(((*pool)->used), used_block, (*pool)->blocks) == NULL) {
-  // Block is all unused, can be freed
-  bmalpool_t *oldpool = *pool;
-  *pool = (*pool)->nextpool;
-  Z_Free(oldpool);
-      }
-      return;
-    } else pool = &((*pool)->nextpool);
-  }
-  I_Error("Z_BFree: Free not in zone %s", pzone->desc);
+  *(void **)p   = pzone->unused;
+  pzone->unused = p;
 }

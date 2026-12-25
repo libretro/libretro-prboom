@@ -2604,6 +2604,8 @@ void P_DamageMobj(mobj_t *target,mobj_t *inflictor, mobj_t *source, int damage)
 
   // do the damage
   target->health -= damage;
+  if (damage < 0)   /* a patch can have an attack that heals */
+    P_ForgetHurtRun();
   if (target->health <= 0)
     {
       /* Raven: mark fire and ice kills on the victim so P_KillMobj plays
@@ -2669,8 +2671,7 @@ void P_DamageMobj(mobj_t *target,mobj_t *inflictor, mobj_t *source, int damage)
   {
     thinker_t *cap = &thinkerclasscap[target->flags & MF_FRIEND ?
              th_friends : th_enemies];
-    (target->thinker.cprev->cnext = target->thinker.cnext)->cprev =
-      target->thinker.cprev;
+    P_UnlinkThinkerClass(&target->thinker);
     (target->thinker.cnext = cap->cnext)->cprev = &target->thinker;
     (target->thinker.cprev = cap)->cnext = &target->thinker;
   }

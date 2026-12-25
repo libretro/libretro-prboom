@@ -98,6 +98,11 @@ extern line_t *ceilingline;
 extern line_t *floorline;      // killough 8/23/98
 extern mobj_t *linetarget;     // who got hit (or NULL)
 extern mobj_t *BlockingMobj;     /* Raven: last thing that blocked a move */
+
+/* the subsector P_CheckPosition last found and the point it is for, so
+ * that a thing moved there is not looked up again; none between tics */
+extern subsector_t *found_subsector;
+extern fixed_t found_x, found_y;
 extern msecnode_t *sector_list;                             // phares 3/16/98
 extern fixed_t tmbbox[4];         // phares 3/20/98
 extern line_t *blockline;   // killough 8/11/98

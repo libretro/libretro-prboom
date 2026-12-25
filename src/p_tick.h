@@ -49,6 +49,19 @@ void P_UpdateThinker(thinker_t *thinker);   // killough 8/29/98
 
 void P_SetTarget(mobj_t **mo, mobj_t *target);   // killough 11/98
 
+/* What a monster looking for a friend to help (P_HelpFriend) knows of the
+ * enemies' list: from its head up to and with hurt_run, everyone is below
+ * half health.  The hurt go to the head and the dead stay there, so in a
+ * big fight this run is long and every monster would walk it. */
+extern thinker_t *hurt_run;
+/* one of the list may have got health back */
+void P_ForgetHurtRun(void);
+/* a monster changed sides and stayed in the old side's list */
+extern dbool stray_friends;
+
+/* Takes a thinker out of its class's list. */
+void P_UnlinkThinkerClass(thinker_t *thinker);
+
 /* killough 8/29/98: threads of thinkers, for more efficient searches
  * cph 2002/01/13: for consistency with the main thinker list, keep objects
  * pending deletion on a class list too

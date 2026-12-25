@@ -357,7 +357,9 @@ void P_UnsetThingPosition (mobj_t *thing)
 
 void P_SetThingPosition(mobj_t *thing)
 {                                                      // link into subsector
-  subsector_t *ss = thing->subsector = R_PointInSubsector(thing->x, thing->y);
+  subsector_t *ss = thing->subsector =
+    found_subsector && found_x == thing->x && found_y == thing->y ?
+    found_subsector : R_PointInSubsector(thing->x, thing->y);
   if (!(thing->flags & MF_NOSECTOR))
     {
       // invisible things don't go into the sector links
@@ -769,9 +771,13 @@ dbool P_PathTraverse(fixed_t x1, fixed_t y1, fixed_t x2, fixed_t y2,
         if (!P_BlockLinesIterator(mapx, mapy,PIT_AddLineIntercepts))
           return FALSE; // early out
 
-      if (flags & PT_ADDTHINGS)
-        if (!P_BlockThingsIterator(mapx, mapy,PIT_AddThingIntercepts))
-          return FALSE; // early out
+      if (flags & PT_ADDTHINGS
+          && mapx >= 0 && mapy >= 0 && mapx < bmapwidth && mapy < bmapheight)
+        {
+          mobj_t *mobj;
+          for (mobj = blocklinks[mapy*bmapwidth+mapx]; mobj; mobj = mobj->bnext)
+            PIT_AddThingIntercepts(mobj);   /* never ends the trace */
+        }
 
       if (mapx == xt2 && mapy == yt2)
         break;

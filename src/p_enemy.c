@@ -774,7 +774,7 @@ static dbool   PIT_FindTarget(mobj_t *mo)
   {
     thinker_t *cap = &thinkerclasscap[mo->flags & MF_FRIEND ?
              th_friends : th_enemies];
-    (mo->thinker.cprev->cnext = mo->thinker.cnext)->cprev = mo->thinker.cprev;
+    P_UnlinkThinkerClass(&mo->thinker);
     (mo->thinker.cprev = cap->cprev)->cnext = &mo->thinker;
     (mo->thinker.cnext = cap)->cprev = &mo->thinker;
   }
@@ -888,6 +888,23 @@ static dbool   P_LookForPlayers(mobj_t *actor, dbool   allaround)
 // A marine's best friend :)  killough 7/18/98, 9/98
 //
 
+/* Whether a monster that is no friend has no monster to go after: none is
+ * alive on the players' side.  Their list holds a player too once he is
+ * hurt, and the dead, so it is looked through while it is short. */
+static dbool   P_NoFriends(void)
+{
+  const thinker_t *cap = &thinkerclasscap[th_friends], *th;
+  int n = 0;
+
+  if (raven || stray_friends || mobjinfo[MT_PLAYER].flags & MF_ISMONSTER)
+    return FALSE;
+  for (th = cap->cnext; th != cap; th = th->cnext)
+    if (++n > 8 || (((const mobj_t *) th)->flags & MF_ISMONSTER
+                    && ((const mobj_t *) th)->health > 0))
+      return FALSE;
+  return TRUE;
+}
+
 static dbool   P_LookForMonsters(mobj_t *actor, dbool   allaround)
 {
   thinker_t *cap, *th;
@@ -911,6 +928,14 @@ static dbool   P_LookForMonsters(mobj_t *actor, dbool   allaround)
   cap = &thinkerclasscap[actor->flags & MF_FRIEND ? th_enemies : th_friends];
 
   // Search for new enemy
+
+  if (cap->cnext != cap && !(actor->flags & MF_FRIEND) && P_NoFriends())
+    {
+      /* nobody in the blocks or the list is a target: what is left of the
+       * search is its random number */
+      P_Random(pr_friends);
+      return FALSE;
+    }
 
   if (cap->cnext != cap)        // Empty list? bail out early
     {
@@ -953,6 +978,7 @@ static dbool   P_LookForMonsters(mobj_t *actor, dbool   allaround)
         (cap->cnext->cprev = cap->cprev)->cnext = cap->cnext;
         (cap->cprev = th->cprev)->cnext = cap;
         (th->cprev = cap)->cnext = th;
+        P_ForgetHurtRun();
         break;
      }
     else
@@ -996,6 +1022,22 @@ static dbool   P_HelpFriend(mobj_t *actor)
 
   // Possibly help a friend under 50% health
   cap = &thinkerclasscap[actor->flags & MF_FRIEND ? th_friends : th_enemies];
+
+  /* With no monster on the player's side there is nobody a hurt one could
+   * be helped against: all that is left is who is hurt, and that is known
+   * for the run at the head of the list. */
+  if (!(actor->flags & MF_FRIEND) && P_NoFriends())
+    {
+      for (th = hurt_run->cnext; th != cap; th = th->cnext)
+        if (((mobj_t *) th)->health*2 < ((mobj_t *) th)->info->spawnhealth)
+          {
+            if (th->cprev == hurt_run)
+              hurt_run = th;
+          }
+        else if (P_Random(pr_helpfriend) < 180)
+          break;
+      return FALSE;
+    }
 
   for (th = cap->cnext; th != cap; th = th->cnext)
     if (((mobj_t *) th)->health*2 >= ((mobj_t *) th)->info->spawnhealth)
@@ -3433,6 +3475,8 @@ void A_AddFlags(mobj_t *actor)
     P_UnsetThingPosition(actor);
   actor->flags  |= flags;
   actor->flags2 |= flags2;
+  if (flags & MF_FRIEND)
+    stray_friends = TRUE;
   if (update_blockmap)
     P_SetThingPosition(actor);
 }

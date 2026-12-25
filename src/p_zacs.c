@@ -5543,6 +5543,8 @@ static void T_ZACSThinker(zacs_inst_t *inst)
         {
           case 0:
             mo->health = val;
+            P_ForgetHurtRun();
+            stray_friends = TRUE;
             if (mo->player)
               mo->player->health = val;
             break;

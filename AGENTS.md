@@ -276,6 +276,20 @@ current, in pixels, unjittered, and the jitter sequence is Halton (2,3)
 of 8 * (output / render)^2 steps, 8 to 64: what parallel-dc hands the
 same frontend.
 
+## Crowds (p_enemy.c, p_map.c, p_tick.c)
+
+A map can have ten thousand monsters awake (nuts.wad), so nothing a
+monster does each tic may walk a list that grows with how many there are.
+
+- **Faster is the same game.** The same random numbers in the same order,
+  the same thinker and list order, the same state byte for byte.
+- **A hurt monster stays hurt until told.** `hurt_run` (`p_tick.h`) marks
+  the run of monsters below half health at the head of the enemies' list,
+  which every awake monster would else walk. Code that gives a monster
+  health back without `P_UpdateThinker` calls `P_ForgetHurtRun`, code that
+  unlinks one from its class goes through `P_UnlinkThinkerClass`, and code
+  that makes one a friend without `P_UpdateThinker` sets `stray_friends`.
+
 ## Sound (libretro/libretro_sound.c, libretro/snd_mix.h)
 
 One frame of sound is mixed into one float accumulator and written once

@@ -116,10 +116,10 @@ static void video_refresh(const void *data, unsigned w, unsigned h, size_t pitch
    }
 }
 
-/* Write the first DEMO lump of an iwad out as a standalone .lmp, so the
+/* Write a DEMO lump of an iwad (which: DEMO1 and on) out as a standalone .lmp, so the
  * -playdemo content path gets driven as well as the title screen.  The
  * file lands beside the iwad, which is where the core looks for it. */
-static const char *make_demo(const char *iwad, char *out, size_t outlen)
+static const char *make_demo(const char *iwad, const char *which, char *out, size_t outlen)
 {
    FILE *f = fopen(iwad, "rb");
    unsigned char hdr[16], *dir, *lump;
@@ -146,7 +146,7 @@ static const char *make_demo(const char *iwad, char *out, size_t outlen)
       unsigned long pos, len;
       FILE *o;
 
-      if (memcmp(e + 8, "DEMO1", 5) != 0)
+      if (memcmp(e + 8, which, 5) != 0)
          continue;
       pos = e[0] | (e[1]<<8) | ((unsigned long)e[2]<<16) | ((unsigned long)e[3]<<24);
       len = e[4] | (e[5]<<8) | ((unsigned long)e[6]<<16) | ((unsigned long)e[7]<<24);
@@ -163,6 +163,7 @@ static const char *make_demo(const char *iwad, char *out, size_t outlen)
       { free(lump); break; }
       memcpy(out, iwad, dlen);
       strcpy(out + dlen, "demo1.lmp");
+      out[dlen + 4] = which[4];
 
       o = fopen(out, "wb");
       if (o)
@@ -735,7 +736,7 @@ int main(int argc, char **argv)
    struct retro_game_info info;
    int s, i, sessions = 3, runs = 12, demo = 0, alt = 0, failmode = 0, nodesmode = 0;
    int statemode = 0, reinit = 0, savemode = 0;
-   const char *altpath = NULL;
+   const char *altpath = NULL, *which_demo = "DEMO1";
    char demopath[1024];
    const char *content;
    void (*retro_init)(void);
@@ -756,7 +757,7 @@ int main(int argc, char **argv)
    if (argc < 3)
    {
       fprintf(stderr, "usage: %s core.so iwad.wad [sessions] [runs] "
-                      "[demo|alt|fail|nodes|state|reinit]\n",
+                      "[demo|alt|fail|nodes|state|reinit|savegame|coop]\n",
             argv[0]);
       return 2;
    }
@@ -785,6 +786,11 @@ int main(int argc, char **argv)
     * when done; a buffer freed with the wrong allocator aborts here
     * (glibc) or is reported (ASan). */
    if (argc > 5 && !strcmp(argv[5], "savegame")) savemode = 1;
+   /* Coop mode: DEMO3 played on its own.  Freedoom's is of three players,
+    * one of whom dies and starts again where another began, which took
+    * that other one's body away: the next monster to look for him
+    * crashed. */
+   if (argc > 5 && !strcmp(argv[5], "coop")) { demo = 1; which_demo = "DEMO3"; }
    /* alt alternates the iwad with a second content file, so consecutive
     * sessions build different lump tables.  argv[6] names that file; with
     * no argv[6] it is the DEMO1 lump extracted from the iwad, which
@@ -827,10 +833,10 @@ int main(int argc, char **argv)
    content = argv[2];
    if (demo)
    {
-      content = make_demo(argv[2], demopath, sizeof(demopath));
+      content = make_demo(argv[2], which_demo, demopath, sizeof(demopath));
       if (!content)
       {
-         fprintf(stderr, "could not extract a DEMO1 lump from %s\n", argv[2]);
+         fprintf(stderr, "could not extract a %s lump from %s\n", which_demo, argv[2]);
          return 2;
       }
       printf("content: %s (-playdemo path)\n", content);

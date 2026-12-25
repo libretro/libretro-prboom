@@ -1927,7 +1927,7 @@ void P_SpawnPlayer (int n, const mapthing_t* mthing)
   p = &players[n];
 
   if (p->playerstate == PST_REBORN)
-    G_PlayerReborn (mthing->type-1);
+    G_PlayerReborn (n);  /* mthing may be the start of another, who plays on */
 
   /* cph 2001/08/14 - use the options field of memorised player starts to
    * indicate whether the start really exists in the level.

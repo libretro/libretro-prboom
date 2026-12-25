@@ -63,6 +63,9 @@ REINITRUNS ?= 600
 # back from the menu; the load is done by run 470 and the game then has
 # to keep running.
 SAVERUNS ?= 600
+# The coop lane plays the iwad's DEMO3, in which a player starts again at
+# another's place 75 seconds in.
+COOPRUNS ?= 5000
 IWAD   ?= freedoom1.wad
 RA     := ../..
 CFLAGS ?= -O1 -g -Wall -W
@@ -85,9 +88,10 @@ check: all
 	./sessions_test $(CORE) $(IWAD) 1 $(NODERUNS) nodes
 	./sessions_test $(CORE) $(IWAD) 1 60 png
 	./sessions_test $(CORE) $(IWAD) 1 $(SAVERUNS) savegame
+	./sessions_test $(CORE) $(IWAD) 1 $(COOPRUNS) coop
 
 clean:
-	rm -f sessions_test demo1.lmp bad_short.wad bad_magic.wad bad_dir.wad
+	rm -f sessions_test demo1.lmp demo3.lmp bad_short.wad bad_magic.wad bad_dir.wad
 	rm -f bad_heretic.wad bad_hexen.wad
 	rm -f nodes_good.wad nodes_trunc.wad nodes_count.wad nodes_line.wad
 	rm -f nodes_vert.wad title_png.wad

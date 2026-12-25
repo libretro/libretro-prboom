@@ -386,7 +386,8 @@ load a game need an IWAD: `IWAD=<path to freedoom1.wad>`.
 - `same_frames`, `load_no_frame`, `auto_resolution` - frame output and
   the first frame after load.
 - `sessions` - repeated load/unload, demo playback, reinit, PWAD node
-  loading and save games, compared session to session.
+  loading and save games, compared session to session; and a demo of
+  three players, one of whom starts again where another began.
 - `dead_click` - the left mouse button starting a dead player again on
   the RetroKeyboard/Mouse device, in a map the test writes.
 - `run_state` - Always Run: gamepad and keyboard moving alike, the toggle

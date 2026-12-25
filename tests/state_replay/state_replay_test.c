@@ -286,12 +286,14 @@ static void put16(unsigned char *p, int v)
    p[1] = (unsigned char)((v >> 8) & 255);
 }
 
-/* The room: 256 on a side, one subsector, the player looking north at
- * a wall that is a switch to be pressed again and again (its light). */
+/* The room: one subsector, the player looking north at a wall that is a
+ * switch to be pressed again and again (its light).  Its first vertex is
+ * the only one as far east, and it has no blockmap: the one made for it
+ * has to reach that far. */
 static int write_room_wad(const char *path)
 {
-   static const short vx[4][2] = { { 0, 0 }, { 0, 256 }, { 256, 256 }, { 256, 0 } };
-   static const int angle[4] = { 0x4000, 0, 0xC000, 0x8000 };
+   static const short vx[4][2] = { { 400, 256 }, { 256, 0 }, { 0, 0 }, { 0, 256 } };
+   static const int angle[4] = { 0xAB1F, 0x8000, 0x4000, 0 };
    static const char *const names[12] = { "E1M1", "THINGS", "LINEDEFS",
       "SIDEDEFS", "VERTEXES", "SEGS", "SSECTORS", "NODES", "SECTORS",
       "REJECT", "BLOCKMAP", "UMAPINFO" };
@@ -318,12 +320,12 @@ static int write_room_wad(const char *path)
       put16(lines + i * 14 + 4, 1);   put16(lines + i * 14 + 10, i);
       put16(lines + i * 14 + 12, -1);
       sides[i * 30 + 4] = sides[i * 30 + 12] = '-';
-      memcpy(sides + i * 30 + 20, i == 1 ? "SW1BRN1" : "STARTAN3", i == 1 ? 7 : 8);
+      memcpy(sides + i * 30 + 20, i == 3 ? "SW1BRN1" : "STARTAN3", i == 3 ? 7 : 8);
       put16(segs + i * 12, i);        put16(segs + i * 12 + 2, (i + 1) & 3);
       put16(segs + i * 12 + 4, angle[i]); put16(segs + i * 12 + 6, i);
    }
-   put16(lines + 14 + 6, 138);        /* SR: the light turned on to 255 */
-   put16(lines + 14 + 8, 1);
+   put16(lines + 3 * 14 + 6, 138);        /* SR: the light turned on to 255 */
+   put16(lines + 3 * 14 + 8, 1);
    put16(ssect, 4); put16(ssect + 2, 0);
    put16(sector + 2, 128);
    memcpy(sector + 4, "FLOOR4_8", 8); memcpy(sector + 12, "CEIL3_5", 7);

@@ -1895,7 +1895,8 @@ static void P_CreateBlockMap(void)
   int map_maxx=INT_MIN;
   int map_maxy=INT_MIN;
 
-  // scan for map limits, which the blockmap must enclose
+  /* scan for map limits, which the blockmap must enclose; the first
+   * vertex may be the lowest and the highest */
 
   for (i=0;i<numvertexes;i++)
   {
@@ -1903,11 +1904,11 @@ static void P_CreateBlockMap(void)
 
     if ((t=vertexes[i].x) < map_minx)
       map_minx = t;
-    else if (t > map_maxx)
+    if (t > map_maxx)
       map_maxx = t;
     if ((t=vertexes[i].y) < map_miny)
       map_miny = t;
-    else if (t > map_maxy)
+    if (t > map_maxy)
       map_maxy = t;
   }
   map_minx >>= FRACBITS;    // work in map coords, not fixed_t
@@ -1993,7 +1994,11 @@ static void P_CreateBlockMap(void)
 
     if (!vert)    // don't interesect vertical lines with columns
     {
-      for (j=0;j<ncols;j++)
+      /* from the first left edge the line reaches to the last: a UDMF
+       * map has no blockmap of its own, and every load makes this one */
+      int last = (maxx-xorg)>>blkshift;
+
+      for (j=(minx-xorg+blkmask)>>blkshift;j<=last;j++)
       {
         // intersection of Linedef with x=xorg+(j<<blkshift)
         // (y-y1)*dx = dy*(x-x1)
@@ -2005,9 +2010,6 @@ static void P_CreateBlockMap(void)
         int yp = (y-yorg)&blkmask;        // y position within block
 
         if (yb<0 || yb>nrows-1)     // outside blockmap, continue
-          continue;
-
-        if (x<minx || x>maxx)       // line doesn't touch column
           continue;
 
         // The cell that contains the intersection point is always added
@@ -2049,7 +2051,9 @@ static void P_CreateBlockMap(void)
 
     if (!horiz)
     {
-      for (j=0;j<nrows;j++)
+      int last = (maxy-yorg)>>blkshift;
+
+      for (j=(miny-yorg+blkmask)>>blkshift;j<=last;j++)
       {
         // intersection of Linedef with y=yorg+(j<<blkshift)
         // (x,y) on Linedef i satisfies: (y-y1)*dx = dy*(x-x1)
@@ -2061,9 +2065,6 @@ static void P_CreateBlockMap(void)
         int xp = (x-xorg)&blkmask;        // x position within block
 
         if (xb<0 || xb>ncols-1)   // outside blockmap, continue
-          continue;
-
-        if (y<miny || y>maxy)     // line doesn't touch row
           continue;
 
         // The cell that contains the intersection point is always added

@@ -3534,10 +3534,13 @@ static size_t state_aligned_size;
 static thinker_t **state_order_scratch;
 static size_t      state_order_cap;
 
+static void I_ForgetInput(void);
+
 void retro_unload_game(void)
 {
    I_LinkClose();
    dir_lists_free();
+   I_ForgetInput();
    free(state_aligned);
    state_aligned      = NULL;
    state_aligned_size = 0;
@@ -3667,6 +3670,23 @@ static menu_t *menus[] = {
 #define NUMKEYS 512
 extern dbool   gamekeydown[NUMKEYS];
 static bool old_input[MAX_BUTTON_BINDS];
+static bool old_input_analog_l[4];
+static int  analog_l_modulation_state[4];
+static bool old_input_kb[117];
+static bool old_input_mw[2];
+
+/* What was held when a game was left is not let go in the next one. */
+static void I_ForgetInput(void)
+{
+   extern void G_ForgetInput(void);
+
+   memset(old_input, 0, sizeof(old_input));
+   memset(old_input_analog_l, 0, sizeof(old_input_analog_l));
+   memset(analog_l_modulation_state, 0, sizeof(analog_l_modulation_state));
+   memset(old_input_kb, 0, sizeof(old_input_kb));
+   memset(old_input_mw, 0, sizeof(old_input_mw));
+   G_ForgetInput();
+}
 
 /* The music player's state: after the sounds, this much at most. */
 #define STATE_MUSIC_MAX 0x8000
@@ -4875,10 +4895,8 @@ static void process_gamepad_buttons(int16_t ret, unsigned num_buttons, action_lu
 static void process_gamepad_left_analog(void)
 {
    unsigned i;
-   static bool old_input_analog_l[4];
    bool new_input_analog_l[4];
    int analog_l_amplitude[4];
-   static int analog_l_modulation_state[4];
    int lsx, lsy, analog_range;
 
    // Only run once per game tic
@@ -5006,7 +5024,6 @@ process_input(void)
    int port;
    unsigned i;
    int mx, my;
-   static bool old_input_kb[117];
    bool new_input_kb[117];
    int16_t ret = 0;
 
@@ -5129,7 +5146,6 @@ process_input(void)
    if (mouse_on || doom_devices[0] == RETRO_DEVICE_KEYBOARD)
    {
       /* Mouse Input */
-      static bool old_input_mw[2];
       static bool new_input_mw[2];
 
       event_t event_mouse = {0};

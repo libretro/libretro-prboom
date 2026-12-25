@@ -887,8 +887,12 @@ static void G_DoLoadLevel (void)
     extern dbool level_setup_failed;
     if (level_setup_failed)
     {
+      int i;
       gamestate = GS_DEMOSCREEN;
       gameaction = ga_nothing;
+      /* nobody is waiting to be born, which would load it again each tic */
+      for (i = 0; i < MAXPLAYERS; i++)
+        players[i].playerstate = PST_LIVE;
       return;
     }
   }
@@ -3948,6 +3952,17 @@ void G_DemoStateLoad(const int32_t *in, const char *name)
   netdemo      = in[4];
   longtics     = in[5];
   demover      = in[6];
+}
+
+/* No key or button is held, nor turn begun, in a game that was just
+ * started. */
+void G_ForgetInput(void)
+{
+  memset(gamekeydown, 0, sizeof(gamekeydown));
+  memset(mousearray, 0, sizeof(mousearray));
+  mousex   = mousey = mlooky = 0;
+  turnheld = 0;
+  special_event = 0;
 }
 
 /* G_Deinit

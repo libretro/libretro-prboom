@@ -402,6 +402,21 @@ ever edited in this core.
   PWAD that is a game.
 - RAR and 7z are libretro-common's, left out with `HAVE_LOW_MEMORY`.
 
+## Lumps and memory (src/w_wad.c, src/w_memcache.c)
+
+- **A wad is in memory once.** `W_CacheLumpNum` hands a lump out where it
+  lies in the wad, so what it returns is never written to
+  (`prboom-mmap_wads` makes that a crash) and has no zero after it. One
+  that lies at an odd address is copied, for those who read numbers out of
+  it; code that goes by the byte uses `W_CacheLumpBytes`, which never is,
+  and unlocks with `W_UnlockLumpBytes`. One look at a lump's first bytes is
+  `W_ReadLumpHead`: a low-memory build then reads those and no more.
+- **No file or directory is touched during play.** The directories songs
+  are looked for in are listed when the game loads (`dir_list`).
+- **A table goes by what there is**, not by the most there may be: a
+  visplane is as wide as the screen, a DECORATE actor has its own frames,
+  and the blocks of `states` nothing asked for are not written.
+
 ## Save states
 
 - **A loaded state plays on as the saved run did.** Rewind, run-ahead
@@ -480,6 +495,8 @@ load a game need an IWAD: `IWAD=<path to freedoom1.wad>`.
   Vulkan drivers: every OpenGL mode and Vulkan draw the demo, nothing is
   made on the draw path, and the upscaler's inputs arrive; and deko3d and
   Metal on stand-ins for them.
+- `memory` - a wad is in memory once, and nothing is read in play; and mods
+  laid out in the ways that went wrong play as they should.
 - `disc` - CD images and archives of an IWAD, which it makes, play as the
   IWAD does; and damaged ones, by the thousand.
 - `link_play` - link play: two and three copies of the core on a link

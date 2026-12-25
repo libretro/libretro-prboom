@@ -116,6 +116,7 @@ dbool   forceOldBsp   = FALSE;
 
 int nodes_glbsp; // version of GLBSP nodes detected, or 0
 int nodes_zdbsp; // version of ZDBSP nodes detected, or 0
+static dbool nodes_deepbsp; /* the lumps of DeePBSP, with 32-bit numbers */
 
 // figgi 08/21/00 -- glSegs
 typedef struct
@@ -259,6 +260,26 @@ static int GetZDBSPNodesVersion(int lumpnum)
   return 0;
 }
 
+/* What begins the NODES of a map with more of them, or of segs, than 15
+ * and 16 bits count (Eviternity II's MAP24 and MAP36). */
+static dbool P_HasDeePBSPNodes(int lump)
+{
+  char id[8];
+  return lump < numlumps && W_ReadLumpHead(lump, id, sizeof(id))
+      && !memcmp(id, "xNd4\0\0\0\0", 8);
+}
+
+static int32_t rd32s(const uint8_t *p)
+{
+  return (int32_t)((uint32_t)p[0] | ((uint32_t)p[1] << 8)
+       | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24));
+}
+
+static int rd16s(const uint8_t *p)
+{
+  return (int16_t)(p[0] | (p[1] << 8));
+}
+
 // P_GetNodesVersion
 // sets nodes_glbsp and nodes_zdbsp from Check{GL,ZD}BSPNodesVersion
 // sets level_error on unknown/unsupported data
@@ -268,6 +289,7 @@ static void P_GetNodesVersion(int lumpnum, int gl_lumpnum)
   int valid_gl = 0, valid_bsp = 0;
 
   nodes_glbsp = nodes_zdbsp = 0; // reset from previous map
+  nodes_deepbsp = P_HasDeePBSPNodes(lumpnum + ML_NODES);
 
   // check for GL nodes, if available/compatible
   if (gl_lumpnum > lumpnum // A map's GL nodes are unlikely to preceed it.
@@ -305,11 +327,6 @@ static void P_GetNodesVersion(int lumpnum, int gl_lumpnum)
 
   switch (version = GetZDBSPNodesVersion(lumpnum))
   {
-  case 2:
-    lprintf(LO_WARN,
-            "P_GetNodesVersion: ZDBSP ZNOD nodes not supported\n");
-    break;
-
   case 3: case 4: case 5: case 6:
     lprintf(LO_WARN,
             "P_GetNodesVersion: ZDBSP %cGL%c nodes not supported\n",
@@ -318,7 +335,8 @@ static void P_GetNodesVersion(int lumpnum, int gl_lumpnum)
 
   case 0:
   case 1: // XNOD
-    nodes_zdbsp = version;
+  case 2: /* ZNOD: the same, compressed */
+    nodes_zdbsp = version != 0;
     valid_bsp = 1;
     break;
   }
@@ -530,11 +548,14 @@ static int GetOffset(vertex_t *v1, vertex_t *v2)
 static void P_LoadSegs (int lump)
 {
   int  i;
-  const mapseg_t *data; // cph - const
+  const uint8_t *data; // cph - const
+  /* DeePBSP's have both vertices as 32 bits, and are else the same */
+  const int size = nodes_deepbsp ? 16 : (int)sizeof(mapseg_t);
+  const int rest = nodes_deepbsp ? 8 : 4;
 
-  numsegs = W_LumpLength(lump) / sizeof(mapseg_t);
+  numsegs = W_LumpLength(lump) / size;
   segs = Z_Calloc(numsegs,sizeof(seg_t),PU_LEVEL,0);
-  data = (const mapseg_t *)W_CacheLumpNum(lump); // cph - wad lump handling updated
+  data = (const uint8_t *)W_CacheLumpBytes(lump); // cph - wad lump handling updated
 
   if ((!data) || (!numsegs))
     I_Error("P_LoadSegs: no segs in level");
@@ -542,46 +563,42 @@ static void P_LoadSegs (int lump)
   for (i=0; i<numsegs; i++)
     {
       seg_t *li = segs+i;
-      const mapseg_t *ml = data + i;
-      int side, linedef;
+      const uint8_t *ml = data + (size_t)i * size;
+      const unsigned int v1 = nodes_deepbsp ? (unsigned int)rd32s(ml)
+                                            : (uint16_t)rd16s(ml);
+      const unsigned int v2 = nodes_deepbsp ? (unsigned int)rd32s(ml + 4)
+                                            : (uint16_t)rd16s(ml + 2);
+      const unsigned int linedef = (uint16_t)rd16s(ml + rest + 2);
+      const int side = rd16s(ml + rest + 4);
       line_t *ldef;
 
       /* Every index below comes out of the lump.  The extended-node
        * parsers check theirs; this path, which every vanilla map takes,
        * checked none -- and side indexes sidenum[], a two-element array,
        * so a seg claiming side 5000 reads well past the linedef. */
+      if (   v1 >= (unsigned int)numvertexes
+          || v2 >= (unsigned int)numvertexes
+          || linedef >= (unsigned int)numlines
+          || side < 0 || side > 1)
       {
-        unsigned int sv1 = (uint16_t)SHORT(ml->v1);
-        unsigned int sv2 = (uint16_t)SHORT(ml->v2);
-        unsigned int sld = (uint16_t)SHORT(ml->linedef);
-        int          ssd = SHORT(ml->side);
-
-        if (   sv1 >= (unsigned int)numvertexes
-            || sv2 >= (unsigned int)numvertexes
-            || sld >= (unsigned int)numlines
-            || ssd < 0 || ssd > 1)
-        {
-          I_Error("P_LoadSegs: seg %i names vertex/linedef/side outside the "
-                  "map", i);
-          level_setup_failed = TRUE;
-          return;
-        }
+        I_Error("P_LoadSegs: seg %i names vertex/linedef/side outside the "
+                "map", i);
+        level_setup_failed = TRUE;
+        return;
       }
 
-      li->v1 = &vertexes[(uint16_t)SHORT(ml->v1)];
-      li->v2 = &vertexes[(uint16_t)SHORT(ml->v2)];
+      li->v1 = &vertexes[v1];
+      li->v2 = &vertexes[v2];
 
       li->miniseg = FALSE; // figgi -- there are no minisegs in classic BSP nodes
       li->length  = GetDistance(li->v2->x - li->v1->x, li->v2->y - li->v1->y);
       /* *65536, not <<16: seg angles/offsets are negative shorts on
        * most maps and shifting them is undefined; the multiply wraps
        * to the identical bit pattern (-32768*65536 == INT_MIN). */
-      li->angle = (SHORT(ml->angle))*65536;
-      li->offset =(SHORT(ml->offset))*65536;
-      linedef = (uint16_t)SHORT(ml->linedef);
+      li->angle = rd16s(ml + rest)*65536;
+      li->offset = rd16s(ml + rest + 6)*65536;
       ldef = &lines[linedef];
       li->linedef = ldef;
-      side = SHORT(ml->side);
 
       /* cph 2006/09/30 - our frontsector can be the second side of the
        * linedef, so must check for NO_INDEX in case we are incorrectly
@@ -611,7 +628,7 @@ static void P_LoadSegs (int lump)
         li->backsector = 0;
     }
 
-  W_UnlockLumpNum(lump); // cph - release the data
+  W_UnlockLumpBytes(lump); // cph - release the data
 }
 
 /*******************************************
@@ -693,28 +710,28 @@ static void P_LoadGLSegs(int lump)
 
 static void P_LoadSubsectors (int lump)
 {
-  /* cph 2006/07/29 - make data a const mapsubsector_t *, so the loop below is simpler & gives no constness warnings */
-  const mapsubsector_t *data;
+  const uint8_t *data;
   int  i;
-  mapsubsector_t *ms;
+  /* DeePBSP's have the first seg as 32 bits */
+  const int size = nodes_deepbsp ? 6 : (int)sizeof(mapsubsector_t);
   subsector_t *ss;
 
-  numsubsectors = W_LumpLength (lump) / sizeof(mapsubsector_t);
+  numsubsectors = W_LumpLength (lump) / size;
   subsectors = Z_Calloc(numsubsectors,sizeof(subsector_t),PU_LEVEL,0);
-  data = (const mapsubsector_t *)W_CacheLumpNum(lump);
+  data = (const uint8_t *)W_CacheLumpBytes(lump);
 
   if ((!data) || (!numsubsectors))
     I_Error("P_LoadSubsectors: no subsectors in level");
 
-  ms = (mapsubsector_t*)data;
   ss = subsectors;
-  for (i=0; i<numsubsectors; i++, ss++, ms++)
+  for (i=0; i<numsubsectors; i++, ss++)
   {
-    ss->numlines  = (uint16_t)SHORT(ms->numsegs );
-    ss->firstline = (uint16_t)SHORT(ms->firstseg);
+    const uint8_t *ms = data + (size_t)i * size;
+    ss->numlines  = (uint16_t)rd16s(ms);
+    ss->firstline = nodes_deepbsp ? rd32s(ms + 2) : (uint16_t)rd16s(ms + 2);
   }
 
-  W_UnlockLumpNum(lump); // cph - release the data
+  W_UnlockLumpBytes(lump); // cph - release the data
 }
 
 /*
@@ -791,10 +808,14 @@ static void P_LoadNodes (int lump)
 {
   const uint8_t *data; // cph - const*
   int  i;
+  /* DeePBSP's come after eight bytes and have the children as 32 bits */
+  const int size = nodes_deepbsp ? 32 : (int)sizeof(mapnode_t);
 
-  numnodes = W_LumpLength (lump) / sizeof(mapnode_t);
+  numnodes = (W_LumpLength (lump) - (nodes_deepbsp ? 8 : 0)) / size;
   nodes = Z_Malloc (numnodes*sizeof(node_t),PU_LEVEL,0);
-  data = W_CacheLumpNum (lump); // cph - wad lump handling updated
+  data = W_CacheLumpBytes (lump); // cph - wad lump handling updated
+  if (data && nodes_deepbsp)
+    data += 8;
 
   if ((!data) || (!numnodes))
   {
@@ -809,27 +830,31 @@ static void P_LoadNodes (int lump)
   for (i=0; i<numnodes; i++)
     {
       node_t *no = nodes + i;
-      const mapnode_t *mn = (const mapnode_t *) data + i;
+      const uint8_t *mn = data + (size_t)i * size;
       int j;
 
-      no->x = SHORT(mn->x)*FRACUNIT;
-      no->y = SHORT(mn->y)*FRACUNIT;
-      no->dx = SHORT(mn->dx)*FRACUNIT;
-      no->dy = SHORT(mn->dy)*FRACUNIT;
+      no->x = rd16s(mn)*FRACUNIT;
+      no->y = rd16s(mn + 2)*FRACUNIT;
+      no->dx = rd16s(mn + 4)*FRACUNIT;
+      no->dy = rd16s(mn + 6)*FRACUNIT;
 
       for (j=0 ; j<2 ; j++)
         {
           int k;
-          no->children[j] = (unsigned short)SHORT(mn->children[j]);
+          no->children[j] = nodes_deepbsp
+                          ? (unsigned int)rd32s(mn + 24 + j * 4)
+                          : (uint16_t)rd16s(mn + 24 + j * 2);
 
           // account for children's promotion to 32 bits
-          if (no->children[j] == 0xffff)
+          if (nodes_deepbsp)
+            ; /* they are */
+          else if (no->children[j] == 0xffff)
             no->children[j] = 0xffffffff;
           else if (no->children[j] & 0x8000) // old NF_SUBSECTOR
             no->children[j] = (no->children[j] &~ 0x8000) | NF_SUBSECTOR;
 
           for (k=0 ; k<4 ; k++)
-            no->bbox[j][k] = SHORT(mn->bbox[j][k])*FRACUNIT;
+            no->bbox[j][k] = rd16s(mn + 8 + (j * 4 + k) * 2)*FRACUNIT;
         }
 
       /* R_PointInSubsector walks these before anything else touches the
@@ -842,7 +867,7 @@ static void P_LoadNodes (int lump)
       }
     }
 
-  W_UnlockLumpNum(lump); // cph - release the data
+  W_UnlockLumpBytes(lump); // cph - release the data
 }
 
 /* Both return FALSE on a lump that does not describe what it claims;
@@ -959,7 +984,7 @@ static uint8_t *P_DecompressZNodes(const uint8_t *in, int inlen, int *outlen)
  * fails (the caller then declines the level). */
 static dbool P_LoadUDMFNodes(int lump)
 {
-  const uint8_t *lumpdata = W_CacheLumpNum(lump);
+  const uint8_t *lumpdata = W_CacheLumpBytes(lump);
   int lumplen = W_LumpLength(lump);
   char id[4];
   dbool compressed = FALSE;
@@ -970,7 +995,7 @@ static dbool P_LoadUDMFNodes(int lump)
 
   if (lumplen < 4 || !lumpdata)
   {
-    W_UnlockLumpNum(lump);
+    W_UnlockLumpBytes(lump);
     return FALSE;
   }
   memcpy(id, lumpdata, 4);
@@ -985,7 +1010,7 @@ static dbool P_LoadUDMFNodes(int lump)
   else if (!memcmp(id, "ZGL3", 4)) { glver =  3; compressed = TRUE;  }
   else
   {
-    W_UnlockLumpNum(lump);
+    W_UnlockLumpBytes(lump);
     return FALSE;            /* unknown node format */
   }
 
@@ -998,7 +1023,7 @@ static dbool P_LoadUDMFNodes(int lump)
     decomp = P_DecompressZNodes(lumpdata + 4, lumplen - 4, &dlen);
     if (!decomp)
     {
-      W_UnlockLumpNum(lump);
+      W_UnlockLumpBytes(lump);
       return FALSE;
     }
     data = decomp;
@@ -1017,7 +1042,7 @@ static dbool P_LoadUDMFNodes(int lump)
 
     if (decomp)
       free(decomp);
-    W_UnlockLumpNum(lump);
+    W_UnlockLumpBytes(lump);
     return ok;
   }
 }
@@ -1104,14 +1129,14 @@ static dbool P_LoadXNOD(const uint8_t *data, int len)
      * nothing at all. */
     if (v1 >= (unsigned int)numvertexes || v2 >= (unsigned int)numvertexes)
       return FALSE;
-    if (ld >= (unsigned short)numlines || side > 1)
+    if (ld >= numlines || side > 1)
       return FALSE;
 
     seg = segs + i;
     line = lines + ld;
 
     if (line->sidenum[side] == NO_INDEX
-        || line->sidenum[side] >= (unsigned short)numsides)
+        || line->sidenum[side] >= numsides)
       return FALSE;
 
     seg->v1 = vertexes + v1;
@@ -1335,7 +1360,7 @@ static dbool P_LoadXGLNodes(const uint8_t *data, int len, int glver)
           return FALSE;
         }
         if (ldef->sidenum[side] != NO_INDEX
-            && ldef->sidenum[side] >= (unsigned short)numsides)
+            && ldef->sidenum[side] >= numsides)
           return FALSE;
 
         seg->miniseg = FALSE;
@@ -2277,14 +2302,28 @@ static void P_LoadReject(int lumpnum, int totallines)
   // dump any old cached reject lump, then cache the new one
   if (rejectlump != -1)
     W_UnlockLumpNum(rejectlump);
-  rejectlump = lumpnum + ML_REJECT;
+  rejectlump   = lumpnum;
+  rejectmatrix = NULL;
+  if (rejectlump < 0)     /* a UDMF map has one by name, or has none */
+    return;
   rejectmatrix = W_CacheLumpNum(rejectlump);
 
-  required = (numsectors * numsectors + 7) / 8;
+  required = (unsigned int)(((uint64_t)numsectors * numsectors + 7) / 8);
   length = W_LumpLength(rejectlump);
 
   if (length >= required)
     return; // nothing to do
+
+  /* A zero-length REJECT is a deliberate modern-wad omission (chex3, most
+   * ZDoom-era maps): everything may see everything, for which no table is
+   * needed.  Of 35,000 sectors it would be 150 MB of zeroes. */
+  if (!length && !demo_compatibility)
+  {
+    W_UnlockLumpNum(rejectlump);
+    rejectlump   = -1;
+    rejectmatrix = NULL;
+    return;
+  }
 
   // allocate a new block and copy the reject table into it; zero the rest
   // PU_LEVEL => will be freed on level exit
@@ -2320,10 +2359,6 @@ static void P_LoadReject(int lumpnum, int totallines)
       pad >>= 8; // rotate the next byte down
     }
   }
-  /* a zero-length REJECT is a deliberate modern-wad omission (chex3,
-   * most ZDoom-era maps): all-visible padding is the intended result,
-   * not a defect worth a warning.  A truncated nonzero table is real
-   * damage and keeps the warning. */
   if (length)
     lprintf(LO_WARN, "P_LoadReject: REJECT too short (%u<%u) - padded\n",
             length, required);
@@ -2630,8 +2665,8 @@ size_t P_LargestMap(size_t thing, size_t line, size_t sector)
 
     if (!strncasecmp(lumpinfo[i].name, "TEXTMAP", 8))
     {
-      P_CountUDMF((const char *)W_CacheLumpNum(i), (size_t)W_LumpLength(i), count);
-      W_UnlockLumpNum(i);
+      P_CountUDMF((const char *)W_CacheLumpBytes(i), (size_t)W_LumpLength(i), count);
+      W_UnlockLumpBytes(i);
     }
     else if (!strncasecmp(lumpinfo[i].name, "THINGS", 8)
           && i - ML_THINGS + ML_BLOCKMAP < numlumps
@@ -3191,7 +3226,7 @@ void P_SetupLevel(int episode, int map, int playermask, skill_t skill)
        * and abandons the gamestate transition rather than running and
        * rendering a level that has no player start or BSP. */
       udmf_namespace = UDMF_NONE;
-      dsda_ParseUDMF(W_CacheLumpNum(textmap), W_LumpLength(textmap), P_UDMFError);
+      dsda_ParseUDMF(W_CacheLumpBytes(textmap), W_LumpLength(textmap), P_UDMFError);
       if (udmf_namespace == UDMF_NONE)
       {
          I_Error("P_SetupLevel: %s: unsupported or missing UDMF namespace", lumpname);
@@ -3329,7 +3364,9 @@ void P_SetupLevel(int episode, int map, int playermask, skill_t skill)
 
    // reject loading and underflow padding separated out into new function
    // P_GroupLines modified to return a number the underflow padding needs
-   P_LoadReject(lumpnum, P_GroupLines());
+   i = P_GroupLines();
+   P_LoadReject(udmf_level ? P_FindUDMFLump(lumpnum, "REJECT")
+                           : lumpnum + ML_REJECT, i);
 
    // e6y
    // Correction of desync on dv04-423.lmp/dv.wad
@@ -3383,6 +3420,7 @@ void P_SetupLevel(int episode, int map, int playermask, skill_t skill)
       /* spawn and place the polyobjects; UDMF maps have no binary THINGS
        * lump, signalled by a negative lump number */
       PO_Init(udmf_level ? -1 : lumpnum + ML_THINGS);
+   dsda_DoneUDMF();
 
    /* ZDoom-namespace maps carry their ACS bytecode in a BEHAVIOR lump
     * inside the UDMF block; load it into the ZACS VM and launch the

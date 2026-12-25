@@ -33,6 +33,7 @@
 
 // killough 5/3/98: remove unnecessary headers
 
+#include "hexen/p_mapinfo.h"
 #include "doomstat.h"
 #include "hu_stuff.h"
 #include "hu_lib.h"
@@ -60,10 +61,13 @@ dbool   hud_showweapons; /* show weapons HUD line */
 //
 // Ty 03/28/98 -
 // These four shortcuts modifed to reflect char ** of mapnamesx[]
-#define HU_TITLE  (*mapnames[(gameepisode-1)*9+gamemap-1])
-#define HU_TITLE2 (*mapnames2[gamemap-1])
-#define HU_TITLEP (*mapnamesp[gamemap-1])
-#define HU_TITLET (*mapnamest[gamemap-1])
+/* the tables of d_deh.c, and how many names each has */
+#define HU_NAME(table, count, n) \
+  ((unsigned)(n) < (count) ? *(table)[n] : NULL)
+#define HU_TITLE  HU_NAME(mapnames, 54, (gameepisode-1)*9+gamemap-1)
+#define HU_TITLE2 HU_NAME(mapnames2, 33, gamemap-1)
+#define HU_TITLEP HU_NAME(mapnamesp, 32, gamemap-1)
+#define HU_TITLET HU_NAME(mapnamest, 32, gamemap-1)
 #define HU_TITLEHEIGHT  1
 #define HU_TITLEX 0
 //jff 2/16/98 change 167 to ST_Y-1
@@ -586,7 +590,8 @@ void HU_Start(void)
 
       case commercial:
       default:  // Ty 08/27/98 - modified to check mission for TNT/Plutonia
-        s = (gamemission==pack_tnt)  ? HU_TITLET :
+        s = hexen ? P_GetMapName(gamemap) :
+            (gamemission==pack_tnt)  ? HU_TITLET :
             (gamemission==pack_plut) ? HU_TITLEP : HU_TITLE2;
         break;
     }

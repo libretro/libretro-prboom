@@ -74,6 +74,7 @@ typedef struct hw_kprim
    unsigned short count;
    unsigned char state;
    unsigned char lit;       /* dynamic lights add to it */
+   unsigned char moves;     /* its texture is the number of an animation */
    float px, py, pz, nx, ny, nz;  /* a wall's pz is its foot */
    float zhi;               /* and this its head */
    float ox, oy;            /* where its distance is taken, when it blends */
@@ -112,7 +113,7 @@ typedef struct hw_ctx
    float seq;
    int view;                /* the view its scene prims draw in */
    /* prims being made to keep go here and not to prims */
-   int gaps;                /* a wall of what is being built left some (hw_seg_gaps) */
+   unsigned gaps;           /* a wall of what is being built left some (hw_seg_gaps) */
    int keeping, keep_failed;
    hw_kprim_t face;         /* what the next of them is seen from */
    hw_kprim_t *kp;
@@ -184,6 +185,9 @@ void HW_TintForPalette(int pal, float rgba[4]);
  * collect), and what the frame made for it, gathered once the scenes are
  * built. */
 unsigned HW_KeepSize(void);
+/* the animations: a run of pictures (p_spec.c), or a list (u_zanimdefs.c) */
+int P_HWAnimRange(int i, int *istexture, int *base, int *num);
+int U_HWZAnim(int i, int *istexture, const int **frames, int *num);
 unsigned HW_LevelThings(void);
 void HW_KeepBegin(hw_ctx_t *c, int nctx, int on);
 unsigned HW_KeepGather(hw_ctx_t *c, int nctx, const hw_keep_t **list);

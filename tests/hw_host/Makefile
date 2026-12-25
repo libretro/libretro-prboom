@@ -416,6 +416,8 @@ check: all
 	      $(SAME) press=$(PORTAL_PRESS) prboom-renderer=$$r misses=0 against=check_usw \
 	      bar=0 $(COURT2_ARGS) 2>check.log >check_cmp.txt \
 	      || { grep '^against' check_cmp.txt; cat check.log; echo "FAILED: $$r, a second court"; exit 1; }; \
+	   [ $$r = gl1 ] || [ $$r = arb2 ] || awk '/store: /{ n = $$3; m = $$8 } END { exit n < 1000 || m > 40 }' check.log \
+	      || { cat check.log; echo "FAILED: $$r makes the store again for an animation"; exit 1; }; \
 	done; \
 	./hw_host mkportal=check_portal.wad; \
 	printf '%s\n%s\n' "$(abspath $(IWAD))" check_portal.wad > check_portal.m3u; \

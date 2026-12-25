@@ -927,7 +927,7 @@ static const signed char yard_cells[3][YARD_X][YARD_Y] = {
  * heights of 4, which is by itself, 5 a lower sky in another light, 6 the
  * tall wall it hides, 7 the sky for a floor and 8 a floor under it, 9 and
  * 10 raised over the view with nothing drawn on their sides; in the second
- * court 3 is a pit by the heights of 4 */
+ * court 3 is a pit by the heights of 4, and the floor is animated */
    { { 0, 0, 1, 0 }, { 0, 0, 0, 0 }, { 2, 7, 5, 3 }, { 4, 8, 6, 0 } },
    { { 0, 0, 0, 0 }, { 3, 0, 9, 9 }, { 0, 0, 10, 9 }, { 4, 0, 9, 0 } } };
 #define COURT_POOL    1
@@ -1024,7 +1024,7 @@ static int make_yard(const char *path, int court)
          m += sprintf(map + m, "sector { heightfloor = %d; heightceiling = %d; texturefloor = \"%s\"; "
                "textureceiling = \"%s\"; lightlevel = %d;%s }\n",
                court == 2 && i == COURT_CONTROL ? -48 : sec[i][0], court == 2 && i == 3 ? 128 : sec[i][1],
-               i == 7 ? "F_SKY1" : i == 1 ? "FLAT5_4" : "FLOOR4_8", i == 2 || (court == 1 && (i == 3 || i == COURT_CONTROL)) ? "CEIL3_5" : "F_SKY1",
+               i == 7 ? "F_SKY1" : i == 1 ? "FLAT5_4" : court == 2 && !i ? "NUKAGE1" : "FLOOR4_8", i == 2 || (court == 1 && (i == 3 || i == COURT_CONTROL)) ? "CEIL3_5" : "F_SKY1",
                sec[i][2], i == 3 ? " id = 8;" : "");
    }
    else

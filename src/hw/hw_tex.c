@@ -38,9 +38,7 @@ extern int usegamma;
 extern int firstcolormaplump;  /* r_data.c */
 extern const uint8_t gammatable[5 * 256];
 /* p_spec.c, p_switch.c */
-int P_HWAnimRange(int i, int *istexture, int *base, int *num);
 int P_HWSwitchTexture(int i);
-int U_HWZAnim(int i, int *istexture, const int **frames, int *num);
 
 #define HW_FLAT_EXTRA 4096
 #define HW_FLATS_ALL  2048   /* a WAD with no more flats than this has all of them made at a load */

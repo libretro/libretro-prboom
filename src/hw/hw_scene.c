@@ -2144,7 +2144,8 @@ typedef struct
    unsigned sum;            /* of its sectors' counts, as last collected */
    unsigned sides;          /* its segs' count */
    int odd;
-   int gaps;                /* walls without a texture, to look at each frame */
+   unsigned gaps;           /* walls without a texture, to look at each frame: a bit
+                             * for each, the last for all from there */
    unsigned first, cap;     /* its run of the store */
    unsigned kfirst, kcap, nk;
 } keep_sub_t;
@@ -2159,6 +2160,27 @@ static keep_seg_t *keep_seg;
 static keep_slab_t *keep_slab;
 static keep_sub_t *keep_sub;
 static int        *dep_first, *dep_sec;
+/* 1: an animation whose pictures are alike in all but what is on them.  It
+ * is kept by its own number, and what it shows is looked up as it is drawn. */
+static unsigned char *wall_moves, *flat_moves;
+
+static int keep_wall(int tex)
+{
+   return wall_moves && wall_moves[tex] == 1 ? tex : texturetranslation[tex];
+}
+
+static int keep_is_moving(unsigned texref)
+{
+   int n = (int)HW_TEXREF_NUM(texref);
+   if (HW_TEXREF_KIND(texref) == HW_TK_WALL)
+      return wall_moves && wall_moves[n] == 1;
+   return HW_TEXREF_KIND(texref) == HW_TK_FLAT && flat_moves && n < numflats && flat_moves[n] == 1;
+}
+
+static int keep_flat(int pic)
+{
+   return flat_moves && pic >= 0 && pic < numflats && flat_moves[pic] == 1 ? pic : HW_FLAT(pic);
+}
 static hw_kprim_t *keep_prims, *keep_kp;
 static hw_built_t *keep_built;
 static hw_keep_t  *keep_list;
@@ -2173,6 +2195,8 @@ static void keep_free(void)
    free(keep_slab);  keep_slab = NULL;
    free(keep_sub);   keep_sub = NULL;
    free(dep_first);  dep_first = NULL;
+   free(wall_moves); wall_moves = NULL;
+   free(flat_moves); flat_moves = NULL;
    free(dep_sec);    dep_sec = NULL;
    free(keep_prims); keep_prims = NULL;
    free(keep_kp);    keep_kp = NULL;
@@ -2196,6 +2220,31 @@ static void dep_add(int first, int *n, const sector_t *sec)
 
 /* the sectors each subsector's shape hangs on: its own, those behind its
  * segs, and those that meet at their ends (hw_heights) */
+/* the frames of an animation: `frames`, or from `base` on */
+static void keep_moves(int istexture, const int *frames, int base, int num)
+{
+   unsigned char *moves = istexture ? wall_moves : flat_moves;
+   int i, alike = 1, all = istexture ? numtextures : numflats;
+   float w, h, w0 = 0.0f, h0 = 0.0f;
+   for (i = 0; i < num; i++)
+   {
+      int n = frames ? frames[i] : base + i;
+      if (n < 0 || n >= all)
+         return;
+      HW_TexSize(HW_TEXREF(istexture ? HW_TK_WALL : HW_TK_FLAT, n), &w, &h);
+      if (!i)
+      {
+         w0 = w; h0 = h;
+      }
+      if (w != w0 || h != h0 || moves[n]
+            || (istexture ? U_BrightmaskForTexture(n) != NULL || U_GlowForWallTexture(n) != NULL
+               : U_BrightmaskForFlat(n) != NULL || U_GlowForFlat(n) != NULL))
+         alike = 0;
+   }
+   for (i = 0; i < num; i++)
+      moves[frames ? frames[i] : base + i] = alike ? 1 : 2;
+}
+
 static void keep_level(int nctx)
 {
    int i, k, e, q, n = 0, slabs = 0;
@@ -2205,7 +2254,7 @@ static void keep_level(int nctx)
 
    for (i = 0; i < numsubsectors; i++)
    {
-      room++;
+      room += 2;                    /* its sector, and the one of its planes */
       for (ff = subsectors[i].sector->ffloors; ff; ff = ff->next)
       {
          slab_v += (unsigned)subsectors[i].numlines * 2u + 4u;
@@ -2229,7 +2278,7 @@ static void keep_level(int nctx)
       }
    }
    keep_size  = (unsigned)numsegs * 24u + (unsigned)numsubsectors * 16u + slab_v * 2u + 16384u;
-   keep_pcap  = (unsigned)numsegs * 4u + (unsigned)numsubsectors * 6u + slab_p * 2u + 4096u;
+   keep_pcap  = (unsigned)numsegs * 5u + (unsigned)numsubsectors * 6u + slab_p * 2u + 4096u;
    for (i = 0; i < numsectors; i++)
       for (ff = sectors[i].ffloors; ff; ff = ff->next)
          slabs++;
@@ -2249,6 +2298,17 @@ static void keep_level(int nctx)
       keep_free();
       return;
    }
+   wall_moves = (unsigned char *)calloc((size_t)numtextures + 1, 1);
+   flat_moves = (unsigned char *)calloc((size_t)numflats + 1, 1);
+   if (wall_moves && flat_moves)
+   {
+      const int *frames;
+      int istexture, base, num;
+      for (i = 0; P_HWAnimRange(i, &istexture, &base, &num); i++)
+         keep_moves(istexture, NULL, base, num);
+      for (i = 0; U_HWZAnim(i, &istexture, &frames, &num); i++)
+         keep_moves(istexture, frames, 0, num);
+   }
    for (i = 0, k = 0; i < numsectors; i++)
    {
       keep_sec[i].slab_first = k;
@@ -2259,6 +2319,8 @@ static void keep_level(int nctx)
    {
       dep_first[i] = n;
       dep_add(dep_first[i], &n, subsectors[i].sector);
+      if (sub_plane)
+         dep_add(dep_first[i], &n, &sectors[sub_plane[i]]);
       for (k = 0; k < subsectors[i].numlines; k++)
       {
          const seg_t *seg = &segs[subsectors[i].firstline + k];
@@ -2359,8 +2421,8 @@ static keep_sec_t *keep_count(int id)
    s  = R_FakeFlat(raw, &tempsec, &fl, &cl, FALSE);
    ft = s->floorpic;
    ct = s->ceilingpic;
-   if (ft != skyflatnum && !(ft & PL_SKYFLAT)) ft = HW_FLAT(ft);
-   if (ct != skyflatnum && !(ct & PL_SKYFLAT)) ct = HW_FLAT(ct);
+   if (ft != skyflatnum && !(ft & PL_SKYFLAT)) ft = keep_flat(ft);
+   if (ct != skyflatnum && !(ct & PL_SKYFLAT)) ct = keep_flat(ct);
    if (k->fh != s->floorheight || k->ch != s->ceilingheight
          || k->fslope != s->floor_slope || k->cslope != s->ceiling_slope
          || k->fpic != s->floorpic || k->cpic != s->ceilingpic)
@@ -2403,7 +2465,7 @@ static void keep_slabs(keep_sec_t *k, const sector_t *s)
       if (ff->controlline && ff->controlline->sidenum[0] >= 0)
       {
          const side_t *cs = &sides[ff->controlline->sidenum[0]];
-         int tex = texturetranslation[cs->midtexture];
+         int tex = keep_wall(cs->midtexture);
          if (f->tex != tex || f->yo != cs->rowoffset)
          {
             f->tex = tex;
@@ -2420,17 +2482,19 @@ static void keep_visit(int num)
 {
    keep_sub_t *ks = &keep_sub[num];
    int i;
+   int planes = sub_plane ? sub_plane[num] : -1;
+   const sector_t *own = subsectors[num].sector;
    ks->sum = 1;
-   ks->odd = sub_plane && &sectors[sub_plane[num]] != subsectors[num].sector;
+   ks->odd = 0;
    for (i = dep_first[num]; i < dep_first[num + 1]; i++)
    {
       const sector_t *s = &sectors[dep_sec[i]];
       keep_sec_t *k = keep_count(dep_sec[i]);
       if (s->ffloors && !k->slabs && k->odd != 1)
          keep_slabs(k, s);
-      if (i == dep_first[num])
+      if (s == own || dep_sec[i] == planes)
       {
-         /* its own sector is the first */
+         /* its own, and the one its planes are of */
          ks->sum += k->look;
          ks->odd |= k->odd;
       }
@@ -2442,7 +2506,8 @@ static void keep_visit(int num)
 /* any thread: the subsector's segs, against what they were */
 static void keep_sides(const subsector_t *sub, keep_sub_t *ks)
 {
-   int i;
+   const sector_t *own = sub->sector;
+   int i, sky = own->ceilingpic == skyflatnum;
    for (i = 0; i < sub->numlines; i++)
    {
       const seg_t *seg = &segs[sub->firstline + i];
@@ -2454,11 +2519,18 @@ static void keep_sides(const subsector_t *sub, keep_sub_t *ks)
          continue;
       if (seg_po[sub->firstline + i] || (line_portals_active && hw_line_portal(seg)))
          ks->odd = 2;
-      tt = texturetranslation[side->toptexture];
-      bt = texturetranslation[side->bottomtexture];
-      mt = texturetranslation[side->midtexture];
+      tt = keep_wall(side->toptexture);
+      bt = keep_wall(side->bottomtexture);
+      mt = keep_wall(side->midtexture);
       flags = (line->flags & (ML_DONTPEGTOP | ML_DONTPEGBOTTOM))
          | ((int)line->translucent << 16) | ((int)line->alpha << 20);
+      /* what of the sector behind has a say in whether one sky ends here
+       * and is not in its shape (hw_marks) */
+      if (sky && seg->backsector && (seg->backsector->lightlevel != own->lightlevel
+               || seg->backsector->ceiling_xoffs != own->ceiling_xoffs
+               || seg->backsector->ceiling_yoffs != own->ceiling_yoffs)
+            && seg->backsector->ceilingpic == skyflatnum)
+         flags |= 1 << 30;
       if (k->xo != side->textureoffset || k->yo != side->rowoffset
             || k->tt != tt || k->bt != bt || k->mt != mt || k->flags != flags)
       {
@@ -2643,6 +2715,12 @@ static void keep_emit(hw_ctx_t *c, int num, const hw_kprim_t *k, unsigned n)
       }
       p = &c->prims[c->nprims++];
       p->texref = k->texref;
+      if (k->moves)
+      {
+         unsigned pic = HW_TEXREF_NUM(k->texref);
+         p->texref = HW_TEXREF_KIND(k->texref) == HW_TK_WALL
+            ? HW_TEXREF(HW_TK_WALL, texturetranslation[pic]) : HW_TEXREF(HW_TK_FLAT, flattranslation[pic]);
+      }
       p->first  = k->first;
       p->count  = k->count;
       p->state  = (unsigned char)k->state;
@@ -2842,9 +2920,9 @@ static unsigned hw_angle(fixed_t x, fixed_t y)
 
 /* --- what is in view --------------------------------------------------- */
 
-static int hw_closed(const seg_t *seg)
+static int hw_closed_from(const seg_t *seg, const sector_t *f)
 {
-   const sector_t *f = seg_front(seg), *b = seg->backsector;
+   const sector_t *b = seg->backsector;
    sector_t fs, bs;
    if (!b)
       return 1;
@@ -2872,6 +2950,11 @@ static int hw_closed(const seg_t *seg)
       && (b->ceilingpic != skyflatnum || f->ceilingpic != skyflatnum);
 }
 
+static int hw_closed(const seg_t *seg)
+{
+   return !seg->backsector || hw_closed_from(seg, seg_front(seg));
+}
+
 /* a seg of a subsector in view: seen from its front and not hidden, its
  * line goes on the automap, as a wall the software renderer draws does;
  * shut, it hides what is behind it */
@@ -2889,7 +2972,7 @@ static unsigned hw_vert_angle(const vertex_t *v)
    return vert_ang[i].angle;
 }
 
-static void hw_seg_clip(const seg_t *seg, int hides)
+static void hw_seg_clip(const seg_t *seg, const sector_t *front)
 {
    unsigned a1, a2;
    if (seg->miniseg || !seg->linedef || !seg->sidedef)
@@ -2901,7 +2984,7 @@ static void hw_seg_clip(const seg_t *seg, int hides)
       return;
    if (!hw_scene_skybox && !(seg->linedef->flags & ML_MAPPED) && clip_visible(a2, a1))
       seg->linedef->flags |= ML_MAPPED;
-   if (hides && hw_closed(seg))
+   if (front && hw_closed_from(seg, front))
       clip_add(a2, a1);
 }
 
@@ -2936,11 +3019,11 @@ static void hw_visit(int num)
     * nearer than it: it hides nothing by its place in the order */
    for (po = sub->poly; po; po = po->subnext)
       for (i = 0; i < po->numsegs; i++)
-         hw_seg_clip(po->segs[i], 0);
+         hw_seg_clip(po->segs[i], NULL);
    /* nor do its segs count where the map has them, away from it */
    for (i = 0; i < sub->numlines; i++)
       if (!seg_po[sub->firstline + i])
-         hw_seg_clip(&segs[sub->firstline + i], 1);
+         hw_seg_clip(&segs[sub->firstline + i], sub->sector);
 }
 
 static int hw_box_visible(const fixed_t *bspcoord)
@@ -3934,7 +4017,7 @@ static void hw_seg(hw_ctx_t *c, const seg_t *seg, const sector_t *front)
 
    if (!seg->backsector)
    {
-      int tex = texturetranslation[side->midtexture];
+      int tex = c->keeping ? keep_wall(side->midtexture) : texturetranslation[side->midtexture];
       float anchor;
       if (front->ceilingpic == skyflatnum)
          hw_seg_sky(c, &w, fc1, fc2);
@@ -3965,7 +4048,7 @@ static void hw_seg(hw_ctx_t *c, const seg_t *seg, const sector_t *front)
             hw_seg_sky(c, &w, hw_max(bc1, hw_min(bf1, fc1)), hw_max(bc2, hw_min(bf2, fc2)));
       }
       /* upper */
-      tex = texturetranslation[side->toptexture];
+      tex = c->keeping ? keep_wall(side->toptexture) : texturetranslation[side->toptexture];
       if (!sky_both && (bc1 < fc1 || bc2 < fc2) && tex > 0 && tex < numtextures)
       {
          float anchor;
@@ -3977,7 +4060,7 @@ static void hw_seg(hw_ctx_t *c, const seg_t *seg, const sector_t *front)
                anchor + rowoff, light, 255);
       }
       /* lower */
-      tex = texturetranslation[side->bottomtexture];
+      tex = c->keeping ? keep_wall(side->bottomtexture) : texturetranslation[side->bottomtexture];
       if ((bf1 > ff1 || bf2 > ff2) && tex > 0 && tex < numtextures)
       {
          float anchor;
@@ -3990,7 +4073,7 @@ static void hw_seg(hw_ctx_t *c, const seg_t *seg, const sector_t *front)
                anchor + rowoff, light, 255);
       }
       /* the two-sided middle: once, not tiled, in the opening */
-      tex = texturetranslation[side->midtexture];
+      tex = c->keeping ? keep_wall(side->midtexture) : texturetranslation[side->midtexture];
       if (tex > 0 && tex < numtextures)
       {
          float th = HW_F(textureheight[tex]);
@@ -4038,7 +4121,7 @@ static void hw_seg(hw_ctx_t *c, const seg_t *seg, const sector_t *front)
             if (mine || !ff->controlline || ff->controlline->sidenum[0] < 0)
                continue;
             cs   = &sides[ff->controlline->sidenum[0]];
-            ftex = texturetranslation[cs->midtexture];
+            ftex = c->keeping ? keep_wall(cs->midtexture) : texturetranslation[cs->midtexture];
             top  = HW_F(ff->model->ceilingheight);
             bot  = HW_F(ff->model->floorheight);
             if (ff->alpha < 255 || ff->type == FFLOOR_SWIMMABLE)
@@ -4104,7 +4187,7 @@ static void hw_plane_fan(hw_ctx_t *c, int num, const float *xy, int n, const sec
    }
    /* a glowing flat is drawn at full brightness */
    glows = u_glow_present && U_GlowForFlat(pic) != NULL;
-   pic = HW_FLAT(pic);
+   pic = c->keeping ? keep_flat(pic) : HW_FLAT(pic);
    ref = HW_TEXREF(HW_TK_FLAT, pic);
    HW_TexSize(ref, &tw, &th);
    plain = !glows && state == HW_ST_OPAQUE;
@@ -4302,7 +4385,14 @@ static void hw_sky_band(hw_ctx_t *c, const seg_t *seg, const sector_t *b)
 }
 
 /* The gaps of a seg, if it has any.  0: it has none, from any side. */
-static int hw_seg_gaps(hw_ctx_t *c, const seg_t *seg, int draw)
+enum
+{
+   GAPS_DRAW,     /* all of them */
+   GAPS_KEEP,     /* those that look the same from everywhere, to be kept */
+   GAPS_KEPT      /* and the others */
+};
+
+static int hw_seg_gaps(hw_ctx_t *c, const seg_t *seg, int what)
 {
    const sector_t *f, *b = seg->backsector;
    const side_t *side = seg->sidedef;
@@ -4311,7 +4401,7 @@ static int hw_seg_gaps(hw_ctx_t *c, const seg_t *seg, int draw)
    if (!b || !side || !seg->linedef || seg->miniseg)
       return 0;
    /* seen from behind */
-   if (draw)
+   if (what != GAPS_KEEP)
    {
       float x = HW_F(seg->v1->x), y = HW_F(seg->v1->y);
       if ((hw_view.x - x) * (HW_F(seg->v2->y) - y) <= (hw_view.y - y) * (HW_F(seg->v2->x) - x))
@@ -4323,27 +4413,27 @@ static int hw_seg_gaps(hw_ctx_t *c, const seg_t *seg, int draw)
    if (f->heightsec != -1 || b->heightsec != -1)
    {
       /* where the view is may give them other heights */
-      if (!draw)
+      if (what == GAPS_KEEP)
          return 1;
+      what = GAPS_DRAW;
       f = R_FakeFlat((sector_t *)f, &fs, NULL, NULL, FALSE);
       b = R_FakeFlat((sector_t *)b, &bs, NULL, NULL, TRUE);
    }
    upper = !side->toptexture && b->ceilingheight < f->ceilingheight
       && !(f->ceilingpic == skyflatnum && b->ceilingpic == skyflatnum);
    lower = !side->bottomtexture && b->floorheight > f->floorheight;
-   /* whether it does is for when it is drawn: a light may change */
-   band  = f->ceilingpic == skyflatnum && b->ceilingpic == skyflatnum
-      && HW_F(b->ceilingheight) < level_top && (!draw || hw_marks(seg, f, b, 0));
+   band  = what != GAPS_KEPT && f->ceilingpic == skyflatnum && b->ceilingpic == skyflatnum
+      && HW_F(b->ceilingheight) < level_top && hw_marks(seg, f, b, 0);
    if (!upper && !lower && !band)
       return 0;
    if (f->floor_slope || f->ceiling_slope || b->floor_slope || b->ceiling_slope || hw_closed(seg))
       return 0;
-   if (draw)
+   if (band)
+      hw_sky_band(c, seg, b);
+   if (!upper && !lower)
+      return 0;
+   if (what != GAPS_KEEP)
    {
-      if (band)
-         hw_sky_band(c, seg, b);
-      if (!upper && !lower)
-         return 1;
       b = R_FakeFlat(seg->backsector, &bs, &fl, &cl, TRUE);
       if (upper)
          hw_seg_gap(c, seg, f, b, 1, cl + (hw_view.extralight << 4));
@@ -4358,11 +4448,12 @@ static int hw_seg_gaps(hw_ctx_t *c, const seg_t *seg, int draw)
  * over one that is under the view. */
 static void hw_under(hw_ctx_t *c, int num)
 {
-   int id = (int)(subsectors[num].sector - sectors), fl, cl, k;
+   int id, fl, cl, k;
    const sector_t *own = subsectors[num].sector, *by;
    sector_t tempsec;
-   if (!sec_under || !sec_over)
+   if (!sec_under || !sec_over || (own->floorheight <= viewz && own->ceilingheight >= viewz))
       return;
+   id = (int)(own - sectors);
    for (k = 0; k < 2; k++)
    {
       const int *next = k ? sec_over : sec_under;
@@ -4396,22 +4487,26 @@ static void keep_shapes(hw_ctx_t *c, int num, const subsector_t *sub)
 {
    sector_t tempsec;
    int fl, cl, i;
-   const sector_t *front = R_FakeFlat(sub->sector, &tempsec, &fl, &cl, FALSE);
+   const sector_t *front = R_FakeFlat(sub_plane ? &sectors[sub_plane[num]] : sub->sector,
+         &tempsec, &fl, &cl, FALSE);
    hw_plane(c, num, front, 0, front->floorpic, fl, front->floor_xoffs, front->floor_yoffs,
          HW_ST_OPAQUE, 255);
    hw_plane(c, num, front, 1, front->ceilingpic, cl, front->ceiling_xoffs, front->ceiling_yoffs,
          HW_ST_OPAQUE, 255);
+   front = R_FakeFlat(sub->sector, &tempsec, &fl, &cl, FALSE);
    hw_slabs(c, num, sub->sector, 0);
    for (i = 0; i < sub->numlines; i++)
    {
       hw_seg(c, &segs[sub->firstline + i], front);
-      c->gaps |= hw_seg_gaps(c, &segs[sub->firstline + i], 0);
+      if (hw_seg_gaps(c, &segs[sub->firstline + i], GAPS_KEEP))
+         c->gaps |= 1u << (i < 31 ? i : 31);
    }
 }
 
 /* a subsector's own planes and segs, both sides of each, to be kept */
 static int keep_build(hw_ctx_t *c, int num, const subsector_t *sub, unsigned serial)
 {
+   unsigned i;
    hw_built_t *b;
    if (c->nbuilt == c->builtcap)
       return 0;
@@ -4434,6 +4529,8 @@ static int keep_build(hw_ctx_t *c, int num, const subsector_t *sub, unsigned ser
    }
    b->nv = c->vbase + c->vcount - b->v0;
    b->nk = c->nkp - b->k0;
+   for (i = b->k0; i < c->nkp; i++)
+      c->kp[i].moves = (unsigned char)keep_is_moving(c->kp[i].texref);
    c->nbuilt++;
    return 1;
 }
@@ -4513,9 +4610,14 @@ void HW_SceneSubsectors(hw_ctx_t *c, int first, int last, int step)
       hw_sky_cap(c, num, front);
       if (keep_on && keep_draw(c, num, sub))
       {
-         if (keep_sub[num].gaps)
-            for (i = 0; i < sub->numlines; i++)
-               hw_seg_gaps(c, &segs[sub->firstline + i], 1);
+         unsigned gaps = keep_sub[num].gaps;
+         for (i = 0; gaps; i++)
+         {
+            if (gaps & 1)
+               hw_seg_gaps(c, &segs[sub->firstline + i], GAPS_KEPT);
+            if (i < 31 || i + 1 >= sub->numlines)
+               gaps >>= 1;
+         }
          hw_under(c, num);
          c->num_lit = -1;
          for (po = sub->poly; po; po = po->subnext)
@@ -4585,7 +4687,7 @@ void HW_SceneSubsectors(hw_ctx_t *c, int first, int last, int step)
          if (seg_po[sub->firstline + i])
             continue;
          hw_seg(c, &segs[sub->firstline + i], front);
-         hw_seg_gaps(c, &segs[sub->firstline + i], 1);
+         hw_seg_gaps(c, &segs[sub->firstline + i], GAPS_DRAW);
       }
    }
 }

@@ -798,7 +798,7 @@ void ST_Ticker(void)
    * value. */
   if (raven)
   {
-    extern int inventory, inventoryTics, inv_ptr;
+    extern int inventory, inventoryTics, inv_ptr, ArtifactFlash;
     int curhealth = plyr->health;
     int delta;
 
@@ -809,6 +809,10 @@ void ST_Ticker(void)
       inventory = FALSE;
       plyr->readyArtifact = plyr->inventory[inv_ptr].type;
     }
+
+    /* a tic a frame of it, however many frames are drawn */
+    if (ArtifactFlash)
+      ArtifactFlash--;
 
     if (curhealth < 0)
       curhealth = 0;
@@ -1243,7 +1247,6 @@ static void ST_HereticDrawer(void)
       sprintf(fname, "USEARTI%c", 'A' + (ArtifactFlash - 1));
       if (W_CheckNumForName(fname) >= 0)
         V_DrawNamePatch(182, 161, FG, fname, CR_DEFAULT, VPT_STRETCH);
-      ArtifactFlash--;
     }
     else if (plyr->readyArtifact > 0 && plyr->readyArtifact < NUMARTIFACTS)
     {
@@ -1563,7 +1566,6 @@ static void ST_HexenDrawer(void)
       sprintf(fname, "USEARTI%c", 'A' + (ArtifactFlash - 1));
       if (W_CheckNumForName(fname) >= 0)
         V_DrawNamePatch(148, 164, FG, fname, CR_DEFAULT, VPT_STRETCH);
-      ArtifactFlash--;
     }
     else if (plyr->readyArtifact > 0 &&
              plyr->readyArtifact < HEXEN_NUMARTIFACTS)

@@ -1455,7 +1455,7 @@ void P_PlayerUseArtifact(player_t *player, int arti)
         if (player == &players[consoleplayer])
         {
           S_StartSound(NULL, heretic_sfx_artiuse);
-          ArtifactFlash = 4;
+          ArtifactFlash = 5;   /* 4 to 1 are drawn: ST_Ticker comes first */
         }
       }
       else if (!(hexen && arti >= hexen_arti_firstpuzzitem))

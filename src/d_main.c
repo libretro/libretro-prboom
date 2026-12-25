@@ -716,6 +716,10 @@ static void D_SetPageName(const char *name)
    * missing lump. */
   if (raven && name && !strcmp(name, "TITLEPIC"))
     name = "TITLE";
+  /* Nor have they any use for Boom's credits, which is the page without a
+   * name: they have their own. */
+  if (raven && !name && W_CheckNumForName("CREDIT") >= 0)
+    name = "CREDIT";
   pagename = name;
 }
 

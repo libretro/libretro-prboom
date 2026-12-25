@@ -190,6 +190,19 @@ extern unsigned char v_row_marks[];
 void V_MarkRows(int y0, int y1);
 void V_MarkAll(void);
 
+/* The rows marked since V_WatchRows: none when from is past to. */
+extern int v_rows_from, v_rows_to;
+void V_WatchRows(void);
+
+/* Between these nothing is drawn: V_DrawNumPatch, V_FillRect and V_CopyRect
+ * add what they were asked for to a sum, which says whether a drawer would
+ * draw what it drew the last time.  A drawer that is asked this way must
+ * leave everything as it was. */
+extern dbool v_tallying;
+void V_TallyStart(void);
+void V_TallyAdd(int a, int b, int c, int d);
+uint64_t V_TallyEnd(void);
+
 typedef struct
 {
   int x, y;

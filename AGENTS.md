@@ -123,7 +123,12 @@ and nothing of Doom.
   plain play (`hw_plain_frame`: no menu, pause or automap) is taken to
   have changed every row. Anything that writes `screens[0]` directly
   during plain play must call `V_MarkAll`, or its pixels never reach the
-  screen. The status bar is drawn by its delta path on plain frames.
+  screen. The status bar is drawn by its delta path on plain frames,
+  and Heretic's and Hexen's are left as they are when the calls they would
+  draw with add up to what they did (`ST_HeldFrom`, `V_TallyStart`): a
+  drawer that can be asked that way changes nothing but the screen.
+  `V_KEY16` and `V_KEY32` are "show the scene here" in it, and no palette
+  has a colour that is one of them.
   A row is first compared as the software screen has it
   (`hw_overlay_look`), and only the part that differs is made into texels
   (`hw_overlay_row`); the layer is drawn over the frame only where a

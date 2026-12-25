@@ -269,11 +269,46 @@ void V_InitColorTranslation(void)
 // No return.
 //
 unsigned char v_row_marks[MAX_SCREENHEIGHT + 1];
+int v_rows_from, v_rows_to;
+
+void V_WatchRows(void)
+{
+  v_rows_from = MAX_SCREENHEIGHT;
+  v_rows_to   = -1;
+}
+
+dbool v_tallying;
+static uint64_t v_tally;
+
+void V_TallyStart(void)
+{
+  v_tallying = TRUE;
+  v_tally    = 1;
+}
+
+void V_TallyAdd(int a, int b, int c, int d)
+{
+  const uint64_t mul = ((uint64_t)0x9E3779B9u << 32) | 0x7F4A7C15u;
+  v_tally = (v_tally ^ (((uint64_t)(uint32_t)a << 32) | (uint32_t)b)) * mul;
+  v_tally ^= v_tally >> 29;
+  v_tally = (v_tally ^ (((uint64_t)(uint32_t)c << 32) | (uint32_t)d)) * mul;
+  v_tally ^= v_tally >> 32;
+}
+
+uint64_t V_TallyEnd(void)
+{
+  v_tallying = FALSE;
+  return v_tally;
+}
 
 void V_MarkRows(int y0, int y1)
 {
   if (!hw_active)
     return;
+  if (y0 < v_rows_from)
+    v_rows_from = y0;
+  if (y1 > v_rows_to)
+    v_rows_to = y1;
   if (y0 < 0)
     y0 = 0;
   if (y1 >= SCREENHEIGHT)
@@ -296,6 +331,12 @@ void V_CopyRect(int srcx, int srcy, int srcscrn, int width,
   uint8_t *src;
   uint8_t *dest;
 
+  if (v_tallying)
+  {
+    V_TallyAdd(srcx, srcy, srcscrn, width);
+    V_TallyAdd(height, destx, desty, (destscrn << 8) | (int)flags);
+    return;
+  }
   if (flags & VPT_STRETCH)
   {
     srcx=srcx*SCREENWIDTH/320;
@@ -817,6 +858,11 @@ void V_DrawNumPatch(int x, int y, int scrn, int lump,
   if(lump < 0)
   {
     I_Error("V_DrawNumPatch: missing lump won't be drawn");
+    return;
+  }
+  if (v_tallying)
+  {
+    V_TallyAdd(x, y, lump, (scrn << 24) | (cm << 12) | (int)flags);
     return;
   }
     
@@ -1696,6 +1742,12 @@ void V_SetPalette(int pal)
 void V_FillRect(int x, int y, int width, int height, uint8_t colour)
 {
   int i;
+  if (v_tallying)
+  {
+    V_TallyAdd(x, y, width, height);
+    V_TallyAdd(colour, 0, 0, 0);
+    return;
+  }
   V_MarkRows(y, y + height - 1);
   if (VID_TRUECOLOR)
   {

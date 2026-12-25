@@ -690,7 +690,7 @@ void HW_RenderPlayerView(player_t *player)
    /* the view's pixels belong to the scene: rows something was drawn on
     * since they were last cleared go back to the key.  A frame that was
     * not drawn had its rows marked and never looked at. */
-   for (y = 0; y < viewheight && y < MAX_SCREENHEIGHT; y++)
+   for (y = 0; y < viewheight && y < hw_held_from && y < MAX_SCREENHEIGHT; y++)
    {
       if (!overlay_unkeyed[y] && !v_row_marks[y])
          continue;

@@ -63,6 +63,10 @@ void ST_Ticker(void);
 // Called by main loop.
 void ST_Drawer(dbool   st_statusbaron, dbool   refresh, dbool   fullmenu);
 
+// Called before a hardware renderer's view, with what ST_Drawer will be
+// given after it: the first row of the screen that is to stay as it is.
+int ST_HeldFrom(dbool statusbaron, dbool refresh);
+
 // Called when the console player is spawned on each level.
 void ST_Start(void);
 

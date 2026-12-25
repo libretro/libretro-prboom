@@ -1179,7 +1179,7 @@ static void ST_HereticDrawer(void)
       int bar_dst_y     = (HST_Y * SCREENHEIGHT) / 200;
       int bar_scaled_h  = SCREENHEIGHT - bar_dst_y;
 
-      if (st_firsttime || barback_cached_w != SCREENWIDTH || barback_cached_h != SCREENHEIGHT)
+      if (!v_tallying && (st_firsttime || barback_cached_w != SCREENWIDTH || barback_cached_h != SCREENHEIGHT))
       {
         /* Stretch BARBACK once into the top of the BG buffer (y=0). */
         V_DrawNumPatch(ST_X, 0, BG, barback_lump, CR_DEFAULT, VPT_STRETCH);
@@ -1614,6 +1614,43 @@ static void ST_HexenDrawer(void)
   }
 }
 
+/* Heretic's and Hexen's bar, whichever it is */
+static void ST_RavenDrawer(dbool statusbaron)
+{
+  if (hexen)
+  {
+    if (statusbaron)
+      ST_HexenDrawer();
+  }
+  else if (statusbaron)
+    ST_HereticDrawer();
+  else
+    ST_HereticFullscreenDrawer();
+}
+
+/* That bar is drawn whole, and reaches up into the view.  When it would be
+ * what it was the last time, and nothing was drawn over it since, its rows
+ * are left alone: the screen a hardware renderer reads keeps its pixels. */
+static uint64_t st_raven_sum;
+static int      st_raven_from;
+static dbool    st_raven_held;
+
+int ST_HeldFrom(dbool statusbaron, dbool refresh)
+{
+  uint64_t sum;
+  if (!raven)
+    return SCREENHEIGHT;
+  V_TallyStart();
+  V_TallyAdd(SCREENWIDTH, SCREENHEIGHT, viewheight, statusbaron);
+  V_TallyAdd(vid_pixelbytes, 0, 0, 0);
+  ST_RavenDrawer(statusbaron);
+  sum = V_TallyEnd();
+  st_raven_held = sum == st_raven_sum && !refresh && !st_firsttime
+    && v_rows_to < st_raven_from;
+  st_raven_sum = sum;
+  return st_raven_held ? st_raven_from : SCREENHEIGHT;
+}
+
 void ST_Drawer(dbool statusbaron, dbool refresh, dbool fullmenu)
 {
   /* cph - let status bar on be controlled
@@ -1624,27 +1661,19 @@ void ST_Drawer(dbool statusbaron, dbool refresh, dbool fullmenu)
 
   ST_doPaletteStuff();  // Do red-/gold-shifts from damage/items
 
-  /* Hexen has its own status bar (its own lumps); draw it and return before
-   * the Doom bar code, which has no Hexen graphics. */
-  if (hexen)
+  /* Heretic and Hexen have bars of their own (their own lumps); the Doom
+   * bar's widgets are not loaded for them (see ST_loadGraphics). */
+  if (raven)
   {
-    if (statusbaron)
-      ST_HexenDrawer();
-    return;
-  }
-
-  /* The Doom status bar widgets/background are not loaded for Heretic
-   * (see ST_loadGraphics). Draw the Heretic bar instead (its own lumps),
-   * then return before the Doom bar code. */
-  if (heretic)
-  {
-    if (statusbaron)
+    if (!st_raven_held)
     {
-      ST_HereticDrawer();
-      st_firsttime = FALSE;
+      V_WatchRows();
+      ST_RavenDrawer(statusbaron);
+      st_raven_from = v_rows_from;
+      V_WatchRows();
     }
-    else
-      ST_HereticFullscreenDrawer();
+    st_raven_held = FALSE;
+    st_firsttime  = FALSE;
     return;
   }
 

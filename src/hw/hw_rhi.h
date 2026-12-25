@@ -271,6 +271,9 @@ int  HW_CanHDR(void);            /* the one selected can */
  * alone, so v_row_marks says which rows of the screen changed.  Any other
  * frame is taken to have changed all of it. */
 extern int hw_plain_frame;
+/* the first row of the software screen that the next view leaves alone:
+ * what is over it there is what was */
+extern int hw_held_from;
 enum hw_renderer HW_Renderer(void);
 const hw_backend_t *HW_Select(enum hw_renderer r);
 void HW_ContextReset(void);

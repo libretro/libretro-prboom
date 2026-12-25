@@ -92,6 +92,7 @@
 /* this frame, and the last, drew nothing over the 3D view but through
  * the V_ functions (see hw_rhi.h) */
 int hw_plain_frame;
+int hw_held_from;
 static int hw_plain_last;
 #include "d_main.h"
 #include "d_deh.h"  // Ty 04/08/98 - Externalizations
@@ -382,6 +383,8 @@ void D_Display (void)
       }
       else
       {
+        const dbool statusbar = (viewheight != SCREENHEIGHT)
+          || ((automapmode & am_active) && !(automapmode & am_overlay));
         if (viewactive && players[displayplayer].mo)
         {
           /* a frame only the status bar and the HUD draw over: those go
@@ -389,7 +392,11 @@ void D_Display (void)
           hw_plain_frame = hw_active && !menuactive && !paused
             && !(automapmode & am_active) && viewwidth == SCREENWIDTH;
           if (hw_active)
+          {
+            hw_held_from = hw_plain_frame && hw_plain_last
+              ? ST_HeldFrom(statusbar, FALSE) : SCREENHEIGHT;
             HW_RenderPlayerView (&players[displayplayer]);
+          }
           else
             R_RenderPlayerView (&players[displayplayer]);
         }
@@ -398,8 +405,7 @@ void D_Display (void)
         /* the screen a hardware renderer reads keeps its pixels from one
          * frame to the next, so the bar redraws only what changed */
         ST_Drawer(
-            ((viewheight != SCREENHEIGHT)
-             || ((automapmode & am_active) && !(automapmode & am_overlay))),
+            statusbar,
             !(hw_plain_frame && hw_plain_last),
             (menuactive == mnact_full));
         HU_Drawer();

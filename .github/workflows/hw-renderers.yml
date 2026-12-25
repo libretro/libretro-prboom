@@ -42,6 +42,9 @@ jobs:
       - name: Build core
         run: make -j$(nproc)
 
+      - name: An object goes with its headers, without make clean
+        run: tools/header_deps.sh
+
       - name: Fetch IWAD
         run: |
           curl -sL -o freedoom.zip \
@@ -84,6 +87,9 @@ jobs:
 
       - name: The Windows core's own objects take no lock and stop for nothing
         run: NM=x86_64-w64-mingw32-nm tools/no_locks_no_abort.sh prboom_libretro.dll
+
+      - name: The Windows core's objects go with their headers
+        run: tools/header_deps.sh platform=win CC=x86_64-w64-mingw32-gcc
 
       - name: Install Wine and a Direct3D 12 that takes DXIL
         run: |

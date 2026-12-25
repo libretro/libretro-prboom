@@ -831,8 +831,13 @@ else
 	LD = $(CC)
 endif
 
-%.o: %.c
-	$(CC) $(CFLAGS) -c $(OBJOUT)$@ $<
+MAKEFILES_USED = Makefile Makefile.common
+ifeq (,$(findstring msvc,$(platform)))
+DEPFLAGS = -MMD -MP
+endif
+
+%.o: %.c $(MAKEFILES_USED)
+	$(CC) $(DEPFLAGS) $(CFLAGS) -c $(OBJOUT)$@ $<
 
 ifeq ($(platform), theos_ios)
 COMMON_FLAGS := -DIOS $(COMMON_DEFINES) -I$(THEOS_INCLUDE_PATH) -Wno-error
@@ -851,9 +856,11 @@ endif
 
 clean-objs:
 	rm -f $(OBJECTS)
+	rm -f $(OBJECTS:.o=.d)
 
 clean:
 	rm -f $(OBJECTS) $(TARGET) $(TARGET_NRO)
+	rm -f $(OBJECTS:.o=.d)
 
 install:
 	install -D -m 755 $(TARGET) $(DESTDIR)$(libdir)/$(LIBRETRO_DIR)/$(TARGET)
@@ -870,11 +877,23 @@ endif
 # mangle into a syntax error, and it memaligns its output buffer there,
 # which must never meet Z_Free.  u_png.c frees rpng-owned buffers with
 # (free) for the same reason.
-libretro/libretro-common/formats/png/rpng.o: libretro/libretro-common/formats/png/rpng.c
-	$(CC) $(filter-out -include z_zone.h,$(CFLAGS)) -c $(OBJOUT)$@ $<
+libretro/libretro-common/formats/png/rpng.o: libretro/libretro-common/formats/png/rpng.c $(MAKEFILES_USED)
+	$(CC) $(DEPFLAGS) $(filter-out -include z_zone.h,$(CFLAGS)) -c $(OBJOUT)$@ $<
 
 # rjpeg, like rpng, is vendored verbatim and allocates with raw libc;
 # keep it out of the z_zone malloc-macro regime (u_png.c frees its buffers
 # with (free) at the single zone-crossing point).
-libretro/libretro-common/formats/jpeg/rjpeg.o: libretro/libretro-common/formats/jpeg/rjpeg.c
-	$(CC) $(filter-out -include z_zone.h,$(CFLAGS)) -c $(OBJOUT)$@ $<
+libretro/libretro-common/formats/jpeg/rjpeg.o: libretro/libretro-common/formats/jpeg/rjpeg.c $(MAKEFILES_USED)
+	$(CC) $(DEPFLAGS) $(filter-out -include z_zone.h,$(CFLAGS)) -c $(OBJOUT)$@ $<
+
+# An object goes with every header it was made from, and with the flags in
+# here: two files built against different versions of a struct link without a
+# word and write over each other.  The compiler notes the headers in a .d
+# next to the object; MSVC has nothing to write one with, so there any
+# header counts for all.  Last in here, so that `all` stays the first target.
+ifneq (,$(findstring msvc,$(platform)))
+$(OBJECTS): $(wildcard src/*.h src/*/*.h src/*/*/*.h libretro/*.h \
+	libretro/libretro-common/include/*.h libretro/libretro-common/include/*/*.h)
+else
+-include $(OBJECTS:.o=.d)
+endif

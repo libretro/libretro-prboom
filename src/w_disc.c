@@ -66,6 +66,7 @@ typedef struct
 {
   RFILE   *file;
   unsigned char *mem;               /* instead, for one out of an archive */
+  dbool    lent;                    /* which is the archive's own */
   int64_t  size;                    /* of the file */
   int64_t  begin;                   /* where its first sector is */
   int      sector, skip;            /* bytes of one, and before its data */
@@ -110,7 +111,8 @@ static void image_close(image_t *m)
 #endif
   if (m->file)
     filestream_close(m->file);
-  free(m->mem);
+  if (!m->lent)
+    free(m->mem);
   free(m->wads);
   memset(m, 0, sizeof(*m));
 }
@@ -645,8 +647,8 @@ static unsigned char *whole_file(image_t *m, const found_t *w)
   if (m->kind == IS_7Z)
   {
     size_t len = 0;
-    if (r7z_archive_extract((r7z_archive_t *)m->archive, (uint32_t)w->at,
-          &data, &len) != R7Z_OK)
+    if (r7z_archive_extract_detach((r7z_archive_t *)m->archive,
+          (uint32_t)w->at, &data, &len) != R7Z_OK)
       return NULL;
     if (len == w->size)
       return data;
@@ -677,6 +679,29 @@ static unsigned char *whole_file(image_t *m, const found_t *w)
     return data;
   free(data);
   return NULL;
+}
+
+/* A disc in an archive.  A 7z has it unpacked already, with whatever else
+ * was packed along, and lends it. */
+static void image_in(image_t *m, const found_t *w, image_t *disc)
+{
+  memset(disc, 0, sizeof(*disc));
+  disc->sector = SECTOR;
+  disc->size   = w->size;
+#ifdef HAVE_7ZIP
+  if (m->kind == IS_7Z)
+  {
+    const uint8_t *data = NULL;
+    size_t         len  = 0;
+
+    if (r7z_archive_entry_borrow((r7z_archive_t *)m->archive,
+          (uint32_t)w->at, &data, &len) == R7Z_OK && len == w->size)
+      disc->mem = (unsigned char *)data;
+    disc->lent = TRUE;
+    return;
+  }
+#endif
+  disc->mem = whole_file(m, w);
 }
 
 /* ---- which wad ---- */
@@ -711,33 +736,88 @@ static dbool magic_is_game(const unsigned char *magic, const char *name)
       || (!memcmp(magic, "PWAD", 4) && !strcasecmp(name, "chex.wad"));
 }
 
-/* A whole wad; and one that is a game has a palette. */
-static dbool wad_is_whole(const unsigned char *data, uint32_t length,
-                          dbool game)
+/* A file of a disc that is in memory is moved to where the disc begins, a
+ * sector after the other, and what is left of the disc is let go: it and
+ * the file would else be there both. */
+static unsigned char *disc_to_file(image_t *m, const found_t *w)
 {
-  wadinfo_t  header;
-  filelump_t lump;
-  int64_t    num, at;
-  dbool      playpal = !game;
+  unsigned char *data = m->mem, *out = data, *less;
+  const int64_t  from = m->begin + w->at * m->sector + m->skip;
+  int64_t        size = w->size, at;
 
-  memcpy(&header, data, sizeof(header));
+  if ((size + SECTOR - 1) / SECTOR > (m->size - m->begin) / m->sector - w->at)
+    return NULL;
+  for (at = from; size > 0; at += m->sector, size -= SECTOR, out += SECTOR)
+    memmove(out, data + at, (size_t)(size < SECTOR ? size : SECTOR));
+  m->mem  = NULL;
+  m->size = 0;
+  less    = (unsigned char *)realloc(data, w->size);
+  return less ? less : data;
+}
+
+/* So much of a disc's file, from somewhere in it. */
+static dbool disc_part(image_t *m, const found_t *w, void *out, int64_t at,
+                       int64_t size)
+{
+  const int64_t  first = at / SECTOR, skip = at % SECTOR;
+  unsigned char *part;
+  dbool          ok;
+
+  if (at < 0 || size < 0 || at + size > (int64_t)w->size)
+    return FALSE;
+  part = (unsigned char *)malloc((size_t)(skip + size + 1));
+  ok   = part && iso_read(m, part, w->at + first, skip + size);
+  if (ok)
+    memcpy(out, part + skip, (size_t)size);
+  free(part);
+  return ok;
+}
+
+/* A whole wad; and one that is a game has a palette.  It is all in `data`,
+ * or on the disc that is in memory. */
+static dbool wad_is_whole(image_t *m, const found_t *w,
+                          const unsigned char *data, dbool game)
+{
+  const int64_t  length = w->size;
+  wadinfo_t      header;
+  filelump_t     lump;
+  unsigned char *dir = NULL;
+  int64_t        num, at;
+  dbool          playpal = !game;
+
+  if (data)
+    memcpy(&header, data, sizeof(header));
+  else if (!disc_part(m, w, &header, 0, sizeof(header)))
+    return FALSE;
   num = LONG(header.numlumps);
   at  = LONG(header.infotableofs);
   if (num < 0 || at < (int64_t)sizeof(header)
-      || at + num * (int64_t)sizeof(lump) > (int64_t)length)
+      || at + num * (int64_t)sizeof(lump) > length)
     return FALSE;
-  for (; num > 0; num--, at += sizeof(lump))
+  if (!data)
   {
-    memcpy(&lump, data + at, sizeof(lump));
+    dir = (unsigned char *)malloc((size_t)num * sizeof(lump) + 1);
+    if (!dir || !disc_part(m, w, dir, at, num * (int64_t)sizeof(lump)))
+    {
+      free(dir);
+      return FALSE;
+    }
+  }
+  else
+    data += at;
+  for (at = 0; num > 0; num--, at += sizeof(lump))
+  {
+    memcpy(&lump, (dir ? dir : data) + at, sizeof(lump));
     lump.filepos = LONG(lump.filepos);
     lump.size    = LONG(lump.size);
     if (lump.size && (lump.size < 0 || lump.filepos < 0
-          || (int64_t)lump.filepos + lump.size > (int64_t)length))
-      return FALSE;
+          || (int64_t)lump.filepos + lump.size > length))
+      break;
     if (!strncmp(lump.name, "PLAYPAL", 8))
       playpal = TRUE;
   }
-  return playpal;
+  free(dir);
+  return !num && playpal;
 }
 
 static int game_rank(const char *name, const char *const *names, int count)
@@ -796,27 +876,35 @@ static unsigned char *take_wad(image_t *m, const want_t *want, char *name,
 
   while ((w = best_file(m, want, FALSE)))
   {
-    const uint32_t size = w->size;
-    unsigned char  magic[4], *data;
+    found_t        whole = *w;
+    unsigned char  magic[4], *data = NULL;
 
     if (!wad_magic(m, w, magic) || (!want->mod && !magic_is_game(magic, w->name)))
     {
       w->size = 0;                  /* the next best, then */
       continue;
     }
-    data    = whole_file(m, w);
     w->size = 0;
-    if (data && (want->mod ? !memcmp(data, "PWAD", 4) || !memcmp(data, "IWAD", 4)
-                           : magic_is_game(data, w->name))
-        && wad_is_whole(data, size, !want->mod))
+    if (m->mem && !m->lent)         /* a disc: gone, once this is taken */
     {
-      strcpy(name, w->name);
-      *length = (int)size;
+      if (wad_is_whole(m, &whole, NULL, !want->mod))
+        data = disc_to_file(m, &whole);
+    }
+    else if ((data = whole_file(m, &whole))
+        && (!(want->mod ? !memcmp(data, "PWAD", 4) || !memcmp(data, "IWAD", 4)
+                        : magic_is_game(data, whole.name))
+          || !wad_is_whole(m, &whole, data, !want->mod)))
+    {
+      free(data);
+      continue;
+    }
+    if (data)
+    {
+      strcpy(name, whole.name);
+      *length = (int)whole.size;
       return data;
     }
-    if (!data)
-      lprintf(LO_WARN, "W_OpenDisc: %s is damaged\n", w->name);
-    free(data);
+    lprintf(LO_WARN, "W_OpenDisc: %s is damaged\n", w->name);
   }
   /* An archive may have the disc in it that the game is on. */
   while (!want->mod && (w = best_file(m, want, TRUE)))
@@ -824,11 +912,8 @@ static unsigned char *take_wad(image_t *m, const want_t *want, char *name,
     image_t        disc;
     unsigned char *data = NULL;
 
-    memset(&disc, 0, sizeof(disc));
-    disc.sector = SECTOR;
-    disc.size   = w->size;
-    disc.mem    = whole_file(m, w);
-    w->size     = 0;
+    image_in(m, w, &disc);
+    w->size = 0;
     if (disc.mem && iso_list(&disc, 0))
       data = take_wad(&disc, want, name, length);
     image_close(&disc);

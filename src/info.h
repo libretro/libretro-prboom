@@ -5771,15 +5771,15 @@ typedef enum
 typedef struct
 {
   spritenum_t sprite;       /* sprite number to show                       */
-  long        frame;        /* which frame/subframe of the sprite is shown */
-  long        tics;         /* number of gametics this frame should last   */
+  int         frame;        /* which frame/subframe of the sprite is shown */
+  int         tics;         /* number of gametics this frame should last   */
   actionf_t   action;       /* code pointer to function for action if any  */
   statenum_t  nextstate;    /* linked list pointer to next state or zero   */
-  long        misc1, misc2; /* apparently never used in DOOM               */
+  int         misc1, misc2; /* apparently never used in DOOM               */
   /* MBF21 (inert unless mbf21_features): 8 codepointer arg fields and
    * a frame-flags field (MBF21 Bits on a Frame). */
-  long        args[8];
-  long        flags;
+  int         args[8];
+  int         flags;
 } state_t;
 
 /* MBF21 frame flags ("MBF21 Bits" in a Frame definition). */

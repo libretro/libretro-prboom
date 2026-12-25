@@ -99,14 +99,6 @@ typedef struct {
   size_t elem;
 } udmf_arr_t;
 
-static void udmf_arr_init(udmf_arr_t *a, size_t elem)
-{
-  a->data     = NULL;
-  a->count    = 0;
-  a->capacity = 0;
-  a->elem     = elem;
-}
-
 static void udmf_arr_clear(udmf_arr_t *a)
 {
   if (a->data)
@@ -134,6 +126,11 @@ static void *udmf_arr_push(udmf_arr_t *a, const void *src)
   a->count++;
   return slot;
 }
+
+/* The tables are done with once the level is made of them.  They are kept
+ * for the next, which may be a state of the same one, but no more of them
+ * than this. */
+#define UDMF_KEEP (16 * 1024 * 1024)
 
 static udmf_arr_t udmf_lines;
 static udmf_arr_t udmf_sides;
@@ -559,6 +556,24 @@ static void dsda_ParseUDMFIdentifier(scanner_t *s)
   else dsda_SkipValue(s);
 }
 
+static udmf_arr_t *const udmf_all[] =
+{
+  &udmf_lines, &udmf_sides, &udmf_vertices, &udmf_sectors, &udmf_things
+};
+#define UDMF_ALL (sizeof(udmf_all) / sizeof(udmf_all[0]))
+
+void dsda_DoneUDMF(void)
+{
+  size_t i, held = 0;
+
+  memset(&udmf, 0, sizeof(udmf));
+  for (i = 0; i < UDMF_ALL; i++)
+    held += udmf_all[i]->capacity * udmf_all[i]->elem;
+  if (held > UDMF_KEEP)
+    for (i = 0; i < UDMF_ALL; i++)
+      udmf_arr_clear(udmf_all[i]);
+}
+
 void dsda_ParseUDMF(const unsigned char* buffer, size_t length, udmf_errorfunc err)
 {
   scanner_t s;
@@ -566,20 +581,13 @@ void dsda_ParseUDMF(const unsigned char* buffer, size_t length, udmf_errorfunc e
   udmf_err = err;
   scanner_set_error_callback(err);
 
-  /* Release any backing arrays from a previous parse.  The element payloads
-   * (strings) live in the level zone and are freed by the engine on level
-   * unload, so we only free the array storage itself here. */
-  udmf_arr_clear(&udmf_lines);
-  udmf_arr_clear(&udmf_sides);
-  udmf_arr_clear(&udmf_vertices);
-  udmf_arr_clear(&udmf_sectors);
-  udmf_arr_clear(&udmf_things);
-
-  udmf_arr_init(&udmf_lines,    sizeof(udmf_line_t));
-  udmf_arr_init(&udmf_sides,    sizeof(udmf_side_t));
-  udmf_arr_init(&udmf_vertices, sizeof(udmf_vertex_t));
-  udmf_arr_init(&udmf_sectors,  sizeof(udmf_sector_t));
-  udmf_arr_init(&udmf_things,   sizeof(udmf_thing_t));
+  udmf_lines.elem    = sizeof(udmf_line_t);
+  udmf_sides.elem    = sizeof(udmf_side_t);
+  udmf_vertices.elem = sizeof(udmf_vertex_t);
+  udmf_sectors.elem  = sizeof(udmf_sector_t);
+  udmf_things.elem   = sizeof(udmf_thing_t);
+  udmf_lines.count   = udmf_sides.count  = udmf_vertices.count = 0;
+  udmf_sectors.count = udmf_things.count = 0;
 
   scanner_init(&s, (const char *)buffer, (int)length);
 

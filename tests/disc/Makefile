@@ -23,7 +23,7 @@ endif
 
 O := disc_out
 CFLAGS += -DHAVE_RAR -DHAVE_7ZIP
-FUZZ_SRC := disc_fuzz.c $(RA)/src/w_disc.c $(RA)/src/i_cpu_features.c \
+FUZZ_SRC := disc_fuzz.c $(RA)/src/w_disc.c $(RA)/src/w_pk3.c $(RA)/src/i_cpu_features.c \
    $(LC)/streams/file_stream.c $(LC)/vfs/vfs_implementation.c \
    $(LC)/encodings/encoding_deflate.c $(LC)/encodings/encoding_crc32.c \
    $(LC)/compat/compat_strl.c $(LC)/compat/compat_posix_string.c \

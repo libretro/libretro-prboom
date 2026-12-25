@@ -123,6 +123,26 @@ char *AddDefaultExtension(char *path, const char *ext)
 // LUMP BASED ROUTINES.
 //
 
+static void W_CloseFile(wadfile_info_t *wadfile)
+{
+   if (!wadfile->handle)
+      return;
+   filestream_close(wadfile->handle);
+   wadfile->handle = NULL;
+#ifndef MEMORY_LOW
+#ifdef HAVE_MMAP
+   if (wadfile->mmapped)
+      munmap(wadfile->data, (size_t)wadfile->length);
+   else
+#endif
+      free(wadfile->data);
+   wadfile->data = NULL;
+#ifdef HAVE_MMAP
+   wadfile->mmapped = 0;
+#endif
+#endif
+}
+
 //
 // W_AddFile
 // All files are optional, but at least one file must be
@@ -142,6 +162,7 @@ static void W_AddFile(wadfile_info_t *wadfile)
    size_t wadfile_name_len;
    wadinfo_t   header;
    lumpinfo_t* lump_p;
+   int64_t     wadlen;
    unsigned    i;
    int         length;
    int         startlump;
@@ -217,20 +238,51 @@ static void W_AddFile(wadfile_info_t *wadfile)
     * than narrowing it into a size_t further down, where a negative
     * value becomes enormous. */
    if (wadfile->length > (int64_t)0x7fffffff)
+   {
       I_Error("W_AddFile: %s is %lld bytes; the wad format cannot describe "
               "a file past 2GB", wadfile->name, (long long)wadfile->length);
+      W_CloseFile(wadfile);
+      return;
+   }
    wadfile->data   = NULL;
 #ifdef HAVE_MMAP
    wadfile->mmapped = 0;
+#endif
+   {
+      unsigned char magic[4];
+      if (   wadfile->length >= (int64_t)sizeof(magic)
+          && rfread(magic, sizeof(magic), 1, wadfile->handle) == 1)
+         is_archive = W_IsPK3(magic, sizeof(magic));
+      rfseek(wadfile->handle, 0, SEEK_SET);
+   }
+
+   /* PK3/ZIP archive: translate it into a synthesized PWAD image and let
+    * the normal directory parse below consume that image.  Detected by
+    * magic, not extension, so renamed archives work too.  Its members are
+    * read off the file one by one, so only the image is ever in memory. */
+   if (is_archive)
+   {
+      int64_t newlen = 0;
+      wadfile->data  = W_TranslatePK3(wadfile->handle, wadfile->length,
+                                      &newlen, wadfile->name);
+      if (!wadfile->data)
+      {
+         I_Error("W_AddFile: couldn't translate PK3 archive %s",
+                 wadfile->name);
+         W_CloseFile(wadfile);
+         return;
+      }
+      wadfile->length = newlen;
+   }
+#ifdef HAVE_MMAP
    /* When the core option is enabled, memory-map the WAD so only the lumps
     * actually touched are paged in, instead of reading the whole file up
     * front.  Needs a real filesystem path (need_fullpath cores have one);
     * any failure -- archives inside a VFS, unmappable paths, an mmap()
     * error -- falls through to the malloc()+read path below.  The mapping is
-    * PROT_READ: WAD bytes are only ever a memcpy source (W_ReadLump / the
-    * directory parse), never written in place, and the memcache hands lumps
-    * back as private copies. */
-   if (prboom_mmap_wads && wadfile->length > 0)
+    * PROT_READ: WAD bytes are only ever read, most of them where they lie
+    * (W_LumpMemory), and never written in place. */
+   else if (prboom_mmap_wads && wadfile->length > 0)
    {
       const char *rp = filestream_get_path(wadfile->handle);
       if (rp)
@@ -250,36 +302,16 @@ static void W_AddFile(wadfile_info_t *wadfile)
       }
    }
 #endif
-   if (!wadfile->data)
+   if (!wadfile->data && wadfile->length > 0)
    {
       wadfile->data = malloc(wadfile->length);
-      if ( rfread(wadfile->data, wadfile->length, 1, wadfile->handle) != 1)
-         I_Error("W_AddFile: couldn't read wad data");
-   }
-
-   /* PK3/ZIP archive: translate it into a synthesized PWAD image and let
-    * the normal directory parse below consume that image.  Detected by
-    * magic, not extension, so renamed archives work too. */
-   if (W_IsPK3(wadfile->data, wadfile->length))
-   {
-      int64_t newlen = 0;
-      unsigned char *image = W_TranslatePK3(wadfile->data, wadfile->length,
-                                            &newlen, wadfile->name);
-      if (!image)
-         I_Error("W_AddFile: couldn't translate PK3 archive %s",
-                 wadfile->name);
-#ifdef HAVE_MMAP
-      if (wadfile->mmapped)
+      if (   !wadfile->data
+          || rfread(wadfile->data, wadfile->length, 1, wadfile->handle) != 1)
       {
-         munmap(wadfile->data, (size_t)wadfile->length);
-         wadfile->mmapped = 0;
+         I_Error("W_AddFile: couldn't read wad data");
+         W_CloseFile(wadfile);
+         return;
       }
-      else
-#endif
-         free(wadfile->data);
-      wadfile->data   = image;
-      wadfile->length = newlen;
-      is_archive      = TRUE;
    }
 #else
    /* The synthesized-image translation needs the whole archive in memory. */
@@ -322,6 +354,12 @@ static void W_AddFile(wadfile_info_t *wadfile)
         !strcasecmp(wadfile->name + wadfile_name_len - 4, ".gwa")))
       is_wad = TRUE;
 
+#ifdef MEMORY_LOW
+   wadlen = filestream_get_size(wadfile->handle);
+#else
+   wadlen = wadfile->length;
+#endif
+
    //jff 8/3/98 use logical output routine
    lprintf (LO_INFO," adding %s\n",wadfile->name);
    startlump = numlumps;
@@ -348,11 +386,8 @@ static void W_AddFile(wadfile_info_t *wadfile)
        * end of the mapping (a fault, not a caught error), and a negative
        * lump count sizes the malloc below by a negative number.
        *
-       * The bound has to come from the stream rather than
-       * wadfile->length, which only the non-MEMORY_LOW branch fills in.
+       * An archive's is that of the image made of it, and not the file's.
        */
-      int64_t wadlen = filestream_get_size(wadfile->handle);
-
       if (wadlen < (int64_t)sizeof(header))
       {
          I_Error("W_AddFile: %s is %lld bytes, too short to hold a wad "
@@ -416,6 +451,21 @@ static void W_AddFile(wadfile_info_t *wadfile)
       lump_p->wadfile = wadfile;                    //  killough 4/25/98
       lump_p->position = LONG(fileinfo->filepos);
       lump_p->size = LONG(fileinfo->size);
+      /* a lump is read where it lies, so it has to be in the file */
+      if (   lump_p->size < 0
+          || (lump_p->size && (lump_p->position < 0
+                            || lump_p->position >= wadlen)))
+      {
+         lprintf(LO_WARN, "W_AddFile: %s: %.8s is not in the file\n",
+                 wadfile->name, fileinfo->name);
+         lump_p->size = 0;
+      }
+      else if (lump_p->size > wadlen - lump_p->position && lump_p->size)
+      {
+         lprintf(LO_WARN, "W_AddFile: %s: %.8s is cut short\n",
+                 wadfile->name, fileinfo->name);
+         lump_p->size = (int)(wadlen - lump_p->position);
+      }
       lump_p->li_namespace = ns_global;              // killough 4/17/98
       strncpy (lump_p->name, fileinfo->name, 8);
       lump_p->source = wadfile->src;                    // Ty 08/29/98
@@ -689,22 +739,7 @@ void W_Exit(void)
 {
    unsigned i;
    for (i = 0; i < numwadfiles; i++)
-   {
-      if (wadfiles[i].handle)
-      {
-         filestream_close(wadfiles[i].handle);
-#ifndef MEMORY_LOW
-#ifdef HAVE_MMAP
-         if (wadfiles[i].mmapped)
-            munmap(wadfiles[i].data, (size_t)wadfiles[i].length);
-         else
-#endif
-            free(wadfiles[i].data);
-         wadfiles[i].data = NULL;
-#endif
-         wadfiles[i].handle = NULL;
-      }
-   }
+      W_CloseFile(&wadfiles[i]);
 }
 
 static void W_FreeReplaced(void);
@@ -728,20 +763,7 @@ void W_ReleaseAllWads(void)
          wadfiles[i].name = NULL;
       }
 
-      if(wadfiles[i].handle)
-      {
-         filestream_close(wadfiles[i].handle);
-#ifndef MEMORY_LOW
-#ifdef HAVE_MMAP
-         if (wadfiles[i].mmapped)
-            munmap(wadfiles[i].data, (size_t)wadfiles[i].length);
-         else
-#endif
-            free(wadfiles[i].data);
-         wadfiles[i].data = NULL;
-#endif
-         wadfiles[i].handle = NULL;
-      }
+      W_CloseFile(&wadfiles[i]);
    }
 
    W_CloseDiscs();
@@ -810,6 +832,59 @@ static void W_FreeReplaced(void)
   }
 }
 
+/* W_LumpMemory
+ * Where the lump lies in memory, at any alignment; NULL if it is empty or
+ * is read from the file (MEMORY_LOW).  Good until the wads are released,
+ * for a lump that is replaced as well, and never to be written to. */
+const void *W_LumpMemory(int lump)
+{
+  const lumpinfo_t     *l = &lumpinfo[lump];
+  const wadfile_info_t *f = l->wadfile;
+
+  if (!f || l->size <= 0)
+    return NULL;
+  if (f->embedded_data)
+    return &f->embedded_data[l->position];
+#ifndef MEMORY_LOW
+  if (f->data)
+    return &f->data[l->position];
+#endif
+  return NULL;
+}
+
+dbool W_LumpIsMapped(int lump)
+{
+#if !defined(MEMORY_LOW) && defined(HAVE_MMAP)
+  const wadfile_info_t *f = lumpinfo[lump].wadfile;
+  return f && !f->embedded_data && f->mmapped;
+#else
+  (void)lump;
+  return FALSE;
+#endif
+}
+
+/* W_ReadLumpHead
+ * The first `size` bytes of a lump that has as many, without the rest. */
+dbool W_ReadLumpHead(int lump, void *dest, int size)
+{
+  const lumpinfo_t *l   = &lumpinfo[lump];
+  const void       *mem = W_LumpMemory(lump);
+
+  if (!l->wadfile || l->size < size)
+    return FALSE;
+  if (mem)
+  {
+    memcpy(dest, mem, size);
+    return TRUE;
+  }
+#ifdef MEMORY_LOW
+  return rfseek(l->wadfile->handle, l->position, SEEK_SET) == 0
+      && rfread(dest, size, 1, l->wadfile->handle) == 1;
+#else
+  return FALSE;
+#endif
+}
+
 //
 // W_ReadLump
 // Loads the lump into the given buffer,
@@ -818,30 +893,22 @@ static void W_FreeReplaced(void)
 
 void W_ReadLump(int lump, void *dest)
 {
-  lumpinfo_t *l = lumpinfo + lump;
+  lumpinfo_t *l   = lumpinfo + lump;
+  const void *mem = W_LumpMemory(lump);
 
-   if (l->wadfile)
-   {
-      /* Baked-in WAD: copy straight out of the embedded const array,
-       * regardless of MEMORY_LOW (there is no handle to read from). */
-      if (l->wadfile->embedded_data)
-      {
-         if (l->size > 0)
-            memcpy(dest, &l->wadfile->embedded_data[l->position], l->size);
-         return;
-      }
+  if (mem)
+    memcpy(dest, mem, l->size);
 #ifdef MEMORY_LOW
-      if (l->size > 0)
-      {
-         rfseek(l->wadfile->handle, l->position, SEEK_SET);
-         if (rfread(dest, l->size, 1, l->wadfile->handle) <= 0)
-            I_Error("W_ReadLump: read failed");
-      }
-      else
-         I_Error("W_ReadLump: attempt to read lump of zero size");
-#else
-      if (l->size > 0)
-         memcpy(dest, &l->wadfile->data[l->position], l->size);
+  else if (l->wadfile && !l->wadfile->embedded_data)
+  {
+    if (l->size > 0)
+    {
+      rfseek(l->wadfile->handle, l->position, SEEK_SET);
+      if (rfread(dest, l->size, 1, l->wadfile->handle) <= 0)
+        I_Error("W_ReadLump: read failed");
+    }
+    else
+      I_Error("W_ReadLump: attempt to read lump of zero size");
+  }
 #endif
-   }
 }

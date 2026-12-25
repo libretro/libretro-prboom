@@ -259,7 +259,7 @@ static void hw_make_flat(int n)
    {
       if (W_LumpLength(firstflat + n) < dim * dim)
          return;
-      src = (const unsigned char *)W_CacheLumpNum(firstflat + n);
+      src = (const unsigned char *)W_CacheLumpBytes(firstflat + n);
    }
    if (!src)
       return;
@@ -272,7 +272,7 @@ static void hw_make_flat(int n)
       out[i * 4 + 3] = 255;
    }
    if (n < numflats)
-      W_UnlockLumpNum(firstflat + n);
+      W_UnlockLumpBytes(firstflat + n);
    making_kind = "flat"; making_num = n;
    flat_tab[n].w = flat_tab[n].h = (short)dim;
    flat_tab[n].handle = hw_upload((unsigned)dim, (unsigned)dim, HW_TEX_REPEAT);
@@ -450,14 +450,14 @@ static void hw_make_flat_bright(int n)
    if (!mask || W_LumpLength(firstflat + n) < 4096)
       return;
    out = hw_scratch(64 * 64 * 4);
-   src = (const unsigned char *)W_CacheLumpNum(firstflat + n);
+   src = (const unsigned char *)W_CacheLumpBytes(firstflat + n);
    for (i = 0; i < 4096; i++)
    {
       const unsigned char *rgb = texel[src[i]];
       out[i * 4 + 0] = rgb[0]; out[i * 4 + 1] = rgb[1]; out[i * 4 + 2] = rgb[2];
       out[i * 4 + 3] = mask[i] ? 255 : 0;
    }
-   W_UnlockLumpNum(firstflat + n);
+   W_UnlockLumpBytes(firstflat + n);
    making_kind = "flat brightmap"; making_num = n;
    flat_bright[n] = hw_upload(64, 64, HW_TEX_REPEAT);
 }

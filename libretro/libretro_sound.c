@@ -335,7 +335,8 @@ static uint32_t rd32(const uint8_t *p)
         | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
 }
 
-/* A mono PCM .wav whose samples can be played where they lie. */
+/* A mono PCM .wav whose samples can be played where they lie, or, of 16
+ * bits and at an odd address, as they are. */
 static int I_WavInPlace(const uint8_t *d, size_t len, sfx_data_t *out)
 {
    static const uint16_t one = 1;
@@ -371,9 +372,15 @@ static int I_WavInPlace(const uint8_t *d, size_t len, sfx_data_t *out)
             out->fmt = SFX_U8;
             out->len = sz;
          }
-         else if (bits == 16 && sz >= 2 && *(const uint8_t*)&one
-               && !((size_t)body & 1))
+         else if (bits == 16 && sz >= 2 && *(const uint8_t*)&one)
          {
+            if ((size_t)body & 1)
+            {
+               if (!(out->owned = (int16_t*)malloc(sz & ~(uint32_t)1)))
+                  return 0;
+               memcpy(out->owned, body, sz & ~(uint32_t)1);
+               body = (const uint8_t*)out->owned;
+            }
             out->fmt = SFX_S16;
             out->len = sz / 2;
          }
@@ -419,7 +426,7 @@ static void I_SndLoadSample(const char *sfxname, sfx_data_t *out)
    len = W_LumpLength(lump);
    if (len < 9)
       return;
-   d = (const uint8_t*)W_CacheLumpNum(lump);
+   d = (const uint8_t*)W_CacheLumpBytes(lump);
 
    if (len >= 12 && !memcmp(d, "RIFF", 4))
    {
@@ -459,7 +466,7 @@ static void I_SndLoadSample(const char *sfxname, sfx_data_t *out)
          }
          rwav_free(&wav);
       }
-      W_UnlockLumpNum(lump);
+      W_UnlockLumpBytes(lump);
       return;
    }
 
@@ -490,7 +497,7 @@ static void I_SndLoadSample(const char *sfxname, sfx_data_t *out)
       }
       else
          free(pcm);
-      W_UnlockLumpNum(lump);
+      W_UnlockLumpBytes(lump);
       return;
    }
 
@@ -996,7 +1003,7 @@ void I_ShutdownSound(void)
    {
       free(sfx_tab[i].owned);
       if (sfx_tab[i].lump >= 0)
-         W_UnlockLumpNum(sfx_tab[i].lump);
+         W_UnlockLumpBytes(sfx_tab[i].lump);
    }
    for (i = 0; i < num_sfx; i++)
       S_sfx[i].data = NULL;

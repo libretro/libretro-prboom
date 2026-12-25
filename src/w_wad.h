@@ -38,6 +38,8 @@
 #include <stdint.h>
 #include <streams/file_stream.h>
 
+#include "doomtype.h"
+
 //
 // TYPES
 //
@@ -176,6 +178,18 @@ void    W_ReadLump (int lump, void *dest);
 const void* W_CacheLumpNum (int lump);
 const void* W_LockLumpNum(int lump);
 void    W_UnlockLumpNum(int lump);
+void    W_DoneLumpNum(int lump);
+
+/* The same for one that goes by the byte: at any alignment, and so never
+ * a copy where the wad is in memory. */
+const void* W_CacheLumpBytes(int lump);
+void    W_UnlockLumpBytes(int lump);
+
+void    W_PrecacheLump(int lump);
+
+const void* W_LumpMemory(int lump);
+dbool   W_LumpIsMapped(int lump);
+dbool   W_ReadLumpHead(int lump, void *dest, int size);
 
 // CPhipps - convenience macros
 //#define W_CacheLumpNum(num) (W_CacheLumpNum)((num),1)

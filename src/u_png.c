@@ -510,19 +510,18 @@ void *U_PNGToPatchDecal(const unsigned char *d, int len, int *out_size)
 static void zpng_convert_one(int i, dbool as_flat, dbool scaled, int *count)
 {
   const unsigned char *raw;
+  unsigned char head[8];
   int rawlen = W_LumpLength(i);
   void *conv;
   int convlen;
 
-  if (rawlen < 8)
+  /* nearly every lump is neither, and is left where it is */
+  if (!W_ReadLumpHead(i, head, sizeof(head)))
     return;
-  raw = W_CacheLumpNum(i);
-  if (!U_PNGIsPNG(raw, rawlen) &&
-      !(rawlen >= 3 && raw[0] == 0xFF && raw[1] == 0xD8 && raw[2] == 0xFF))
-  {
-    W_UnlockLumpNum(i);
+  if (!U_PNGIsPNG(head, sizeof(head)) &&
+      !(head[0] == 0xFF && head[1] == 0xD8 && head[2] == 0xFF))
     return;
-  }
+  raw = W_CacheLumpBytes(i);
   if (as_flat)
     conv = U_PNGToFlat(raw, rawlen, &convlen);
   else if (!scaled && U_IsDecalPic(lumpinfo[i].name))
@@ -535,7 +534,7 @@ static void zpng_convert_one(int i, dbool as_flat, dbool scaled, int *count)
       zpng_rescaled++;
     conv = U_PNGToPatchSized(raw, rawlen, tw, th, &convlen);
   }
-  W_UnlockLumpNum(i);
+  W_UnlockLumpBytes(i);
   if (!conv)
   {
     lprintf(LO_WARN, "U_PNGMaterializeLumps: %.8s failed to decode\n",

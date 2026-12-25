@@ -265,7 +265,7 @@ dbool   P_CheckSight(mobj_t *t1, mobj_t *t2)
   //
   // Check in REJECT table.
 
-  if (rejectmatrix[pnum>>3] & (1 << (pnum&7)))   // can't possibly be connected
+  if (rejectmatrix && (rejectmatrix[pnum>>3] & (1 << (pnum&7))))   // can't possibly be connected
     return FALSE;
 
   // killough 4/19/98: make fake floors and ceilings block monster view

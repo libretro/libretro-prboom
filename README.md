@@ -100,7 +100,7 @@ You still need a valid IWAD — the engine provides the code, not the game data.
 | Internal Resolution *(restart)* | Render resolution. |
 | Compatibility Level *(restart)* | Force a demo-compat level (vanilla → Boom → MBF → MBF21), or auto. |
 | Cache Size | Limit on the asset (lump) cache pool. |
-| Memory-Map WAD Files *(restart)* | Load wads by `mmap` instead of a full read; falls back to a normal read where mapping is unavailable. Default off. |
+| Memory-Map WAD Files *(restart)* | Load wads by `mmap` instead of a full read, so that only what is used of them takes memory; falls back to a normal read where mapping is unavailable. Default off. |
 | Sound Sample Rate | Audio/resampler output rate. |
 | Wall Bullet Decals | Stamp hitscan scuff marks on walls. Default off. |
 | Dynamic Light Wall Falloff | Vertical falloff bands for point-light wall illumination (softer, slightly costlier). Default off. |

@@ -436,7 +436,7 @@ void V_DrawBackground(const char* flatname, int scrn)
   }
 
   // killough 4/17/98:
-  src = W_CacheLumpNum(lump = firstflat + flatnum);
+  src = W_CacheLumpBytes(lump = firstflat + flatnum);
 
   /* R_FlatNumForName returns 0 (not -1) for a flat that is absent from the
    * IWAD -- e.g. the menu background flat under shareware Heretic, which
@@ -447,7 +447,7 @@ void V_DrawBackground(const char* flatname, int scrn)
    * not a usable 64x64 (4096-byte) flat. */
   if (!src || W_LumpLength(lump) < 4096)
   {
-    W_UnlockLumpNum(lump);
+    W_UnlockLumpBytes(lump);
     return;
   }
 
@@ -464,7 +464,7 @@ void V_DrawBackground(const char* flatname, int scrn)
     for (x=y ? 0 : w; x<SCREENWIDTH ; x+=w)
       V_CopyRect(0, 0, scrn, ((SCREENWIDTH-x) < w) ? (SCREENWIDTH-x) : w,
      ((SCREENHEIGHT-y) < h) ? (SCREENHEIGHT-y) : h, x, y, scrn, VPT_NONE);
-  W_UnlockLumpNum(lump);
+  W_UnlockLumpBytes(lump);
 
   /* Snapshot the just-built background so subsequent frames (same flat,
    * palette and resolution) take the memcpy fast path above.  Realloc to

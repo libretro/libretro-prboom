@@ -1,4 +1,5 @@
-/* disc_fuzz.c: src/w_disc.c by itself, on damaged images.
+/* disc_fuzz.c: src/w_disc.c by itself, on damaged images, and src/w_pk3.c
+ * on the ZIPs of them.
  *
  *   disc_fuzz <rounds> <file>...
  *
@@ -12,7 +13,12 @@
 #include <string.h>
 #include "doomtype.h"
 #include "lprintf.h"
+#include "w_wad.h"
 #include "w_disc.h"
+#include "w_pk3.h"
+
+lumpinfo_t *lumpinfo;
+int         numlumps;
 
 int lprintf(OutputLevels pri, const char *fmt, ...)
 { (void)pri; (void)fmt; return 0; }
@@ -22,6 +28,36 @@ static unsigned long rnd(void)
 {
    seed = (seed * 1103515245ul + 12345ul) & 0xfffffffful;
    return seed >> 8;
+}
+
+/* Taken for a mod's archive; every lump of what is made of it is read. */
+static int as_pk3(const char *path)
+{
+   static unsigned long sum;
+   RFILE         *f = filestream_open(path, RETRO_VFS_FILE_ACCESS_READ,
+                                      RETRO_VFS_FILE_ACCESS_HINT_NONE);
+   int64_t        length = 0;
+   unsigned char *wad;
+   int            i, k, num = 0, at;
+
+   if (!f)
+      return 0;
+   wad = W_TranslatePK3(f, filestream_get_size(f), &length, path);
+   filestream_close(f);
+   if (wad)
+   {
+      memcpy(&num, wad + 4, 4);
+      memcpy(&at, wad + 8, 4);
+      for (i = 0; i < num; i++)
+      {
+         int lump[2];
+         memcpy(lump, wad + at + i * 16, sizeof(lump));
+         for (k = 0; k < lump[1]; k++)
+            sum += wad[lump[0] + k];
+      }
+      free(wad);
+   }
+   return num;
 }
 
 int main(int argc, char **argv)
@@ -75,6 +111,11 @@ int main(int argc, char **argv)
             return 1;
          }
          W_CloseDiscs();
+         if (!strcmp(ext, ".zip") && !as_pk3(path) && !r)
+         {
+            printf("FAIL: no lumps in %s\n", argv[i]);
+            return 1;
+         }
       }
       remove(path);
       free(d);

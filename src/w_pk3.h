@@ -13,15 +13,18 @@
 
 #define __W_PK3__
 
+#include <streams/file_stream.h>
+
 #include "doomtype.h"
 
 /* ZIP local-file-header magic check */
 dbool W_IsPK3(const unsigned char *data, int64_t length);
 
-/* Translate a ZIP archive in memory into a synthesized PWAD image.
+/* Translate a ZIP archive into a synthesized PWAD image.  Its members are
+ * read off the file one at a time, each to its place in the image.
  * Returns a malloc'd buffer (caller owns) and its size in *out_length,
  * or NULL on a malformed archive. */
-unsigned char *W_TranslatePK3(const unsigned char *zip, int64_t zip_length,
+unsigned char *W_TranslatePK3(RFILE *file, int64_t zip_length,
                               int64_t *out_length, const char *archive_name);
 
 /* Global lump number for an exact archive path (e.g. "decorate/monster/

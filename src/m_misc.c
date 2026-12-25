@@ -984,6 +984,32 @@ struct default_s *M_LookupDefault(const char *name)
 
 #define NUMCHATSTRINGS 10 // phares 4/13/98
 
+/* The next word of the text, of 79 characters at most, and what follows it
+ * on its line, of 99: scanf's "%79s %99[^\n]\n", which would go to the file
+ * for each line.  Returns how many of the two there are. */
+static int M_ScanDefault(const char **text, char *word, char *rest)
+{
+  const char *p = *text;
+  int         n = 0, got = 0;
+
+  while (isspace((unsigned char)*p))
+    p++;
+  while (*p && !isspace((unsigned char)*p) && n < 79)
+    word[n++] = *p++;
+  word[n] = 0;
+  got    += n > 0;
+  while (isspace((unsigned char)*p))
+    p++;
+  for (n = 0; *p && *p != '\n' && n < 99; )
+    rest[n++] = *p++;
+  rest[n] = 0;
+  got    += n > 0;
+  while (isspace((unsigned char)*p))
+    p++;
+  *text = p;
+  return got;
+}
+
 /*
  * M_LoadDefaultsFile
  *
@@ -999,35 +1025,31 @@ void M_LoadDefaultsFile (char *file, dbool   basedefault)
   char* newstring = NULL;   // killough
   int   parm = 0;
   dbool   isstring;
+  char  *text = NULL;
   // read the file in, overriding any set defaults
   RFILE *f = filestream_open (file,
       RETRO_VFS_FILE_ACCESS_READ,
       RETRO_VFS_FILE_ACCESS_HINT_NONE);
   if (f)
   {
-    while (!rfeof(f))
+    int64_t size = filestream_get_size(f);
+
+    if (size > 0 && size < 0x100000 && (text = (char *)malloc((size_t)size + 1)))
     {
-      int64_t at = filestream_tell(f);
-      int     got;
+      size = filestream_read(f, text, size);
+      text[size > 0 ? size : 0] = 0;
+    }
+    filestream_close(f);
+  }
+  if (text)
+  {
+    const char *at = text;
+
+    while (*at)
+    {
+      const int got = M_ScanDefault(&at, def, strparm);
 
       isstring = FALSE;
-      got      = rfscanf(f, "%79s %99[^\n]\n", def, strparm);
-      /* A scan that takes nothing, as on a file that is all white
-       * space, would be made again for ever: the line is passed over,
-       * and with nothing left to pass over the file is done. */
-      if (got != 2 && filestream_tell(f) == at)
-      {
-        int c, any = 0;
-        while ((c = filestream_getc(f)) != EOF)
-        {
-          any = 1;
-          if (c == '\n')
-            break;
-        }
-        if (!any)
-          break;
-        continue;
-      }
       if (got == 2)
       {
         //jff 3/3/98 skip lines not starting with an alphanum
@@ -1100,7 +1122,7 @@ void M_LoadDefaultsFile (char *file, dbool   basedefault)
           }
       }
     }
-    filestream_close(f);
+    free(text);
   }
   //jff 3/4/98 redundant range checks for hud deleted here
 }

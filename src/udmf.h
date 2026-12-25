@@ -330,6 +330,7 @@ extern udmf_t udmf;
  * scanner's error-callback type it is forwarded to. */
 typedef void (*udmf_errorfunc)(const char *fmt, ...);
 
+void dsda_DoneUDMF(void);
 void dsda_ParseUDMF(const unsigned char* buffer, size_t length, udmf_errorfunc err);
 
 #ifdef __cplusplus

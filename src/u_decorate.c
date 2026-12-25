@@ -60,6 +60,33 @@ typedef struct {
   short kb, vb;        /* operand B kind / value */
 } dexpr_t;
 
+/* A captured frame is in three parallel arrays: what it shows and does; the
+ * operands of the user-variable / flag actions; and control flow.
+ *
+ * uvslot is the target scalar/array base slot (or flag id for
+ * DA_CHANGEFLAG); idx holds an array index expression operand; val holds the
+ * value expression; for DA_CHANGEFLAG, fval is the boolean. */
+typedef struct
+{
+  short frame, tics, act, snd;
+  char  spr[5];
+} dframe_t;
+typedef struct
+{
+  short   uvslot, flag, fval;
+  dexpr_t idx, val;
+} dframeop_t;
+/* flow is one of SEQF_*; for SEQF_GOTO and an A_JumpIf frame, target names
+ * the label this frame jumps to (interned in seqlabel[]) or, when >= 0,
+ * jtoff is a numeric "jump N states forward".  jcond is the A_JumpIf
+ * condition expression. */
+typedef struct
+{
+  short   flow, target, jtoff, has_jump, jchance;
+  char    tname[24], jtname[24];
+  dexpr_t jcond;
+} dframeflow_t;
+
 typedef struct
 {
   char name[MAX_NAME];
@@ -101,33 +128,22 @@ typedef struct
  * 4" = six frames) are counted -- the largest is ~390 frames across 27 labels.
  * Anything past the cap collapsed onto the last kept frame, so labels beyond it
  * played a static/wrong frame.  A cap that covers the whole sequence lets
- * SetActorState land on the right animation.  Each frame costs ~126 bytes
- * across the parallel arrays times MAX_DECORATE_ACTORS, so low-memory targets
- * (Wii, handhelds) keep the original small cap and forgo the long scenes. */
+ * SetActorState land on the right animation.  An actor has room for those
+ * it has, and few have more than a dozen. */
 #ifdef MEMORY_LOW
 #define MAX_SPAWN_FRAMES 32
 #else
 #define MAX_SPAWN_FRAMES 400
 #endif
-  struct { short frame; short tics; short act; short snd; char spr[5]; } seq[MAX_SPAWN_FRAMES];
-  /* Parallel to seq[]: operands for the user-variable / flag actions.  uvslot
-   * is the target scalar/array base slot (or flag id for DA_CHANGEFLAG); idx
-   * holds an array index expression operand; val holds the value expression;
-   * for DA_CHANGEFLAG, fval is the boolean. */
-  struct { short uvslot; short flag; short fval; dexpr_t idx; dexpr_t val; }
-        seqop[MAX_SPAWN_FRAMES];
-  /* Parallel to seq[]: control flow.  flow is one of SEQF_*; for SEQF_GOTO and
-   * an A_JumpIf frame, target names the label this frame jumps to (interned in
-   * seqlabel[]) or, when >= 0, jtoff is a numeric "jump N states forward".
-   * jcond is the A_JumpIf condition expression. */
+  int           seq_room;       /* frames there is room for in each */
+  dframe_t     *seq;
+  dframeop_t   *seqop;
+  dframeflow_t *seqflow;
 #define SEQF_NEXT 0           /* fall through to the next frame */
 #define SEQF_LOOP 1           /* loop back to the current label's first frame */
 #define SEQF_STOP 2           /* freeze on this frame */
 #define SEQF_WAIT 3           /* stay on this frame (re-run its action) */
 #define SEQF_GOTO 4           /* jump to label seqlabel[target] */
-  struct { short flow; short target; short jtoff; short has_jump; short jchance;
-           char tname[24]; char jtname[24]; dexpr_t jcond; }
-        seqflow[MAX_SPAWN_FRAMES];
   /* Labels encountered in the state block, mapped to the frame index where
    * each begins.  A multi-label actor (Spawn + InitLoop + Idle + ...) records
    * every label so goto/A_JumpIf targets resolve to a frame. */
@@ -186,6 +202,43 @@ typedef struct
   char xlat_raw[160];          /* raw Translation property text, captured
                                 * before the table is built at registration */
 } decorate_actor_t;
+
+/* Makes room for so many frames; those there are not yet are zero. */
+static int decorate_room(decorate_actor_t *a, int frames)
+{
+  int room = a->seq_room ? a->seq_room : 8;
+  void *seq, *op, *flow;
+
+  if (frames <= a->seq_room)
+    return 1;
+  while (room < frames)
+    room *= 2;
+  seq  = realloc(a->seq, room * sizeof(*a->seq));
+  if (seq)
+    a->seq = (dframe_t *)seq;
+  op   = realloc(a->seqop, room * sizeof(*a->seqop));
+  if (op)
+    a->seqop = (dframeop_t *)op;
+  flow = realloc(a->seqflow, room * sizeof(*a->seqflow));
+  if (flow)
+    a->seqflow = (dframeflow_t *)flow;
+  if (!seq || !op || !flow)
+    return 0;
+  memset(a->seq + a->seq_room, 0, (room - a->seq_room) * sizeof(*a->seq));
+  memset(a->seqop + a->seq_room, 0, (room - a->seq_room) * sizeof(*a->seqop));
+  memset(a->seqflow + a->seq_room, 0,
+         (room - a->seq_room) * sizeof(*a->seqflow));
+  a->seq_room = room;
+  return 1;
+}
+
+static void decorate_free_actor(decorate_actor_t *a)
+{
+  free(a->seq);
+  free(a->seqop);
+  free(a->seqflow);
+  free(a);
+}
 
 /* Actor definitions are allocated per entry as headers are parsed, so a
  * session only pays for the actors its wads actually declare.  A static
@@ -1465,6 +1518,11 @@ static void parse_header(const char *p, const char *end)
   a = (decorate_actor_t *)calloc(1, sizeof(*a));
   if (!a)
     return;
+  if (!decorate_room(a, 1))
+  {
+    decorate_free_actor(a);
+    return;
+  }
   a->doomednum = -1;
   a->radius = a->height = -1;
   a->health = a->speed = a->painchance = a->mass = a->meleedamage = -1;
@@ -1477,7 +1535,7 @@ static void parse_header(const char *p, const char *end)
   p = read_word(p, end, a->name, sizeof(a->name));
   if (!a->name[0])
   {
-    free(a);
+    decorate_free_actor(a);
     return;
   }
 
@@ -1825,6 +1883,8 @@ static void inherit_one(decorate_actor_t *c)
       if (c->seqlabel[l2].frame >= base)
         c->seqlabel[l2].frame = (short)(base - 1);
   }
+  if (!decorate_room(c, base + pp->seq_len))
+    return;
   for (f = 0; f < pp->seq_len; f++)
   {
     c->seq[base + f]   = pp->seq[f];
@@ -2868,7 +2928,8 @@ static void parse_body(decorate_actor_t *a, const char *p, const char *end)
         }
         else
           a->spawnitem_run = 0;
-        for (fi = 0; fr[fi] && a->seq_len < MAX_SPAWN_FRAMES; fi++)
+        for (fi = 0; fr[fi] && a->seq_len < MAX_SPAWN_FRAMES
+             && decorate_room(a, a->seq_len + 1); fi++)
         {
           int frbits;
           if ((fr[fi] < 'A' || fr[fi] > '_') &&
@@ -4588,7 +4649,7 @@ void U_FreeDecorate(void)
 
   for (i = 0; i < num_actors; i++)
   {
-    free(actors[i]);
+    decorate_free_actor(actors[i]);
     actors[i] = NULL;
   }
   num_actors = 0;

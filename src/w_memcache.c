@@ -115,9 +115,23 @@ void W_InvalidateLumpCache(int lump)
  *           returns a const*
  */
 
+static const void *W_LumpInPlace(int lump)
+{
+  const void *mem = W_LumpMemory(lump);
+  return ((size_t)mem & 3) ? NULL : mem;
+}
+
+/* A lump that is in memory is handed out where it lies, and there is no
+ * block or lock of it.  Most callers read numbers out of what they get, so
+ * one that lies askew is copied for them; W_CacheLumpBytes is for those
+ * that go by the byte. */
 const void *W_CacheLumpNum(int lump)
 {
-  const int locks = 1;
+  const int   locks = 1;
+  const void *mem   = W_LumpInPlace(lump);
+
+  if (mem)
+    return mem;
 
   /* Pass &cachelump[lump].cache as the user back-pointer so that
    * when this PU_CACHE block is auto-purged (Z_Malloc's cache-
@@ -167,7 +181,7 @@ void W_UnlockLumpNum(int lump)
   const int unlocks = 1;
 
   // invalid lump, ignore unlock
-  if (lump < 0) return;
+  if (lump < 0 || W_LumpInPlace(lump)) return;
 
   cachelump[lump].locks -= unlocks;
   /* cph - Note: must only tell z_zone to make purgeable if currently locked,
@@ -177,3 +191,42 @@ void W_UnlockLumpNum(int lump)
     Z_ChangeTag(cachelump[lump].cache, PU_CACHE);
 }
 
+const void *W_CacheLumpBytes(int lump)
+{
+  const void *mem = W_LumpMemory(lump);
+  return mem ? mem : W_CacheLumpNum(lump);
+}
+
+void W_UnlockLumpBytes(int lump)
+{
+  if (lump >= 0 && !W_LumpMemory(lump))
+    W_UnlockLumpNum(lump);
+}
+
+/* W_DoneLumpNum
+ * An unlock by one that made something of the lump and will not be back
+ * for it: a copy of what is in memory anyway is not kept. */
+void W_DoneLumpNum(int lump)
+{
+  W_UnlockLumpNum(lump);
+  if (lump >= 0 && !cachelump[lump].locks && W_LumpMemory(lump))
+    W_InvalidateLumpCache(lump);
+}
+
+/* Gets a lump off the disk before it is needed. */
+void W_PrecacheLump(int lump)
+{
+  const volatile unsigned char *mem = (const unsigned char *)W_LumpMemory(lump);
+  int i, len = W_LumpLength(lump);
+
+  if (!mem)
+  {
+    W_CacheLumpNum(lump);
+    W_UnlockLumpNum(lump);
+    return;
+  }
+  /* only one that is mapped (prboom-mmap_wads) may not be there yet */
+  if (W_LumpIsMapped(lump))
+    for (i = 0; i < len; i += 4096)
+      (void)mem[i];
+}

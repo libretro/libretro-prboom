@@ -26,7 +26,7 @@
  *     (Doom patch, DMX sound, MUS/MIDI/MP3, plain text).
  *
  * The translator is only built into standard-memory builds: the image
- * lives fully in RAM, replacing the precached archive bytes. */
+ * lives fully in RAM.  The archive itself never does. */
 
 #include <stdlib.h>
 #include <string.h>
@@ -40,11 +40,11 @@
 #include <encodings/deflate.h>
 #include <encodings/crc32.h>
 
-/* ---- minimal in-memory ZIP reader ---------------------------------------
+/* ---- minimal ZIP reader -------------------------------------------------
  *
- * Replaces miniz's mz_zip reader.  The translator only ever reads a
- * fully-resident archive, member by member, so all that is needed is a
- * central-directory walk and a per-member extract: stored members are a
+ * Replaces miniz's mz_zip reader.  The translator only ever reads an
+ * archive member by member, so all that is needed is a central-directory
+ * walk and a per-member extract: stored members are a
  * bounds-checked copy, deflated members inflate through libretro-common's
  * clean-room rinflate (raw DEFLATE window), and every extracted member is
  * verified against the directory's CRC-32 with encoding_crc32 -- whose
@@ -67,13 +67,23 @@ typedef struct
 
 typedef struct
 {
-  const unsigned char *zip;
+  RFILE               *file;
   int                  zip_len;
+  unsigned char       *in;       /* PK3_CHUNK bytes off the file    */
   pk3_zent_t          *ent;
   int                  n;
   char                *names;    /* all entry names, NUL-separated  */
   void                *inflate;  /* reusable rinflate stream        */
 } pk3_zip_t;
+
+#define PK3_CHUNK 262144
+
+static int pk3_read(const pk3_zip_t *z, void *out, unsigned at, unsigned size)
+{
+  return (int64_t)at + size <= (int64_t)z->zip_len
+      && filestream_seek(z->file, at, RETRO_VFS_SEEK_POSITION_START) == 0
+      && filestream_read(z->file, out, size) == (int64_t)size;
+}
 
 static unsigned pk3_rd16(const unsigned char *p)
 {
@@ -92,96 +102,101 @@ static void pk3_zip_close(pk3_zip_t *z)
     rinflate_free(z->inflate);
   free(z->ent);
   free(z->names);
+  free(z->in);
   memset(z, 0, sizeof(*z));
 }
 
 /* Parse the end-of-central-directory record and the central directory.
  * Returns 1 on success. */
-static int pk3_zip_open(pk3_zip_t *z, const unsigned char *zip, int zip_len)
+static int pk3_zip_open(pk3_zip_t *z, RFILE *file, int zip_len)
 {
-  int      eocd = -1, i, scan_lo;
-  unsigned n, cd_size, cd_off, pos;
-  size_t   names_len;
-  char    *np;
+  int            eocd = -1, i, tail_len;
+  unsigned       n = 0, cd_size = 0, cd_off = 0, pos;
+  char          *np;
+  unsigned char *cd;
 
   memset(z, 0, sizeof(*z));
-  z->zip     = zip;
+  z->file    = file;
   z->zip_len = zip_len;
+  z->in      = malloc(PK3_CHUNK);
+  if (!z->in)
+    return 0;
 
   /* EOCD: "PK\5\6" + 18 bytes fixed + up to 65535 bytes of comment,
    * scanned backwards from the end. */
-  scan_lo = zip_len - 22 - 65535;
-  if (scan_lo < 0)
-    scan_lo = 0;
-  for (i = zip_len - 22; i >= scan_lo; i--)
-    if (zip[i] == 'P' && zip[i+1] == 'K' && zip[i+2] == 5 && zip[i+3] == 6)
+  tail_len = zip_len < 22 + 65535 ? zip_len : 22 + 65535;
+  if (tail_len < 22 || !pk3_read(z, z->in, zip_len - tail_len, tail_len))
+  {
+    pk3_zip_close(z);
+    return 0;
+  }
+  for (i = tail_len - 22; i >= 0; i--)
+    if (pk3_rd32(z->in + i) == 0x06054b50u)
     {
       eocd = i;
       break;
     }
-  if (eocd < 0)
-    return 0;
 
+  if (eocd >= 0)
+  {
+    n       = pk3_rd16(z->in + eocd + 10);
+    cd_size = pk3_rd32(z->in + eocd + 12);
+    cd_off  = pk3_rd32(z->in + eocd + 16);
+  }
   /* Reject multi-disk archives; treat 0xFFFF/0xFFFFFFFF as zip64. */
-  if (pk3_rd16(zip + eocd + 4) != 0 || pk3_rd16(zip + eocd + 6) != 0)
-    return 0;
-  n       = pk3_rd16(zip + eocd + 10);
-  cd_size = pk3_rd32(zip + eocd + 12);
-  cd_off  = pk3_rd32(zip + eocd + 16);
-  if (n == 0xFFFFu || cd_size == 0xFFFFFFFFu || cd_off == 0xFFFFFFFFu)
-    return 0;                                          /* zip64 */
-  if ((int64_t)cd_off + cd_size > (int64_t)zip_len)
-    return 0;
-
-  z->ent = calloc(n ? n : 1, sizeof(pk3_zent_t));
-  /* names: total name bytes cannot exceed the directory size */
-  z->names = malloc((size_t)cd_size + n + 1);
-  if (!z->ent || !z->names)
+  if (eocd < 0
+      || pk3_rd16(z->in + eocd + 4) != 0 || pk3_rd16(z->in + eocd + 6) != 0
+      || n == 0xFFFFu || cd_size == 0xFFFFFFFFu || cd_off == 0xFFFFFFFFu
+      || (int64_t)cd_off + cd_size > (int64_t)zip_len)
   {
     pk3_zip_close(z);
     return 0;
   }
 
-  pos       = cd_off;
-  np        = z->names;
-  names_len = 0;
-  (void)names_len;
+  z->ent = calloc(n ? n : 1, sizeof(pk3_zent_t));
+  /* names: total name bytes cannot exceed the directory size */
+  z->names = malloc((size_t)cd_size + n + 1);
+  cd       = malloc(cd_size ? cd_size : 1);
+  if (!z->ent || !z->names || !cd || !pk3_read(z, cd, cd_off, cd_size))
+  {
+    free(cd);
+    pk3_zip_close(z);
+    return 0;
+  }
+
+  pos = 0;
+  np  = z->names;
   for (i = 0; i < (int)n; i++)
   {
     pk3_zent_t *e = &z->ent[i];
-    unsigned    nlen, elen, clen;
+    unsigned    nlen, all = 0;
 
-    if ((int64_t)pos + 46 > (int64_t)zip_len ||
-        pk3_rd32(zip + pos) != 0x02014b50u)
-    {
-      pk3_zip_close(z);
-      return 0;
-    }
-    e->method = (unsigned short)pk3_rd16(zip + pos + 10);
-    e->crc    = pk3_rd32(zip + pos + 16);
-    e->csize  = pk3_rd32(zip + pos + 20);
-    e->usize  = pk3_rd32(zip + pos + 24);
-    nlen      = pk3_rd16(zip + pos + 28);
-    elen      = pk3_rd16(zip + pos + 30);
-    clen      = pk3_rd16(zip + pos + 32);
-    e->lho    = pk3_rd32(zip + pos + 42);
+    if (cd_size - pos >= 46)
+      all = 46 + pk3_rd16(cd + pos + 28) + pk3_rd16(cd + pos + 30)
+               + pk3_rd16(cd + pos + 32);
+    if (!all || all > cd_size - pos || pk3_rd32(cd + pos) != 0x02014b50u)
+      break;
+    e->method = (unsigned short)pk3_rd16(cd + pos + 10);
+    e->crc    = pk3_rd32(cd + pos + 16);
+    e->csize  = pk3_rd32(cd + pos + 20);
+    e->usize  = pk3_rd32(cd + pos + 24);
+    nlen      = pk3_rd16(cd + pos + 28);
+    e->lho    = pk3_rd32(cd + pos + 42);
     if (e->csize == 0xFFFFFFFFu || e->usize == 0xFFFFFFFFu ||
         e->lho == 0xFFFFFFFFu)
-    {
-      pk3_zip_close(z);
-      return 0;                                        /* zip64 */
-    }
-    if ((int64_t)pos + 46 + nlen + elen + clen > (int64_t)zip_len)
-    {
-      pk3_zip_close(z);
-      return 0;
-    }
-    memcpy(np, zip + pos + 46, nlen);
+      break;                                           /* zip64 */
+    memcpy(np, cd + pos + 46, nlen);
     np[nlen] = 0;
     e->name  = np;
     np      += nlen + 1;
     e->is_dir = (nlen > 0 && (np[-2] == '/' || np[-2] == '\\'));
-    pos += 46 + nlen + elen + clen;
+    pos += all;
+  }
+  free(cd);
+  if (i < (int)n)
+  {
+    pk3_zip_close(z);
+    return 0;
   }
   z->n = (int)n;
   return 1;
@@ -192,22 +207,20 @@ static int pk3_zip_open(pk3_zip_t *z, const unsigned char *zip, int zip_len)
 static int pk3_zip_locate(const pk3_zip_t *z, const pk3_zent_t *e,
                           unsigned *doff)
 {
-  const unsigned char *zip = z->zip;
-  unsigned             nlen, elen, off;
+  unsigned char head[30];
+  int64_t       off;
 
-  if ((int64_t)e->lho + 30 > (int64_t)z->zip_len ||
-      pk3_rd32(zip + e->lho) != 0x04034b50u)
+  if (!pk3_read(z, head, e->lho, sizeof(head)) ||
+      pk3_rd32(head) != 0x04034b50u)
     return 0;
-  nlen = pk3_rd16(zip + e->lho + 26);
-  elen = pk3_rd16(zip + e->lho + 28);
-  off  = e->lho + 30 + nlen + elen;
-  if ((int64_t)off + e->csize > (int64_t)z->zip_len)
+  off = (int64_t)e->lho + 30 + pk3_rd16(head + 26) + pk3_rd16(head + 28);
+  if (off + e->csize > (int64_t)z->zip_len)
     return 0;
   if (e->method == 0 && e->csize != e->usize)          /* stored: sizes lie */
     return 0;
   if (e->method != 0 && e->method != 8)                /* unsupported */
     return 0;
-  *doff = off;
+  *doff = (unsigned)off;
   return 1;
 }
 
@@ -215,12 +228,13 @@ static int pk3_zip_locate(const pk3_zip_t *z, const pk3_zent_t *e,
  * bytes.  With cap == usize the whole stream must arrive (END seen and
  * exactly usize bytes written); with cap < usize this is a prefix decode
  * that succeeds as soon as cap bytes exist.  Returns 1 on success. */
-static int pk3_zip_inflate(pk3_zip_t *z, const unsigned char *in,
-                           size_t in_len, unsigned char *dst,
-                           unsigned cap, unsigned usize)
+static int pk3_zip_inflate(pk3_zip_t *z, unsigned at, unsigned left,
+                           unsigned char *dst, unsigned cap, unsigned usize)
 {
-  size_t wrote_total = 0;
-  int    r;
+  size_t   wrote_total = 0, in_len = 0;
+  unsigned chunk       = cap < usize ? 4096 : PK3_CHUNK;
+  const unsigned char *in = z->in;
+  int      r;
 
   if (!z->inflate)
     z->inflate = rinflate_new(-15);                    /* raw DEFLATE */
@@ -232,6 +246,17 @@ static int pk3_zip_inflate(pk3_zip_t *z, const unsigned char *in,
   for (;;)
   {
     size_t rd = 0, wr = 0;
+
+    if (!in_len && left)
+    {
+      unsigned n = left < chunk ? left : chunk;
+      if (!pk3_read(z, z->in, at, n))
+        return 0;
+      in     = z->in;
+      in_len = n;
+      at    += n;
+      left  -= n;
+    }
     rinflate_set_in(z->inflate, in, in_len);
     r            = rinflate_process(z->inflate, &rd, &wr);
     in          += rd;
@@ -241,7 +266,8 @@ static int pk3_zip_inflate(pk3_zip_t *z, const unsigned char *in,
       return 1;
     if (r == RDEFLATE_PROCESS_END)
       break;
-    if (r != RDEFLATE_PROCESS_NEXT || (rd == 0 && wr == 0))
+    if (r != RDEFLATE_PROCESS_NEXT ||
+        (rd == 0 && wr == 0 && (in_len || !left)))
       return 0;                       /* malformed, or truncated/overlong */
   }
   return wrote_total == cap;
@@ -259,28 +285,12 @@ static int pk3_zip_extract_to(pk3_zip_t *z, const pk3_zent_t *e,
     return 0;
   if (e->method == 0)
   {
-    if (e->usize)
-      memcpy(dst, z->zip + doff, e->usize);
+    if (e->usize && !pk3_read(z, dst, doff, e->usize))
+      return 0;
   }
-  else if (!pk3_zip_inflate(z, z->zip + doff, e->csize,
-                            dst, e->usize, e->usize))
+  else if (!pk3_zip_inflate(z, doff, e->csize, dst, e->usize, e->usize))
     return 0;
   return encoding_crc32(0, dst, e->usize) == e->crc;
-}
-
-/* Extract one member to a fresh malloc'd buffer of exactly usize bytes
- * (usize 0 returns a 1-byte allocation so the pointer is non-NULL).
- * Returns NULL on any inconsistency. */
-static unsigned char *pk3_zip_extract(pk3_zip_t *z, const pk3_zent_t *e)
-{
-  unsigned char *out = malloc(e->usize ? e->usize : 1);
-
-  if (out && !pk3_zip_extract_to(z, e, out))
-  {
-    free(out);
-    return NULL;
-  }
-  return out;
 }
 
 /* Decode just the first min(usize, cap) bytes of a member into dst for
@@ -297,9 +307,11 @@ static int pk3_zip_sniff(pk3_zip_t *z, const pk3_zent_t *e,
   if (!need)
     return 0;
   if (e->method == 0)
-    memcpy(dst, z->zip + doff, need);
-  else if (!pk3_zip_inflate(z, z->zip + doff, e->csize,
-                            dst, need, e->usize))
+  {
+    if (!pk3_read(z, dst, doff, need))
+      return -1;
+  }
+  else if (!pk3_zip_inflate(z, doff, e->csize, dst, need, e->usize))
     return -1;
   return (int)need;
 }
@@ -599,9 +611,8 @@ static int pk3_pass_of(const char *path, const unsigned char *d, int len)
  * the directory entries, the image is allocated at exactly that size,
  * and a second walk in emit mode extracts every member directly into
  * its final position (deflated members inflate straight into the image,
- * stored members are one memcpy from the archive).  Peak memory is the
- * source archive plus the image itself -- the old flow held every
- * extracted member and a doubling scratch buffer besides.
+ * stored members are read there from the file).  Peak memory is the image
+ * itself.
  *
  * Both walks run the same code; only c->image selects the mode.  A
  * member that fails extraction in emit mode (late CRC mismatch) keeps
@@ -614,7 +625,7 @@ typedef struct
 {
   signed char    pass;     /* PK3_PASS_*, or -1 = skip                   */
   unsigned char  is_wad;   /* root-level wad image, expanded lump-wise   */
-  unsigned char *wad;      /* held bytes for is_wad members              */
+  int            lumps;    /* and how many of them its header says it has */
 } pk3_plan_t;
 
 typedef struct
@@ -627,8 +638,8 @@ typedef struct
   int               dir_len;  /* entries emitted (measure: upper bound)  */
 } pk3_emit_t;
 
-/* Append one directory entry at the current data offset. */
-static void pk3_emit_dir(pk3_emit_t *c, const char *name, int size)
+/* Append one directory entry, of data at an offset. */
+static void pk3_emit_dir(pk3_emit_t *c, const char *name, int at, int size)
 {
   if (c->dir)
   {
@@ -636,7 +647,7 @@ static void pk3_emit_dir(pk3_emit_t *c, const char *name, int size)
     size_t      n  = strlen(name);
 
     /* +12: lump data is laid out after the wadinfo_t header */
-    fl->filepos = LONG(c->data_len + 12);
+    fl->filepos = LONG(at + 12);
     fl->size    = LONG(size);
     /* filelump_t names are 8 bytes, NUL-padded but not NUL-terminated,
      * which is exactly the case -Wstringop-truncation flags strncpy
@@ -649,14 +660,19 @@ static void pk3_emit_dir(pk3_emit_t *c, const char *name, int size)
   c->dir_len++;
 }
 
-/* Append one lump from bytes already in memory (markers pass NULL/0). */
-static void pk3_emit_copy(pk3_emit_t *c, const char *name,
-                          const void *data, int size)
+/* Data goes at every fourth byte, where it can be read in place. */
+static void pk3_emit_room(pk3_emit_t *c, int size)
 {
-  pk3_emit_dir(c, name, size);
-  if (c->image && size)
-    memcpy(c->image + 12 + c->data_len, data, size);
-  c->data_len += size;
+  int end = c->data_len + size, all = (end + 3) & ~3;
+
+  if (c->image)
+    memset(c->image + 12 + end, 0, all - end);
+  c->data_len = all;
+}
+
+static void pk3_emit_marker(pk3_emit_t *c, const char *name)
+{
+  pk3_emit_dir(c, name, c->data_len, 0);
 }
 
 /* Append one archive member, extracting it directly into the image. */
@@ -665,52 +681,61 @@ static void pk3_emit_member(pk3_emit_t *c, int i, const char *name)
   const pk3_zent_t *e = &c->z->ent[i];
 
   if (!c->image)
-    pk3_emit_dir(c, name, (int)e->usize);
+    pk3_emit_dir(c, name, c->data_len, (int)e->usize);
   else if (pk3_zip_extract_to(c->z, e, c->image + 12 + c->data_len))
   {
     /* record this member's full archive path against the data offset it
      * occupies, so a later full-path lookup can pick it out of any
      * same-basename collision. */
     pk3_path_record(e->name, c->data_len + 12);
-    pk3_emit_dir(c, name, (int)e->usize);
+    pk3_emit_dir(c, name, c->data_len, (int)e->usize);
   }
   else
     lprintf(LO_WARN, "W_TranslatePK3: failed to extract %s\n", e->name);
-  c->data_len += (int)e->usize;      /* hole kept on failure: layout holds */
+  pk3_emit_room(c, (int)e->usize);   /* hole kept on failure: layout holds */
 }
 
-/* Expand a root-level .wad member: append its lumps verbatim.  The wad
- * image itself was validated by pk3_is_wad_image before being held, so
+/* A .wad member goes into the image whole, and its lumps are given where
+ * they lie in it.  pk3_is_wad_image held its directory against its size;
  * only per-lump bounds can still be bad here. */
-static void pk3_emit_inner_wad(pk3_emit_t *c, const char *member,
-                               const unsigned char *wad, int len)
+static void pk3_emit_inner_wad(pk3_emit_t *c, int m)
 {
+  const pk3_zent_t    *e   = &c->z->ent[m];
+  const int            len = (int)e->usize;
+  const int            at  = c->data_len;
+  const unsigned char *wad;
   wadinfo_t  header;
   filelump_t fl;
-  int        i, numlumps, infotableofs;
+  int        i;
 
-  memcpy(&header, wad, sizeof(header));
-  numlumps     = LONG(header.numlumps);
-  infotableofs = LONG(header.infotableofs);
-  for (i = 0; i < numlumps; i++)
+  if (!c->image)
+    c->dir_len += c->plan[m].lumps;
+  else if (pk3_zip_extract_to(c->z, e, c->image + 12 + at))
   {
-    char name[9];
-    int  pos, size;
-
-    memcpy(&fl, wad + infotableofs + i * 16, sizeof(fl));
-    pos  = LONG(fl.filepos);
-    size = LONG(fl.size);
-    if (size < 0 || pos < 0 || (int64_t)pos + size > (int64_t)len)
+    wad = c->image + 12 + at;
+    memcpy(&header, wad, sizeof(header));
+    for (i = 0; i < c->plan[m].lumps; i++)
     {
-      if (c->image)
+      char name[9];
+      int  pos, size;
+
+      memcpy(&fl, wad + LONG(header.infotableofs) + i * 16, sizeof(fl));
+      pos  = LONG(fl.filepos);
+      size = LONG(fl.size);
+      if (size < 0 || pos < 0 || (int64_t)pos + size > (int64_t)len)
+      {
         lprintf(LO_WARN, "W_TranslatePK3: %s lump %d out of bounds, skipped\n",
-                member, i);
-      continue;
+                e->name, i);
+        continue;
+      }
+      memcpy(name, fl.name, 8);
+      name[8] = 0;
+      pk3_emit_dir(c, name, at + pos, size);
     }
-    memset(name, 0, sizeof(name));
-    strncpy(name, fl.name, 8);
-    pk3_emit_copy(c, name, wad + pos, size);
   }
+  else
+    lprintf(LO_WARN, "W_TranslatePK3: failed to extract %s\n", e->name);
+  pk3_emit_room(c, len);
 }
 
 /* One full walk over the classified members in emission order.  Emission
@@ -736,17 +761,16 @@ static void pk3_emit_walk(pk3_emit_t *c)
         continue;
       if (p->is_wad)
       {
-        pk3_emit_inner_wad(c, c->z->ent[i].name, p->wad,
-                           (int)c->z->ent[i].usize);
+        pk3_emit_inner_wad(c, i);
         continue;
       }
       if (!emitted)
       {
         /* open this pass's marker group */
-        if (pass == PK3_PASS_SPRITES)  pk3_emit_copy(c, "SS_START", NULL, 0);
-        if (pass == PK3_PASS_FLATS)    pk3_emit_copy(c, "FF_START", NULL, 0);
-        if (pass == PK3_PASS_TEXTURES) pk3_emit_copy(c, "TX_START", NULL, 0);
-        if (pass == PK3_PASS_DEFERRED) pk3_emit_copy(c, "PD_START", NULL, 0);
+        if (pass == PK3_PASS_SPRITES)  pk3_emit_marker(c, "SS_START");
+        if (pass == PK3_PASS_FLATS)    pk3_emit_marker(c, "FF_START");
+        if (pass == PK3_PASS_TEXTURES) pk3_emit_marker(c, "TX_START");
+        if (pass == PK3_PASS_DEFERRED) pk3_emit_marker(c, "PD_START");
         emitted = 1;
       }
       pk3_lump_name(name, c->z->ent[i].name);
@@ -755,15 +779,15 @@ static void pk3_emit_walk(pk3_emit_t *c)
 
     if (emitted)
     {
-      if (pass == PK3_PASS_SPRITES)  pk3_emit_copy(c, "SS_END", NULL, 0);
-      if (pass == PK3_PASS_FLATS)    pk3_emit_copy(c, "FF_END", NULL, 0);
-      if (pass == PK3_PASS_TEXTURES) pk3_emit_copy(c, "TX_END", NULL, 0);
-      if (pass == PK3_PASS_DEFERRED) pk3_emit_copy(c, "PD_END", NULL, 0);
+      if (pass == PK3_PASS_SPRITES)  pk3_emit_marker(c, "SS_END");
+      if (pass == PK3_PASS_FLATS)    pk3_emit_marker(c, "FF_END");
+      if (pass == PK3_PASS_TEXTURES) pk3_emit_marker(c, "TX_END");
+      if (pass == PK3_PASS_DEFERRED) pk3_emit_marker(c, "PD_END");
     }
   }
 }
 
-unsigned char *W_TranslatePK3(const unsigned char *zip, int64_t zip_length,
+unsigned char *W_TranslatePK3(RFILE *file, int64_t zip_length,
                               int64_t *out_length, const char *archive_name)
 {
   pk3_zip_t      z;
@@ -773,6 +797,7 @@ unsigned char *W_TranslatePK3(const unsigned char *zip, int64_t zip_length,
   unsigned char  sniff[16];   /* >= sizeof(wadinfo_t); every sniffer reads
                                  at most 12 bytes (pk3_is_wad_image) */
   wadinfo_t      header;
+  int64_t        total;
   int            i, image_len;
 
   /* The zip structures this reads - central directory offsets, sizes,
@@ -783,7 +808,7 @@ unsigned char *W_TranslatePK3(const unsigned char *zip, int64_t zip_length,
   if (zip_length > (int64_t)0x7fffffff)
     return NULL;
 
-  if (!pk3_zip_open(&z, zip, (int)zip_length))
+  if (!pk3_zip_open(&z, file, (int)zip_length))
   {
     lprintf(LO_WARN, "W_TranslatePK3: %s: not a readable ZIP archive\n",
             archive_name);
@@ -808,6 +833,9 @@ unsigned char *W_TranslatePK3(const unsigned char *zip, int64_t zip_length,
     plan[i].pass = -1;
     if (e->is_dir || e->usize > 0x7fffffffu)
       continue;
+    /* no more comes out of a byte than this, whatever the size given */
+    if (e->method == 8 && e->usize / 1032 > e->csize)
+      continue;
     got = pk3_zip_sniff(&z, e, sniff, sizeof(sniff));
     if (got < 0)
     {
@@ -820,22 +848,21 @@ unsigned char *W_TranslatePK3(const unsigned char *zip, int64_t zip_length,
       continue;
     plan[i].pass = (signed char)pk3_pass_of(e->name, sniff, (int)e->usize);
 
-    /* Root-level wad images are the one case that needs full bytes early:
-     * their internal directory drives the layout.  Hold them extracted
-     * (and CRC-verified) until the emit walk copies their lumps out. */
     if (plan[i].pass == PK3_PASS_ROOT && pk3_is_wad_image(sniff, (int)e->usize))
     {
-      plan[i].wad = pk3_zip_extract(&z, e);
-      if (!plan[i].wad)
-      {
-        lprintf(LO_WARN, "W_TranslatePK3: %s: failed to extract %s\n",
-                archive_name, e->name);
-        plan[i].pass = -1;
-        continue;
-      }
+      memcpy(&header, sniff, sizeof(header));
       plan[i].is_wad = 1;
+      plan[i].lumps  = LONG(header.numlumps);
     }
   }
+
+  /* the image is addressed by ints */
+  total = 12;
+  for (i = 0; i < z.n; i++)
+    if (plan[i].pass >= 0)
+      total += (int64_t)z.ent[i].usize + 3 + 16 * ((int64_t)plan[i].lumps + 1);
+  if (total + 16 * 8 > 0x7fffffff)
+    goto oom;
 
   /* Measure walk: exact data size and an upper bound on directory
    * entries (emit-time extraction failures only ever shrink it). */
@@ -844,24 +871,16 @@ unsigned char *W_TranslatePK3(const unsigned char *zip, int64_t zip_length,
   measure.plan = plan;
   pk3_emit_walk(&measure);
 
-  if ((int64_t)12 + measure.data_len + (int64_t)measure.dir_len * 16
-      > 0x7fffffff)
-    goto oom;                        /* image would overflow int offsets */
   image = malloc((size_t)12 + measure.data_len
                  + (size_t)measure.dir_len * 16);
   if (!image)
     goto oom;
 
-  /* Emit walk: extract every member straight into its final position.
-   * The directory is assembled in a small aligned side buffer (writing
-   * filelump_t structs at an arbitrary data offset would be misaligned)
-   * and copied to its slot once the walk is done. */
-  emit       = measure;
-  emit.image = image;
-  emit.dir   = calloc(measure.dir_len ? measure.dir_len : 1,
-                      sizeof(filelump_t));
-  if (!emit.dir)
-    goto oom;
+  /* Emit walk: extract every member straight into its final position, and
+   * the directory after them. */
+  emit          = measure;
+  emit.image    = image;
+  emit.dir      = (filelump_t *)(image + 12 + measure.data_len);
   emit.data_len = 0;
   emit.dir_len  = 0;
   pk3_emit_walk(&emit);
@@ -870,10 +889,6 @@ unsigned char *W_TranslatePK3(const unsigned char *zip, int64_t zip_length,
   header.numlumps     = LONG(emit.dir_len);
   header.infotableofs = LONG(12 + measure.data_len);
   memcpy(image, &header, 12);
-  if (emit.dir_len)
-    memcpy(image + 12 + measure.data_len, emit.dir,
-           (size_t)emit.dir_len * 16);
-  free(emit.dir);
   image_len = 12 + measure.data_len + emit.dir_len * 16;
   if (emit.dir_len < measure.dir_len)
   {
@@ -884,8 +899,6 @@ unsigned char *W_TranslatePK3(const unsigned char *zip, int64_t zip_length,
       image = shrunk;
   }
 
-  for (i = 0; i < z.n; i++)
-    free(plan[i].wad);
   free(plan);
 
   /* the image is now the wadfile's data buffer: resolve each recorded
@@ -901,9 +914,6 @@ unsigned char *W_TranslatePK3(const unsigned char *zip, int64_t zip_length,
   return image;
 
 oom:
-  if (plan)
-    for (i = 0; i < z.n; i++)
-      free(plan[i].wad);
   free(plan);
   free(image);
   pk3_zip_close(&z);

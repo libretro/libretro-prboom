@@ -520,11 +520,11 @@ typedef struct visplane
   byte wallglow;              /* a GLDEFS-glowing wall line pools onto this plane */
   int portal;                 /* stacked-sector portal id: 0 none, +(sec+1)
                                * ceiling window, -(sec+1) floor window */
-  unsigned int pad1;          // leave pads for [minx-1]/[maxx+1]
-  unsigned int top[MAX_SCREENWIDTH];
-  unsigned int pad2, pad3;    // killough 2/8/98, 4/25/98
-  unsigned int bottom[MAX_SCREENWIDTH];
-  unsigned int pad4; // dropoff overflow
+  int width;                  /* of the screen it was made for */
+  unsigned int *top;          /* so many each, right after this */
+  unsigned int *bottom;
+  unsigned int pad1, pad2;    // pads for top[minx-1]/[maxx+1]
+  unsigned int pad3, pad4;    // and bottom's: killough 2/8/98, 4/25/98
 } visplane_t;
 
 #endif

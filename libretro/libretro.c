@@ -693,8 +693,8 @@ void retro_set_rumble_touch(unsigned intensity, float duration)
  * via the IWAD-not-found path when a Doom 1 PWAD is loaded next to
  * an uppercase DOOM.WAD).
  *
- * After the literal lookup misses, scan `dir` once via the libretro
- * VFS dirent API and look for an entry whose name matches `wfname`
+ * So `dir` is listed, once a game, via the libretro VFS dirent API, and
+ * searched for the literal name and then for an entry whose name matches `wfname`
  * (+ optional ext) case-insensitively.  On a hit we rebuild the
  * result path with the actual on-disk filename so subsequent
  * filestream_open calls see a path that resolves.
@@ -711,46 +711,120 @@ void retro_set_rumble_touch(unsigned intensity, float duration)
  * fallback silently does not happen on exactly the platform whose
  * users need it.  Plain paths still go local-first through the hybrid,
  * so desktop behaviour and cost are unchanged. */
+/* What is in the directories that are searched, each read once a game.
+ * The song a level plays is looked for by name in all of them, and with
+ * this that touches no disk while the game runs. */
+typedef struct
+{
+   char  *dir;
+   char  *names;     /* one after the other, a NUL after each */
+   size_t size;
+} dir_list_t;
+
+static dir_list_t *dir_lists;
+static int         num_dir_lists;
+
+static void dir_lists_free(void)
+{
+   while (num_dir_lists > 0)
+   {
+      num_dir_lists--;
+      free(dir_lists[num_dir_lists].dir);
+      free(dir_lists[num_dir_lists].names);
+   }
+   free(dir_lists);
+   dir_lists = NULL;
+}
+
+/* NULL for one that cannot be read, and none is kept of it */
+static const dir_list_t *dir_list(const char *dir)
+{
+   struct RDIR *dh;
+   dir_list_t  *grown, *l;
+   size_t       room = 0;
+   int          i;
+
+   for (i = 0; i < num_dir_lists; i++)
+      if (!strcmp(dir_lists[i].dir, dir))
+         return dir_lists[i].names ? &dir_lists[i] : NULL;
+   grown = (dir_list_t *)realloc(dir_lists,
+         (num_dir_lists + 1) * sizeof(*dir_lists));
+   if (!grown)
+      return NULL;
+   dir_lists = grown;
+   l         = &dir_lists[num_dir_lists];
+   memset(l, 0, sizeof(*l));
+   if (!(l->dir = strdup(dir)))
+      return NULL;
+   num_dir_lists++;
+   dh = retro_opendir(dir);
+   /* one that is not there has nothing in it */
+   if (!dh && path_is_directory(dir))
+      return NULL;
+   l->names = (char *)malloc(room = 4096);
+   while (l->names && dh && retro_readdir(dh))
+   {
+      const char *name = retro_dirent_get_name(dh);
+      size_t      len  = name ? strlen(name) + 1 : 0;
+
+      if (l->size + len > room)
+      {
+         char *more = (char *)realloc(l->names, room = (l->size + len) * 2);
+         if (!more)
+         {
+            free(l->names);
+            l->names = NULL;
+            break;
+         }
+         l->names = more;
+      }
+      if (len)
+         memcpy(l->names + l->size, name, len);
+      l->size += len;
+   }
+   if (dh)
+      retro_closedir(dh);
+   return l->names ? l : NULL;
+}
+
+/* The entry called `wfname`, or else one that is but for the case. */
+static char *find_in_dir_list(const dir_list_t *l, const char *wfname,
+                              const char *ext)
+{
+   const size_t stem  = strlen(wfname);
+   const char  *found = NULL;
+   char        *match;
+   size_t       at;
+
+   if (!ext)
+      ext = "";
+   for (at = 0; at < l->size; at += strlen(l->names + at) + 1)
+   {
+      const char *name = l->names + at;
+      if (strncasecmp(name, wfname, stem) || strcasecmp(name + stem, ext))
+         continue;
+      if (!found)
+         found = name;
+      if (!strncmp(name, wfname, stem) && !strcmp(name + stem, ext))
+      {
+         found = name;
+         break;
+      }
+   }
+   if (!found)
+      return NULL;
+   match = (char *)malloc(strlen(l->dir) + 1 + strlen(found) + 1);
+   if (match)
+      sprintf(match, "%s%c%s", l->dir, DIR_SLASH, found);
+   return match;
+}
+
 static char *find_in_dir_case_insensitive(const char *dir,
                                           const char *wfname,
                                           const char *ext)
 {
-   struct RDIR *dh;
-   char *want;
-   char *match = NULL;
-   size_t want_len;
-
-   if (!dir || !wfname)
-      return NULL;
-   dh = retro_opendir(dir);
-   if (!dh)
-      return NULL;
-
-   want_len = strlen(wfname) + (ext ? strlen(ext) : 0);
-   want = malloc(want_len + 1);
-   if (!want)
-   {
-      retro_closedir(dh);
-      return NULL;
-   }
-   strcpy(want, wfname);
-   if (ext && *ext)
-      strcat(want, ext);
-
-   while (retro_readdir(dh))
-   {
-      const char *de = retro_dirent_get_name(dh);
-      if (de && !strcasecmp(de, want))
-      {
-         match = malloc(strlen(dir) + 1 + strlen(de) + 1);
-         if (match)
-            sprintf(match, "%s%c%s", dir, DIR_SLASH, de);
-         break;
-      }
-   }
-   free(want);
-   retro_closedir(dh);
-   return match;
+   const dir_list_t *l = dir && wfname ? dir_list(dir) : NULL;
+   return l ? find_in_dir_list(l, wfname, ext) : NULL;
 }
 
 /* Given an absolute or already-prefixed file path, return a strdup'd
@@ -801,6 +875,7 @@ static char *canonicalize_path_casefold(const char *path)
 static char *FindFileInDir(const char* dir, const char* wfname, const char* ext)
 {
    char * p;
+   const dir_list_t *l = dir && !strpbrk(wfname, "/\\") ? dir_list(dir) : NULL;
    /* Precalculate a length we will need in the loop */
    size_t pl = strlen(wfname) + (ext ? strlen(ext) : 0) + 4;
 
@@ -819,6 +894,17 @@ static char *FindFileInDir(const char* dir, const char* wfname, const char* ext)
 
    if (ext && ext[0] != '\0')
       strcat(p, ext);
+
+   /* the directory is known already: no need to go to the disk */
+   if (l)
+   {
+      free(p);
+      p = find_in_dir_list(l, wfname, ext);
+      if (log_cb)
+         log_cb(RETRO_LOG_DEBUG, "FindFileInDir: %s %s%s in %s\n",
+                p ? "found" : "not found", wfname, ext ? ext : "", dir);
+      return p;
+   }
 
    if (path_is_valid(p))
    {
@@ -2357,6 +2443,47 @@ static bool wad_directory_fits(const wadinfo_t *header, int64_t size)
         + (int64_t)numlumps * (int64_t)sizeof(filelump_t) <= size;
 }
 
+/* The wad's directory, in one read; or NULL. */
+static filelump_t *read_directory(const char *path, const wadinfo_t *header,
+                                  int *count)
+{
+   int     numlumps     = LONG(header->numlumps);
+   int     infotableofs = LONG(header->infotableofs);
+   int     length       = 0;
+   int64_t size;
+   RFILE  *fp           = NULL;
+   filelump_t *lumps;
+   /* out of an archive: in memory, its directory gone through already */
+   const unsigned char *image = W_DiscWad(path, &length);
+
+   *count = 0;
+   if (numlumps <= 0 || infotableofs <= 0)
+      return NULL;
+   if (!image && !(fp = filestream_open(path,
+         RETRO_VFS_FILE_ACCESS_READ,
+         RETRO_VFS_FILE_ACCESS_HINT_NONE)))
+      return NULL;
+   /* one that is cut short is read as far as it goes */
+   size = (image ? (int64_t)length : filestream_get_size(fp)) - infotableofs;
+   if (size / (int64_t)sizeof(*lumps) < numlumps)
+      numlumps = size > 0 ? (int)(size / (int64_t)sizeof(*lumps)) : 0;
+   size  = (int64_t)numlumps * (int64_t)sizeof(*lumps);
+   lumps = numlumps ? (filelump_t *)malloc((size_t)size) : NULL;
+   if (lumps && image)
+      memcpy(lumps, image + infotableofs, (size_t)size);
+   else if (lumps && (filestream_seek(fp, infotableofs, SEEK_SET) != 0
+         || filestream_read(fp, lumps, size) != size))
+   {
+      free(lumps);
+      lumps = NULL;
+   }
+   if (fp)
+      filestream_close(fp);
+   if (lumps)
+      *count = numlumps;
+   return lumps;
+}
+
 /* True if the WAD at `path` contains a PLAYPAL lump.  PLAYPAL is the
  * master palette every playable Doom WAD needs; its presence in a
  * PWAD-headered file is a strong signal that the file is intended as
@@ -2370,44 +2497,15 @@ static bool wad_directory_fits(const wadinfo_t *header, int64_t size)
 static bool wad_contains_playpal(const char *path, const wadinfo_t *header)
 {
    bool found = false;
-   RFILE *fp = NULL;
-   /* out of an archive: in memory, its directory gone through already */
-   const unsigned char *image = W_DiscWad(path, NULL);
-   filelump_t lump;
-   int i;
-   int numlumps     = LONG(header->numlumps);
-   int infotableofs = LONG(header->infotableofs);
+   int i, count;
+   filelump_t *lumps = read_directory(path, header, &count);
 
-   if (numlumps <= 0 || infotableofs <= 0)
-      return false;
-   if (image)
-      image += infotableofs;
-   else if (!(fp = filestream_open(path,
-         RETRO_VFS_FILE_ACCESS_READ,
-         RETRO_VFS_FILE_ACCESS_HINT_NONE)))
-      return false;
-   if (fp && filestream_seek(fp, infotableofs, SEEK_SET) != 0)
-   {
-      filestream_close(fp);
-      return false;
-   }
-   for (i = 0; i < numlumps; i++)
-   {
-      if (image)
-         memcpy(&lump, image + i * sizeof(lump), sizeof(lump));
-      else if (rfread(&lump, sizeof(lump), 1, fp) != 1)
-         break;
+   for (i = 0; i < count && !found; i++)
       /* PLAYPAL is exactly 7 chars; byte 7 of the 8-byte name slot
        * is either NUL or a trailing space-pad depending on the
        * authoring tool, so don't require either. */
-      if (!strncmp(lump.name, "PLAYPAL", 7))
-      {
-         found = true;
-         break;
-      }
-   }
-   if (fp)
-      filestream_close(fp);
+      found = !strncmp(lumps[i].name, "PLAYPAL", 7);
+   free(lumps);
    return found;
 }
 
@@ -2441,38 +2539,15 @@ typedef enum
 static pwad_map_kind_t scan_pwad_map_kind(const char *path,
                                           const wadinfo_t *header)
 {
-   RFILE *fp = NULL;
-   /* out of an archive: in memory, its directory gone through already */
-   const unsigned char *image = W_DiscWad(path, NULL);
-   filelump_t lump;
-   int i;
-   int numlumps     = LONG(header->numlumps);
-   int infotableofs = LONG(header->infotableofs);
+   int i, count;
    bool saw_exmy    = false;
    bool saw_mapxx   = false;
    bool saw_heretic = false;
+   filelump_t *lumps = read_directory(path, header, &count);
 
-   if (numlumps <= 0 || infotableofs <= 0)
-      return PWAD_MAP_NONE;
-   if (image)
-      image += infotableofs;
-   else if (!(fp = filestream_open(path,
-         RETRO_VFS_FILE_ACCESS_READ,
-         RETRO_VFS_FILE_ACCESS_HINT_NONE)))
-      return PWAD_MAP_NONE;
-   if (fp && filestream_seek(fp, infotableofs, SEEK_SET) != 0)
+   for (i = 0; i < count; i++)
    {
-      filestream_close(fp);
-      return PWAD_MAP_NONE;
-   }
-   for (i = 0; i < numlumps; i++)
-   {
-      const char *n;
-      if (image)
-         memcpy(&lump, image + i * sizeof(lump), sizeof(lump));
-      else if (rfread(&lump, sizeof(lump), 1, fp) != 1)
-         break;
-      n = lump.name;
+      const char *n = lumps[i].name;
       /* "ExMy": e.g. E1M1..E4M9 plus the SIGIL E5Mx extension.  The
        * 8-byte lump name slot is NUL- or space-padded after the
        * 4 significant characters. */
@@ -2503,8 +2578,7 @@ static pwad_map_kind_t scan_pwad_map_kind(const char *path,
       else if (!strncmp(n, "M_HTIC", 6) && (n[6] == '\0' || n[6] == ' '))
          saw_heretic = true;
    }
-   if (fp)
-      filestream_close(fp);
+   free(lumps);
    /* Heretic maps live in the ExMy namespace, so require an ExMy marker
     * before honouring the Heretic signature -- a stray MUS_ lump in an
     * otherwise MAPxx (Hexen/DOOM 2) PWAD must not be mis-routed here. */
@@ -2803,11 +2877,14 @@ static int parse_m3u_playlist(const char *m3u_path,
       /* a disc or an archive with a game in it is that game's IWAD, and one
        * of a mod's wad that wad */
       {
-         const char *wad = W_OpenDisc(resolved, NULL, 0);
+         wadinfo_t   header = get_wadinfo(resolved, NULL);
+         const char *wad    = NULL;
          k = ENTRY_IWAD;
+         if (   strncmp(header.identification, "IWAD", 4)
+             && strncmp(header.identification, "PWAD", 4))
+            wad = W_OpenDisc(resolved, NULL, 0);
          if (!wad)
          {
-            wadinfo_t header = get_wadinfo(resolved, NULL);
             if (is_packed(&header))
                wad = W_OpenPackedMod(resolved);
             k = ENTRY_PWAD;
@@ -2843,6 +2920,8 @@ bool retro_load_game(const struct retro_game_info *info)
 {
    int argc = 0;
    char **argv = load_argv;
+
+   dir_lists_free();
 
    /* Free any leftover heap pointers from a previous session.
     * Belt-and-braces: retro_unload_game also frees, but if a
@@ -2997,23 +3076,28 @@ bool retro_load_game(const struct retro_game_info *info)
       }
       else
       {
-         const char *game    = W_OpenDisc(info->path, NULL, 0);
+         const char *game    = NULL;
          const char *content = info->path;
          const char *wad     = g_basename;   /* as the IWAD is looked for */
 
-         if (!game && W_IsDisc(info->path))
+         /* a wad by its first bytes is neither a disc nor an archive */
+         header = get_wadinfo(info->path, &wad_size);
+         if (   strncmp(header.identification, "IWAD", 4)
+             && strncmp(header.identification, "PWAD", 4))
          {
-            I_Error("retro_load_game: there is no IWAD on the disc '%s'",
-                    info->path);
-            goto failed;
+            game = W_OpenDisc(info->path, NULL, 0);
+            if (!game && W_IsDisc(info->path))
+            {
+               I_Error("retro_load_game: there is no IWAD on the disc '%s'",
+                       info->path);
+               goto failed;
+            }
          }
          if (game)
          {
             memset(&header, 0, sizeof(header));
             memcpy(header.identification, "DISC", 4);
          }
-         else
-            header = get_wadinfo(info->path, &wad_size);
          if (is_packed(&header))
          {
             /* A RAR or 7z without a game: a mod, for the game it is of */
@@ -3387,9 +3471,12 @@ bool retro_load_game(const struct retro_game_info *info)
    }
 
    state_measure();
+   /* the directories a song is looked for in are read now, not in play */
+   free(I_FindFile("music.mp3", NULL));
    return true;
 
 failed:
+   dir_lists_free();
    {
       struct retro_message msg;
       char msg_local[256];
@@ -3450,6 +3537,7 @@ static size_t      state_order_cap;
 void retro_unload_game(void)
 {
    I_LinkClose();
+   dir_lists_free();
    free(state_aligned);
    state_aligned      = NULL;
    state_aligned_size = 0;

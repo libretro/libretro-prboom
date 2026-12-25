@@ -906,11 +906,23 @@ void R_ClearPlanes(void)
 static visplane_t *new_visplane(unsigned hash)
 {
   visplane_t *check = freetail;
-  if (!check)
-    check = calloc(1, sizeof *check);
-  else
+  if (check)
+  {
     if (!(freetail = freetail->next))
       freehead = &freetail;
+    if (check->width != SCREENWIDTH)
+    {
+      free(check);
+      check = NULL;
+    }
+  }
+  if (!check)
+  {
+    check = calloc(1, sizeof *check + 2 * SCREENWIDTH * sizeof(*check->top));
+    check->width  = SCREENWIDTH;
+    check->top    = (unsigned int *)(check + 1);
+    check->bottom = check->top + SCREENWIDTH;
+  }
   check->next = visplanes[hash];
   visplanes[hash] = check;
   return check;
@@ -939,7 +951,7 @@ visplane_t *R_DupPlane(const visplane_t *pl, int start, int stop)
       new_pl->maxx = stop;
       new_pl->modified = 0;
       new_pl->translucent = pl->translucent;
-      memset(new_pl->top, 0xff, sizeof new_pl->top);
+      memset(new_pl->top, 0xff, new_pl->width * sizeof(*new_pl->top));
       return new_pl;
 }
 //
@@ -1008,7 +1020,7 @@ visplane_t *R_FindPlane(fixed_t height, int picnum, int lightlevel,
    check->portal = portal;
    check->wallglow = 0;
 
-   memset (check->top, 0xff, sizeof check->top);
+   memset (check->top, 0xff, check->width * sizeof(*check->top));
 
    return check;
 }
@@ -1038,7 +1050,7 @@ visplane_t *R_FindWaterPlane(fixed_t height, int picnum, int lightlevel, int wat
    check->portal = 0;
    check->wallglow = 0;
 
-   memset (check->top, 0xff, sizeof check->top);
+   memset (check->top, 0xff, check->width * sizeof(*check->top));
 
    return check;
 }
@@ -1074,7 +1086,7 @@ visplane_t *R_CheckPlane(visplane_t *pl, int start, int stop)
 
    for(x = intrl; x <= intrh; x++)
    {
-      if(pl->top[x] != 0xff)
+      if(pl->top[x] != 0xffffffffu)
          break;
    }
 
@@ -1358,7 +1370,7 @@ static void R_DoDrawPlane(visplane_t *pl)
          else
          {
             int fnum = flattranslation[pl->picnum];
-            dsvars.source = W_CacheLumpNum(firstflat + fnum);
+            dsvars.source = W_CacheLumpBytes(firstflat + fnum);
             dsvars.brightmask = U_BrightmaskForFlat(fnum);
          }
 
@@ -1392,16 +1404,13 @@ static void R_DoDrawPlane(visplane_t *pl)
           * Keep the raw 0..255 sector light (plus extralight, in the same
           * LIGHTSEGSHIFT units the band uses) so the Smooth path can place the
           * base darkness continuously between bands instead. */
-         /* dropoff sentinels: the struct's pad members ARE the [-1] and
-          * [MAX_SCREENWIDTH] slots by layout, but indexing the arrays out
-          * of range to reach them is undefined (UBSan array-bounds fires
-          * at minx==0).  Write the pads by name at the edges and the
-          * array in range everywhere else -- identical memory, defined. */
+         /* dropoff sentinels: the pads stand for the slots before the
+          * first column and after the last. */
          if (pl->minx > 0)
             pl->top[pl->minx-1] = 0xffffffffu;
          else
             pl->pad1 = 0xffffffffu;
-         if (stop < MAX_SCREENWIDTH)
+         if (stop < pl->width)
             pl->top[stop] = 0xffffffffu;
          else
             pl->pad2 = 0xffffffffu;
@@ -1418,9 +1427,9 @@ static void R_DoDrawPlane(visplane_t *pl)
           * writes above.  (The bottom pads are never initialised, exactly
           * as before: a pad's paired top value of 0xffffffff means no span
           * ever opens or closes off it.) */
-#define PL_TOP(i)    ((i) < 0 ? pl->pad1 : (i) >= MAX_SCREENWIDTH ? pl->pad2 \
+#define PL_TOP(i)    ((i) < 0 ? pl->pad1 : (i) >= pl->width ? pl->pad2 \
                               : pl->top[i])
-#define PL_BOTTOM(i) ((i) < 0 ? pl->pad3 : (i) >= MAX_SCREENWIDTH ? pl->pad4 \
+#define PL_BOTTOM(i) ((i) < 0 ? pl->pad3 : (i) >= pl->width ? pl->pad4 \
                               : pl->bottom[i])
          for (x = pl->minx ; x <= stop ; x++)
             R_MakeSpans(x,PL_TOP(x-1),PL_BOTTOM(x-1),
@@ -1458,7 +1467,7 @@ static void R_DoDrawPlane(visplane_t *pl)
             if (span_recording)
                R_SpanDeferUnlock(firstflat + flattranslation[pl->picnum]);
             else
-               W_UnlockLumpNum(firstflat + flattranslation[pl->picnum]);
+               W_UnlockLumpBytes(firstflat + flattranslation[pl->picnum]);
          }
       }
    }
@@ -1708,12 +1717,28 @@ int R_SkyRevealExtents(short *out_top, short *out_bot)
   return any;
 }
 
-/* Free the lazily allocated reveal mask and worker plane scratches.
+/* Free the visplanes, the lazily allocated reveal mask and worker plane
+ * scratches.
  * Called from R_Deinit so a session that used skyboxes or threaded plane
  * rendering hands the memory back at teardown. */
 void R_PlaneBuffersFree(void)
 {
   int i;
+  for (i = 0; i < MAXVISPLANES; i++)
+  {
+    *freehead    = visplanes[i];
+    visplanes[i] = NULL;
+    while (*freehead)
+      freehead = &(*freehead)->next;
+  }
+  while (freetail)
+  {
+    visplane_t *next = freetail->next;
+    free(freetail);
+    freetail = next;
+  }
+  freehead   = &freetail;
+  floorplane = ceilingplane = waterplane = NULL;
   free(sky_reveal);
   sky_reveal = NULL;
   for (i = 0; i < PLANE_MAX_SLICES - 1; i++)
@@ -1875,7 +1900,7 @@ void R_DrawPlanes (void)
     }
 
     for (i = 0; i < span_lock_count; i++)
-      W_UnlockLumpNum(span_locks[i]);
+      W_UnlockLumpBytes(span_locks[i]);
     span_lock_count = 0;
     span_count      = 0;
     plane_pass_skip_sky = 0;

@@ -132,21 +132,68 @@ static void reset_states(int from, int to)
   }
 }
 
+/* What registers DECORATE actors begins at num_states each time and so
+ * doubles the table each time: a mod with 377 of them has 277,760 states,
+ * nearly all of them never asked for.  Their numbers are in saved games and
+ * stay, but a block of the table is written only once one in it is asked
+ * for; until then it is as calloc left it, which is not even in memory. */
+#define STATE_BLOCK 128
+static unsigned char *state_made;         /* of each; NULL: they all are */
+
+static void make_states(int index)
+{
+  const int block = index / STATE_BLOCK;
+  const int to    = (block + 1) * STATE_BLOCK;
+
+  if (!state_made || state_made[block])
+    return;
+  state_made[block] = 1;
+  reset_states(block * STATE_BLOCK, to < num_states ? to : num_states);
+}
+
 static void ensure_states(int limit)
 {
-  while (limit >= num_states)
+  const int      old  = num_states;
+  const int      had  = (old + STATE_BLOCK - 1) / STATE_BLOCK;
+  int            i, blocks;
+  state_t       *grown;
+  actionf_t     *codeptr;
+  unsigned char *made;
+
+  if (limit >= num_states)
   {
-    int old = num_states;
-    num_states *= 2;
+    while (limit >= num_states)
+      num_states *= 2;
+    blocks  = (num_states + STATE_BLOCK - 1) / STATE_BLOCK;
+    grown   = calloc(num_states, sizeof(*states));
+    codeptr = calloc(num_states, sizeof(*deh_codeptr));
+    made    = calloc(blocks, 1);
+    for (i = 0; i < had; i++)
+      if (!state_made || state_made[i])
+      {
+        const int from = i * STATE_BLOCK;
+        const int to   = old - from < STATE_BLOCK ? old : from + STATE_BLOCK;
 
-    states = realloc(states, num_states * sizeof(*states));
-    memset(states + old, 0, (num_states - old) * sizeof(*states));
-
-    deh_codeptr = realloc(deh_codeptr, num_states * sizeof(*deh_codeptr));
-    memset(deh_codeptr + old, 0, (num_states - old) * sizeof(*deh_codeptr));
-
-    reset_states(old, num_states);
+        memcpy(grown + from, states + from, (to - from) * sizeof(*states));
+        memcpy(codeptr + from, deh_codeptr + from,
+               (to - from) * sizeof(*deh_codeptr));
+        made[i] = 1;
+      }
+    if (states != state_seed)
+      free(states);
+    free(deh_codeptr);
+    free(state_made);
+    states      = grown;
+    deh_codeptr = codeptr;
+    state_made  = made;
+    /* the rest of the block the old table ended in */
+    if (made[had - 1])
+    {
+      const int to = had * STATE_BLOCK;
+      reset_states(old, to < num_states ? to : num_states);
+    }
   }
+  make_states(limit);
 }
 
 state_t *dsda_GetState(int index)
@@ -301,6 +348,8 @@ void dsda_FreeTables(void)
   if (S_sfx      && S_sfx    != S_sfx_seed)     free(S_sfx);
   if (S_music    && S_music  != S_music_seed)   free(S_music);
   if (deh_codeptr)                              free(deh_codeptr);
+  free(state_made);
+  state_made  = NULL;
 
   states      = state_seed;
   mobjinfo    = mobjinfo_seed;

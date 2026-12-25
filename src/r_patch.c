@@ -415,7 +415,7 @@ static void createPatch(int id) {
     // this determines tiling later on
   }
 
-  W_UnlockLumpNum(patchNum);
+  W_DoneLumpNum(patchNum);
   free(numPostsInColumn);
 }
 
@@ -492,7 +492,7 @@ static void createFlatCompositePatch(rpatch_t *composite_patch,
   composite_patch->posts = (rpost_t *)((unsigned char *)composite_patch->columns
                            + columnsDataSize);
 
-  flat = (const uint8_t *)W_CacheLumpNum(lump);
+  flat = (const uint8_t *)W_CacheLumpBytes(lump);
   for (x = 0; x < composite_patch->width; x++)
   {
     rpost_t *post = &composite_patch->posts[x];
@@ -509,7 +509,7 @@ static void createFlatCompositePatch(rpatch_t *composite_patch,
       composite_patch->columns[x].pixels[y] =
         flat[y * composite_patch->width + x];
   }
-  W_UnlockLumpNum(lump);
+  W_UnlockLumpBytes(lump);
 }
 
 static void createTextureCompositePatch(int id) {
@@ -580,7 +580,7 @@ static void createTextureCompositePatch(int id) {
       }
     }
 
-    W_UnlockLumpNum(patchNum);
+    W_DoneLumpNum(patchNum);
   }
 
   postsDataSize = numPostsTotal * sizeof(rpost_t);
@@ -734,7 +734,7 @@ static void createTextureCompositePatch(int id) {
       }
     }
 
-    W_UnlockLumpNum(patchNum);
+    W_DoneLumpNum(patchNum);
   }
 
   for (x=0; x<texture->width; x++) {

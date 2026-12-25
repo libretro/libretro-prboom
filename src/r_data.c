@@ -130,10 +130,12 @@ static int zt_resolve_patch(const char *name, int *pw, int *ph)
   if (lp < 0 || W_LumpLength(lp) < 8)
     return -1;
   {
-    const unsigned char *hdr = W_CacheLumpNum(lp);
-    int w = (short)(hdr[0] | (hdr[1] << 8));
-    int h = (short)(hdr[2] | (hdr[3] << 8));
-    W_UnlockLumpNum(lp);
+    unsigned char hdr[4];
+    int w, h;
+    if (!W_ReadLumpHead(lp, hdr, sizeof(hdr)))
+      return -1;
+    w = (short)(hdr[0] | (hdr[1] << 8));
+    h = (short)(hdr[2] | (hdr[3] << 8));
     if (w <= 0 || h <= 0 || w > 4096 || h > 4096)
       return -1;
     if (pw) *pw = w;
@@ -350,13 +352,12 @@ static void R_InitTextures (void)
     for (k = 0; k < numlumps; k++)
     {
       int t2, pw, ph;
-      const unsigned char *hdr;
-      if (lumpinfo[k].li_namespace != ns_zdoom_tx || W_LumpLength(k) < 8)
+      unsigned char hdr[4];
+      if (lumpinfo[k].li_namespace != ns_zdoom_tx || W_LumpLength(k) < 8
+          || !W_ReadLumpHead(k, hdr, sizeof(hdr)))
         continue;
-      hdr = W_CacheLumpNum(k);
       pw = (short)(hdr[0] | (hdr[1] << 8));
       ph = (short)(hdr[2] | (hdr[3] << 8));
-      W_UnlockLumpNum(k);
       if (pw <= 0 || ph <= 0 || pw > 4096 || ph > 4096)
       {
         lprintf(LO_WARN, "R_InitTextures: TX lump %.8s has bad "
@@ -937,7 +938,7 @@ int R_SafeTextureNumForName(const char *name, int snum)
 
 static INLINE void precache_lump(int l)
 {
-  W_CacheLumpNum(l); W_UnlockLumpNum(l);
+  W_PrecacheLump(l);
 }
 
 void R_PrecacheLevel(void)

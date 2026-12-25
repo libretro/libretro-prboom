@@ -383,8 +383,8 @@ static void glow_build_flat_tab(void)
       continue;
     if (g->r < 0)
     {
-      glow_resolve_color(g, (const uint8_t *) W_CacheLumpNum(lump), 4096);
-      W_UnlockLumpNum(lump);
+      glow_resolve_color(g, (const uint8_t *) W_CacheLumpBytes(lump), 4096);
+      W_UnlockLumpBytes(lump);
     }
     if (g->r < 0)
       continue;

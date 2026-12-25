@@ -7170,7 +7170,7 @@ uint16_t R_FlatAverageColor565(int picnum)
    else
    {
       lump = firstflat + flattranslation[picnum];
-      flat = (const uint8_t *)W_CacheLumpNum(lump);
+      flat = (const uint8_t *)W_CacheLumpBytes(lump);
    }
 
    for (i = 0; i < 4096; i += 7)
@@ -7183,7 +7183,7 @@ uint16_t R_FlatAverageColor565(int picnum)
    }
 
    if (!synthetic)
-      W_UnlockLumpNum(lump);
+      W_UnlockLumpBytes(lump);
 
    if (!n)
       n = 1;

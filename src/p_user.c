@@ -790,7 +790,7 @@ static void P_ChickenPlayerThink(player_t *player)
    pmo = player->mo;
    if (!(pmo->momx + pmo->momy) && P_Random(pr_heretic) < 160)
    { // Twitch view angle
-      pmo->angle += P_SubRandom() << 19;
+      pmo->angle += P_SubRandom() * (1 << 19);
    }
    if ((pmo->z <= pmo->floorz) && (P_Random(pr_heretic) < 32))
    { // Jump and noise

@@ -179,8 +179,8 @@ void P_DropItem(mobj_t *source, mobjtype_t type, int special, int chance)
 
   mo = P_SpawnMobj(source->x, source->y,
                    source->z + (source->height >> 1), type);
-  mo->momx = P_SubRandom() << 8;
-  mo->momy = P_SubRandom() << 8;
+  mo->momx = P_SubRandom() * (1 << 8);
+  mo->momy = P_SubRandom() * (1 << 8);
   mo->momz = FRACUNIT * 5 + (P_Random(pr_heretic) << 10);
   mo->flags |= MF_DROPPED;
   mo->health = special;
@@ -416,8 +416,8 @@ void A_BlueSpark(mobj_t * actor)
     for (i = 0; i < 2; i++)
     {
         mo = P_SpawnMobj(actor->x, actor->y, actor->z, HERETIC_MT_SOR2FXSPARK);
-        mo->momx = P_SubRandom() << 9;
-        mo->momy = P_SubRandom() << 9;
+        mo->momx = P_SubRandom() * (1 << 9);
+        mo->momy = P_SubRandom() * (1 << 9);
         mo->momz = FRACUNIT + (P_Random(pr_heretic) << 8);
     }
 }
@@ -430,8 +430,8 @@ void A_BoltSpark(mobj_t * bolt)
     if (P_Random(pr_heretic) > 50)
     {
         spark = P_SpawnMobj(bolt->x, bolt->y, bolt->z, HERETIC_MT_CRBOWFX4);
-        spark->x += P_SubRandom() << 10;
-        spark->y += P_SubRandom() << 10;
+        spark->x += P_SubRandom() * (1 << 10);
+        spark->y += P_SubRandom() * (1 << 10);
     }
 }
 
@@ -605,8 +605,8 @@ void A_DripBlood(mobj_t * actor)
     mo = P_SpawnMobj(actor->x + (r2 << 11),
                      actor->y + (r1 << 11), actor->z,
                      HERETIC_MT_BLOOD);
-    mo->momx = P_SubRandom() << 10;
-    mo->momy = P_SubRandom() << 10;
+    mo->momx = P_SubRandom() * (1 << 10);
+    mo->momy = P_SubRandom() * (1 << 10);
     mo->flags2 |= MF2_LOGRAV;
 }
 
@@ -652,8 +652,8 @@ void A_Feathers(mobj_t * actor)
         mo = P_SpawnMobj(actor->x, actor->y, actor->z + 20 * FRACUNIT,
                          HERETIC_MT_FEATHER);
         P_SetTarget(&mo->target, actor);
-        mo->momx = P_SubRandom() << 8;
-        mo->momy = P_SubRandom() << 8;
+        mo->momx = P_SubRandom() * (1 << 8);
+        mo->momy = P_SubRandom() * (1 << 8);
         mo->momz = FRACUNIT + (P_Random(pr_heretic) << 9);
         P_SetMobjState(mo, HERETIC_S_FEATHER1 + (P_Random(pr_heretic) & 7));
     }
@@ -785,12 +785,12 @@ void A_ImpExplode(mobj_t * actor)
     mobj_t *mo;
 
     mo = P_SpawnMobj(actor->x, actor->y, actor->z, HERETIC_MT_IMPCHUNK1);
-    mo->momx = P_SubRandom() << 10;
-    mo->momy = P_SubRandom() << 10;
+    mo->momx = P_SubRandom() * (1 << 10);
+    mo->momy = P_SubRandom() * (1 << 10);
     mo->momz = 9 * FRACUNIT;
     mo = P_SpawnMobj(actor->x, actor->y, actor->z, HERETIC_MT_IMPCHUNK2);
-    mo->momx = P_SubRandom() << 10;
-    mo->momy = P_SubRandom() << 10;
+    mo->momx = P_SubRandom() * (1 << 10);
+    mo->momy = P_SubRandom() * (1 << 10);
     mo->momz = 9 * FRACUNIT;
     if (actor->special1.i == 666)
     {                           // Extreme death crash
@@ -1039,7 +1039,7 @@ void A_MakePod(mobj_t * actor)
         return;
     }
     P_SetMobjState(mo, HERETIC_S_POD_GROW1);
-    P_ThrustMobj(mo, P_Random(pr_heretic) << 24, (fixed_t) (4.5 * FRACUNIT));
+    P_ThrustMobj(mo, (angle_t)P_Random(pr_heretic) << 24, (fixed_t) (4.5 * FRACUNIT));
     S_StartMobjSound(mo, heretic_sfx_newpod);
     actor->special1.i++;          // Increment generated pod count
     P_SetTarget(&mo->special2.m, actor);       // Link the generator to the pod
@@ -1368,8 +1368,8 @@ void A_PodPain(mobj_t * actor)
         goo = P_SpawnMobj(actor->x, actor->y,
                           actor->z + 48 * FRACUNIT, HERETIC_MT_PODGOO);
         P_SetTarget(&goo->target, actor);
-        goo->momx = P_SubRandom() << 9;
-        goo->momy = P_SubRandom() << 9;
+        goo->momx = P_SubRandom() * (1 << 9);
+        goo->momy = P_SubRandom() * (1 << 9);
         goo->momz = FRACUNIT / 2 + (P_Random(pr_heretic) << 9);
     }
 }
@@ -1422,8 +1422,8 @@ void A_SkullPop(mobj_t *actor)
   actor->flags &= ~MF_SOLID;
   mo = P_SpawnMobj(actor->x, actor->y, actor->z + 48 * FRACUNIT, g_skullpop_mt);
   //mo->target = actor;
-  mo->momx = P_SubRandom() << 9;
-  mo->momy = P_SubRandom() << 9;
+  mo->momx = P_SubRandom() * (1 << 9);
+  mo->momy = P_SubRandom() * (1 << 9);
   mo->momz = FRACUNIT * 2 + (P_Random(pr_heretic) << 6);
   // Attach player mobj to bloody skull
   player = actor->player;

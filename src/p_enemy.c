@@ -3710,8 +3710,8 @@ void A_CorpseExplode(mobj_t *actor)
       continue;
     P_SetMobjState(mo, mo->info->spawnstate + (P_Random(pr_heretic) % 3));
     mo->momz = ((P_Random(pr_heretic) & 7) + 5) * (3 * FRACUNIT / 4);
-    mo->momx = P_SubRandom() << (FRACBITS - 6);
-    mo->momy = P_SubRandom() << (FRACBITS - 6);
+    mo->momx = P_SubRandom() * (1 << (FRACBITS - 6));
+    mo->momy = P_SubRandom() * (1 << (FRACBITS - 6));
   }
   /* spawn a skull */
   mo = P_SpawnMobj(actor->x, actor->y, actor->z, HEXEN_MT_CORPSEBIT);
@@ -3719,8 +3719,8 @@ void A_CorpseExplode(mobj_t *actor)
   {
     P_SetMobjState(mo, HEXEN_S_CORPSEBIT_4);
     mo->momz = ((P_Random(pr_heretic) & 7) + 5) * (3 * FRACUNIT / 4);
-    mo->momx = P_SubRandom() << (FRACBITS - 6);
-    mo->momy = P_SubRandom() << (FRACBITS - 6);
+    mo->momx = P_SubRandom() * (1 << (FRACBITS - 6));
+    mo->momy = P_SubRandom() * (1 << (FRACBITS - 6));
     S_StartSound(mo, hexen_sfx_fired_death);
   }
   P_RemoveMobj(actor);
@@ -3798,8 +3798,8 @@ void A_FreezeDeathChunks(mobj_t *actor)
       continue;
     P_SetMobjState(mo, mo->info->spawnstate + (P_Random(pr_heretic) % 3));
     mo->momz = FixedDiv(mo->z - actor->z, actor->height) << 2;
-    mo->momx = P_SubRandom() << (FRACBITS - 7);
-    mo->momy = P_SubRandom() << (FRACBITS - 7);
+    mo->momx = P_SubRandom() * (1 << (FRACBITS - 7));
+    mo->momy = P_SubRandom() * (1 << (FRACBITS - 7));
     A_IceSetTics(mo);
   }
 
@@ -3811,8 +3811,8 @@ void A_FreezeDeathChunks(mobj_t *actor)
     {
       P_SetMobjState(mo, HEXEN_S_ICECHUNK_HEAD);
       mo->momz = FixedDiv(mo->z - actor->z, actor->height) << 2;
-      mo->momx = P_SubRandom() << (FRACBITS - 7);
-      mo->momy = P_SubRandom() << (FRACBITS - 7);
+      mo->momx = P_SubRandom() * (1 << (FRACBITS - 7));
+      mo->momy = P_SubRandom() * (1 << (FRACBITS - 7));
       mo->flags2 |= MF2_ICEDAMAGE;  /* forces the blue palette */
       mo->flags2 &= ~MF2_FOOTCLIP;
       mo->player  = actor->player;
@@ -4045,8 +4045,8 @@ void A_SoAExplode(mobj_t *actor)
     {
       P_SetMobjState(mo, mo->info->spawnstate + i);
       mo->momz = ((P_Random(pr_heretic) & 7) + 5) * FRACUNIT;
-      mo->momx = P_SubRandom() << (FRACBITS - 6);
-      mo->momy = P_SubRandom() << (FRACBITS - 6);
+      mo->momx = P_SubRandom() * (1 << (FRACBITS - 6));
+      mo->momy = P_SubRandom() * (1 << (FRACBITS - 6));
     }
   }
   if (actor->special_args[0])
@@ -4166,8 +4166,8 @@ void A_PotteryExplode(mobj_t *actor)
       continue;
     P_SetMobjState(mo, mo->info->spawnstate + (P_Random(pr_heretic) % 5));
     mo->momz = ((P_Random(pr_heretic) & 7) + 5) * (3 * FRACUNIT / 4);
-    mo->momx = P_SubRandom() << (FRACBITS - 6);
-    mo->momy = P_SubRandom() << (FRACBITS - 6);
+    mo->momx = P_SubRandom() * (1 << (FRACBITS - 6));
+    mo->momy = P_SubRandom() * (1 << (FRACBITS - 6));
   }
   if (mo)
     S_StartSound(mo, hexen_sfx_pottery_explode);
@@ -4208,8 +4208,8 @@ void A_LeafSpawn(mobj_t *actor)
 
   for (i = (P_Random(pr_heretic) & 3) + 1; i; i--)
   {
-    fixed_t x = actor->x + (P_SubRandom() << 14);
-    fixed_t y = actor->y + (P_SubRandom() << 14);
+    fixed_t x = actor->x + (P_SubRandom() * (1 << 14));
+    fixed_t y = actor->y + (P_SubRandom() * (1 << 14));
     fixed_t z = actor->z + (P_Random(pr_heretic) << 14);
     mobjtype_t type = HEXEN_MT_LEAF1 + (P_Random(pr_heretic) & 1);
 
@@ -6724,14 +6724,14 @@ static void FaceMovementDirection(mobj_t *actor)
 {
   switch (actor->movedir)
   {
-    case DI_EAST:      actor->angle = 0   << 24; break;
-    case DI_NORTHEAST: actor->angle = 32  << 24; break;
-    case DI_NORTH:     actor->angle = 64  << 24; break;
-    case DI_NORTHWEST: actor->angle = 96  << 24; break;
-    case DI_WEST:      actor->angle = 128 << 24; break;
-    case DI_SOUTHWEST: actor->angle = 160 << 24; break;
-    case DI_SOUTH:     actor->angle = 192 << 24; break;
-    case DI_SOUTHEAST: actor->angle = 224 << 24; break;
+    case DI_EAST:      actor->angle = 0u << 24; break;
+    case DI_NORTHEAST: actor->angle = 32u << 24; break;
+    case DI_NORTH:     actor->angle = 64u << 24; break;
+    case DI_NORTHWEST: actor->angle = 96u << 24; break;
+    case DI_WEST:      actor->angle = 128u << 24; break;
+    case DI_SOUTHWEST: actor->angle = 160u << 24; break;
+    case DI_SOUTH:     actor->angle = 192u << 24; break;
+    case DI_SOUTHEAST: actor->angle = 224u << 24; break;
     default: break;
   }
 }

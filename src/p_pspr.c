@@ -1237,7 +1237,7 @@ static void AdjustPlayerAngle(mobj_t *pmo)
   int     difference;
 
   angle = R_PointToAngle2(pmo->x, pmo->y, linetarget->x, linetarget->y);
-  difference = (int)angle - (int)pmo->angle;
+  difference = (int)(angle - pmo->angle);
   if (abs(difference) > HX_MAX_ANGLE_ADJUST)
     pmo->angle += difference > 0 ? HX_MAX_ANGLE_ADJUST : -HX_MAX_ANGLE_ADJUST;
   else
@@ -2930,7 +2930,7 @@ void A_FireBlasterPL1(player_t * player, pspdef_t * psp)
     angle = mo->angle;
     if (player->refire)
     {
-        angle += P_SubRandom() << 18;
+        angle += P_SubRandom() * (1 << 18);
     }
     PuffType = HERETIC_MT_BLASTERPUFF1;
     P_LineAttack(mo, angle, MISSILERANGE, bulletslope, damage);
@@ -2993,7 +2993,7 @@ void A_FireGoldWandPL1(player_t * player, pspdef_t * psp)
     angle = mo->angle;
     if (player->refire)
     {
-        angle += P_SubRandom() << 18;
+        angle += P_SubRandom() * (1 << 18);
     }
     PuffType = HERETIC_MT_GOLDWANDPUFF1;
     P_LineAttack(mo, angle, MISSILERANGE, bulletslope, damage);
@@ -3102,8 +3102,8 @@ void A_FirePhoenixPL2(player_t * player, pspdef_t * psp)
     }
     pmo = player->mo;
     angle = pmo->angle;
-    x = pmo->x + (P_SubRandom() << 9);
-    y = pmo->y + (P_SubRandom() << 9);
+    x = pmo->x + (P_SubRandom() * (1 << 9));
+    y = pmo->y + (P_SubRandom() * (1 << 9));
     z = pmo->z + 26 * FRACUNIT + dsda_PlayerSlope(player);
     if (pmo->flags2 & MF2_FEETARECLIPPED)
     {
@@ -3183,14 +3183,14 @@ void A_GauntletAttack(player_t * player, pspdef_t * psp)
     {
         damage = HITDICE(2);
         dist = 4 * MELEERANGE;
-        angle += P_SubRandom() << 17;
+        angle += P_SubRandom() * (1 << 17);
         PuffType = HERETIC_MT_GAUNTLETPUFF2;
     }
     else
     {
         damage = HITDICE(2);
         dist = MELEERANGE + 1;
-        angle += P_SubRandom() << 18;
+        angle += P_SubRandom() * (1 << 18);
         PuffType = HERETIC_MT_GAUNTLETPUFF1;
     }
     slope = P_AimLineAttack(player->mo, angle, dist, 0);
@@ -3268,7 +3268,7 @@ void A_StaffAttackPL1(player_t * player, pspdef_t * psp)
 
     damage = 5 + (P_Random(pr_heretic) & 15);
     angle = player->mo->angle;
-    angle += P_SubRandom() << 18;
+    angle += P_SubRandom() * (1 << 18);
     slope = P_AimLineAttack(player->mo, angle, MELEERANGE, 0);
     PuffType = HERETIC_MT_STAFFPUFF;
     P_LineAttack(player->mo, angle, MELEERANGE, slope, damage);
@@ -3293,7 +3293,7 @@ void A_StaffAttackPL2(player_t * player, pspdef_t * psp)
     // P_inter.c:P_DamageMobj() handles target momentums
     damage = 18 + (P_Random(pr_heretic) & 63);
     angle = player->mo->angle;
-    angle += P_SubRandom() << 18;
+    angle += P_SubRandom() * (1 << 18);
     slope = P_AimLineAttack(player->mo, angle, MELEERANGE, 0);
     PuffType = HERETIC_MT_STAFFPUFF2;
     P_LineAttack(player->mo, angle, MELEERANGE, slope, damage);

@@ -878,8 +878,8 @@ static int Hexen_P_HitFloor(mobj_t *thing)
       {
         mo = P_SpawnMobj(thing->x, thing->y, ONFLOORZ, HEXEN_MT_SPLASH);
         P_SetTarget(&mo->target, thing);
-        mo->momx = P_SubRandom() << 8;
-        mo->momy = P_SubRandom() << 8;
+        mo->momx = P_SubRandom() * (1 << 8);
+        mo->momy = P_SubRandom() * (1 << 8);
         mo->momz = 2 * FRACUNIT + (P_Random(pr_heretic) << 8);
         mo = P_SpawnMobj(thing->x, thing->y, ONFLOORZ, HEXEN_MT_SPLASHBASE);
         if (thing->player)
@@ -917,8 +917,8 @@ static int Hexen_P_HitFloor(mobj_t *thing)
       {
         mo = P_SpawnMobj(thing->x, thing->y, ONFLOORZ, HEXEN_MT_SLUDGECHUNK);
         P_SetTarget(&mo->target, thing);
-        mo->momx = P_SubRandom() << 8;
-        mo->momy = P_SubRandom() << 8;
+        mo->momx = P_SubRandom() * (1 << 8);
+        mo->momy = P_SubRandom() * (1 << 8);
         mo->momz = FRACUNIT + (P_Random(pr_heretic) << 8);
         mo = P_SpawnMobj(thing->x, thing->y, ONFLOORZ, HEXEN_MT_SLUDGESPLASH);
         if (thing->player)
@@ -954,8 +954,8 @@ int P_HitFloor(mobj_t *thing)
       P_SpawnMobj(thing->x, thing->y, ONFLOORZ, HERETIC_MT_SPLASHBASE);
       mo = P_SpawnMobj(thing->x, thing->y, ONFLOORZ, HERETIC_MT_SPLASH);
       P_SetTarget(&mo->target, thing);
-      mo->momx = P_SubRandom() << 8;
-      mo->momy = P_SubRandom() << 8;
+      mo->momx = P_SubRandom() * (1 << 8);
+      mo->momy = P_SubRandom() * (1 << 8);
       mo->momz = 2 * FRACUNIT + (P_Random(pr_heretic) << 8);
       S_StartSound(mo, heretic_sfx_gloop);
       return FLOOR_WATER;
@@ -969,8 +969,8 @@ int P_HitFloor(mobj_t *thing)
       P_SpawnMobj(thing->x, thing->y, ONFLOORZ, HERETIC_MT_SLUDGESPLASH);
       mo = P_SpawnMobj(thing->x, thing->y, ONFLOORZ, HERETIC_MT_SLUDGECHUNK);
       P_SetTarget(&mo->target, thing);
-      mo->momx = P_SubRandom() << 8;
-      mo->momy = P_SubRandom() << 8;
+      mo->momx = P_SubRandom() * (1 << 8);
+      mo->momy = P_SubRandom() * (1 << 8);
       mo->momz = FRACUNIT + (P_Random(pr_heretic) << 8);
       return FLOOR_SLUDGE;
     default:
@@ -2147,7 +2147,7 @@ mobj_t *P_SpawnKoraxMissile(fixed_t x, fixed_t y, fixed_t z,
   an = R_PointToAngle2(x, y, dest->x, dest->y);
   if (dest->flags & MF_SHADOW)
   {                                    /* invisible target */
-    an += P_SubRandom() << 21;
+    an += P_SubRandom() * (1 << 21);
   }
   th->angle = an;
   an >>= ANGLETOFINESHIFT;
@@ -2659,7 +2659,7 @@ void P_SpawnPuff(fixed_t x,fixed_t y,fixed_t z)
    * upward drift. */
   if (raven)
   {
-    th = P_SpawnMobj(x, y, z + (P_SubRandom() << 10), PuffType);
+    th = P_SpawnMobj(x, y, z + (P_SubRandom() * (1 << 10)), PuffType);
     PuffSpawned = th;
     if (hexen && linetarget && th->info->seesound)
       S_StartMobjSound(th, th->info->seesound);
@@ -2718,9 +2718,9 @@ void P_RipperBlood(mobj_t *mo, mobj_t *bleeder)
   mobj_t *th;
   fixed_t x, y, z;
 
-  x = mo->x + (P_SubRandom() << 12);
-  y = mo->y + (P_SubRandom() << 12);
-  z = mo->z + (P_SubRandom() << 12);
+  x = mo->x + (P_SubRandom() * (1 << 12));
+  y = mo->y + (P_SubRandom() * (1 << 12));
+  z = mo->z + (P_SubRandom() * (1 << 12));
   th = P_SpawnMobj(x, y, z, hexen ? HEXEN_MT_BLOOD : HERETIC_MT_BLOOD);
   if (!hexen)
     th->flags |= MF_NOGRAVITY;
@@ -3127,7 +3127,7 @@ mobj_t *P_SpawnMissileXYZ(fixed_t x, fixed_t y, fixed_t z,
   an = R_PointToAngle2(source->x, source->y, dest->x, dest->y);
   if (dest->flags & MF_SHADOW)
   {                                   /* invisible target */
-    an += P_SubRandom() << 21;
+    an += P_SubRandom() * (1 << 21);
   }
   th->angle = an;
   an >>= ANGLETOFINESHIFT;

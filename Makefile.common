@@ -202,7 +202,7 @@ SOURCES_C += $(CORE_DIR)/am_map.c \
 
 # Hardware renderers (src/hw).  HAVE_HW_RENDER builds the scene builder;
 # each renderer is its own switch, set by the platform in the Makefile.
-# The Vulkan, Direct3D and deko3d shaders are bytecode in the tree
+# The Vulkan, Direct3D, deko3d and Metal shaders are bytecode in the tree
 # (tools/hw_shaders/compile.sh makes it): the core links no shader
 # compiler.
 ifeq ($(HAVE_HW_RENDER), 1)
@@ -242,6 +242,16 @@ COREDEFINES += -DHAVE_HW_DEKO3D
 SOURCES_C += $(CORE_DIR)/hw/hw_deko3d.c
 ifneq ($(DEKO3D_HEADERS),)
 INCFLAGS  += -isystem $(DEKO3D_HEADERS)
+endif
+endif
+# Apple's.  It needs the Objective-C runtime's headers and no others; a
+# build that is not for an Apple system says where it has stand-ins
+# (METAL_HEADERS, as tests/hw_host does)
+ifeq ($(HAVE_HW_METAL), 1)
+COREDEFINES += -DHAVE_HW_METAL
+SOURCES_C += $(CORE_DIR)/hw/hw_metal.c
+ifneq ($(METAL_HEADERS),)
+INCFLAGS  += -isystem $(METAL_HEADERS)
 endif
 endif
 endif

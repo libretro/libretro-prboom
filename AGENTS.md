@@ -39,8 +39,8 @@ software screen (status bar, HUD, menus, automap) is laid over it as one
 texture. `hw_rhi.h` is the line: the builder (`hw_main.c`, `hw_scene.c`,
 `hw_tex.c`) knows Doom and writes a vertex stream, an index stream and a
 list of batches; a renderer (`hw_gl.c`, `hw_vk.c`, `hw_d3d9.c`,
-`hw_d3d11.c`, `hw_d3d12.c`, `hw_deko3d.c`) knows its API and nothing of
-Doom.
+`hw_d3d11.c`, `hw_d3d12.c`, `hw_deko3d.c`, `hw_metal.c`) knows its API
+and nothing of Doom.
 
 - **Nothing is compiled or made on the draw path.** Every pipeline,
   program and state object is made when the context comes up. A level's
@@ -53,12 +53,15 @@ Doom.
 - **A new state, pass or shader is made in init, in every renderer, in
   the same change.** `enum hw_state` is the whole key.
 - **One shader source.** `src/hw/shaders` is Vulkan GLSL;
-  `tools/hw_shaders/compile.sh` makes the SPIR-V, DXBC, DXIL, Direct3D 9
-  and deko3d (DKSH) bytecode the tree carries, and `tools/hw_shaders/check.sh` fails a
-  tree whose bytecode is older than its source. No HLSL is written into
-  the tree, the core links no shader compiler, and `hw_gl.c`'s GLSL and
-  ARB programs are kept equal to `world.vert`/`world.frag` by hand: a
-  change to one is a change to all three.
+  `tools/hw_shaders/compile.sh` makes the SPIR-V, DXBC, DXIL, Direct3D 9,
+  deko3d (DKSH) and Metal (AIR) bytecode the tree carries, and
+  `tools/hw_shaders/check.sh` fails a tree whose bytecode is older than
+  its source. No HLSL and no Metal source is written into the tree, the
+  core links no shader compiler, and `hw_gl.c`'s GLSL and ARB programs
+  are kept equal to `world.vert`/`world.frag` by hand: a change to one is
+  a change to all three. The AIR is made from the SPIR-V itself
+  (`tools/hw_shaders/gen_air.py`): an instruction a shader newly uses has
+  to be taught to it,.
 - **No graphics library or header from the system.** OpenGL is declared
   in `hw_gl.c` and resolved through the frontend, Vulkan through the
   frontend's device with the headers in `src/hw/vulkan-headers`, and the
@@ -66,7 +69,11 @@ Doom.
   is the Switch SDK's header and the frontend's library: every call is
   weak (`#pragma weak`, `dk_linked`), so the core links into a frontend
   without it, and a call the frontend's own driver does not make may not
-  be there.
+  be there. Metal has no C interface: `hw_metal.c` is C89 that sends
+  Metal's objects their messages through the Objective-C runtime
+  (`objc_msgSend`, cast to what the method is), names Metal's constants
+  itself, and links to the runtime alone. A message that returns a struct
+  is not sent: it goes another way on x86-64.
 - **A frame's resources are free when their fence says so.** On Vulkan
   everything a frame writes belongs to a slot with its own fence, and a
   slot is written again only once that fence has signalled. The sync
@@ -83,7 +90,16 @@ Doom.
   ends the process on an error, so nothing is asked of it that can fail:
   memory is allocated here and command memory is counted
   (`DK_WORDS_*`). Nothing waits on the GPU outside
-  teardown; what is retired goes to a grave list.
+  teardown; what is retired goes to a grave list. Metal has no fence: the
+  frontend draws from the picture on the queue the frame was drawn on, in
+  the order things were committed. What the CPU writes belongs to a slot
+  that is free when its command buffer's `status` says it completed,
+  asked and never waited for; a picture is drawn into again once the
+  frontend's sync index has gone all the way round since another took
+  its place, and never while it is the one handed over
+  (`mtl_target_pick`). Command buffers keep what they use, so what is
+  retired is released at once, and a call that hands out an object it
+  still owns is made inside an autorelease pool.
 - **The scene is built by as many threads as Threaded Rendering asks
   for.** The BSP walk is the main thread's; a worker reads the map and
   writes only its own slice of the streams (`HW_SceneSubsectors`). A
@@ -270,6 +286,7 @@ turns it to HDR10 if software has to take over. The upscaler gets the
 encoded image and no `RETRO_HW_UPSCALER_HDR`, which means linear light.
 With HDR off the renderers use the shaders and formats they always did.
 Direct3D 9, OpenGL 1.x, ARB2, ES2 and deko3d have no HDR and draw 24-bit.
+Metal has HDR and no upscaler: the frontend has none for it.
 
 The temporal upscaler's motion vectors are previous position minus
 current, in pixels, unjittered, and the jitter sequence is Halton (2,3)

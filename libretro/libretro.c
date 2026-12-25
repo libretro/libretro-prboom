@@ -1576,6 +1576,13 @@ static int hw_try(enum hw_renderer r)
          hw_render_cb.context_type       = RETRO_HW_CONTEXT_DEKO3D;
          hw_render_cb.bottom_left_origin = false;   /* the image's first row is the top */
          break;
+      case HW_R_METAL:
+         hw_render_cb.context_type       = RETRO_HW_CONTEXT_METAL;
+         hw_render_cb.bottom_left_origin = false;
+         /* everything stays loaded when the frontend restarts its video:
+          * it keeps the device and the queue */
+         hw_render_cb.cache_context      = true;
+         break;
       default:
          goto fail;
    }
@@ -1646,6 +1653,7 @@ static void hw_negotiate(void)
    else if (!strcmp(name, "d3d11"))  want = HW_R_D3D11;
    else if (!strcmp(name, "d3d12"))  want = HW_R_D3D12;
    else if (!strcmp(name, "deko3d")) want = HW_R_DEKO3D;
+   else if (!strcmp(name, "metal"))  want = HW_R_METAL;
    else if (is_auto)
    {
       /* the one that matches the frontend's video driver; asking for any
@@ -1664,6 +1672,7 @@ static void hw_negotiate(void)
          case RETRO_HW_CONTEXT_D3D11:       want = HW_R_D3D11;  break;
          case RETRO_HW_CONTEXT_D3D12:       want = HW_R_D3D12;  break;
          case RETRO_HW_CONTEXT_DEKO3D:      want = HW_R_DEKO3D; break;
+         case RETRO_HW_CONTEXT_METAL:       want = HW_R_METAL;  break;
          case RETRO_HW_CONTEXT_OPENGL_CORE: want = HW_R_ES31;   break;
          case RETRO_HW_CONTEXT_OPENGL:      want = HW_R_ES2;    break;
          case RETRO_HW_CONTEXT_OPENGLES2:   want = HW_R_ES2;    break;

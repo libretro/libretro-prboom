@@ -118,6 +118,9 @@ struct retro_core_option_v2_definition option_defs_us[] = {
 #ifdef HAVE_HW_DEKO3D
          { "deko3d",   "deko3d" },
 #endif
+#ifdef HAVE_HW_METAL
+         { "metal",    "Metal" },
+#endif
          { NULL, NULL },
       },
       "auto"

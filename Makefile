@@ -114,6 +114,10 @@ else ifeq ($(platform), osx)
    CFLAGS += -DHAVE_MMAP
 ifeq ($(OSX_LT_MAVERICKS),YES)
    fpic += -mmacosx-version-min=10.1
+else
+   # hardware renderer: Metal, on the frontend's device (macOS 10.11)
+   HAVE_HW_RENDER ?= 1
+   HAVE_HW_METAL  ?= 1
 endif
 
    ifeq ($(CROSS_COMPILE),1)
@@ -137,6 +141,9 @@ endif
 
 ifeq ($(platform),ios-arm64)
    CC = clang -arch arm64 -isysroot $(IOSSDK)
+   # hardware renderer: Metal, which the 64-bit devices have (iOS 9)
+   HAVE_HW_RENDER ?= 1
+   HAVE_HW_METAL  ?= 1
 else
    CC = clang -arch armv7 -isysroot $(IOSSDK)
 endif
@@ -164,6 +171,8 @@ endif
    CXX = clang++ -arch arm64 -isysroot $(IOSSDK)
    CFLAGS +=  -mappletvos-version-min=11.0
    LDFLAGS +=  -mappletvos-version-min=11.0
+   HAVE_HW_RENDER ?= 1
+   HAVE_HW_METAL  ?= 1
 
 else ifeq ($(platform), theos_ios)
 	# Theos iOS
@@ -798,6 +807,17 @@ ROOT_DIR    := .
 CORE_DIR    := src
 
 include Makefile.common
+
+# The Metal renderer sends its messages through the Objective-C runtime.
+# On tests/hw_host's stand-in for it (METAL_HEADERS) the host has that.
+comma := ,
+ifeq ($(HAVE_HW_METAL), 1)
+ifneq ($(METAL_HEADERS),)
+   SHARED := $(filter-out -Wl$(comma)--no-undefined,$(SHARED))
+else
+   LDFLAGS += -lobjc
+endif
+endif
 
 OBJECTS = $(SOURCES_C:.c=.o)
 

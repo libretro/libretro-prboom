@@ -10,16 +10,19 @@
 #   D3DBC   src/hw/d3dbc/*.h   Direct3D 9   vkd3d-compiler, or fxc (shader model 3)
 #   DKSH    src/hw/dksh/*.h    deko3d       uam (https://github.com/devkitPro/uam)
 #           src/hw/dksh2/*.h   the Switch 2's, uam2 (ouncebrew's)
+#   AIR     src/hw/air/*.h     Metal        gen_air.py here, with spirv-opt and
+#                                           the opt of LLVM 3.5 (see gen_air.py)
 #
 # fxc, dxc and vkd3d-compiler are handed HLSL, which spirv-cross writes
 # from the SPIR-V into a temporary directory that is deleted on exit: no
 # HLSL is written into the tree and none ships, and the core links
-# nothing of this toolchain.  Run it after changing a shader and commit
+# nothing of this toolchain.  Metal's AIR is made from the SPIR-V
+# directly: there is no Metal source at all.  Run it after changing a shader and commit
 # the headers; check.sh fails a tree whose headers are older than their
 # sources.
 #
 #   ./compile.sh         from tools/hw_shaders
-#   VKD3D=<path> DXC=<path> UAM=<path> UAM2=<path> ./compile.sh
+#   VKD3D=<path> DXC=<path> UAM=<path> UAM2=<path> OPT=<path> ./compile.sh
 set -e
 here=$(cd "$(dirname "$0")" && pwd)
 src="$here/../../src/hw/shaders"
@@ -37,6 +40,10 @@ have "$VKD3D" && "$VKD3D" --print-source-types 2>/dev/null | grep -q '^ *hlsl ' 
 have "$DXC" || { echo "dxc not found (set DXC=)" >&2; exit 1; }
 have "$UAM" || { echo "uam not found (set UAM=)" >&2; exit 1; }
 have "$UAM2" || { echo "uam2 not found (set UAM2=)" >&2; exit 1; }
+have spirv-opt || { echo "spirv-opt not found (spirv-tools)" >&2; exit 1; }
+have python3 || { echo "python3 not found" >&2; exit 1; }
+[ -n "$OPT" ] && have "$OPT" || { echo "the opt of LLVM 3.5 not found (set OPT=, see gen_air.py)" >&2; exit 1; }
+export OPT
 
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
@@ -67,7 +74,7 @@ emit() {
 	} > "$3"
 }
 
-mkdir -p "$out/spirv" "$out/dxbc" "$out/dxil" "$out/d3dbc" "$out/dksh" "$out/dksh2"
+mkdir -p "$out/spirv" "$out/dxbc" "$out/dxil" "$out/d3dbc" "$out/dksh" "$out/dksh2" "$out/air"
 glslang_by=$(glslangValidator --version | head -n 1)
 vkd3d_by=$("$VKD3D" --version | head -n 1)
 dxc_by=$("$DXC" --version 2>/dev/null | head -n 1)
@@ -128,6 +135,19 @@ echo "$variants" | while read -r name file stage profile define; do
 					|| { echo "$name: GLSL to DKSH failed"; cat "$tmp/log"; exit 1; }
 				emit "$tmp/$name.dksh" "dksh_$name" "$out/$dir/$name.h" "$file" "$by"
 			done
+			;;
+	esac
+	# Metal draws the world and the lights, and encodes HDR10; it has
+	# no upscaler.  The second texture is beside the first, as for
+	# Direct3D, and the SPIR-V is made one function for gen_air.py
+	case $name in
+		mv_frag|light4_frag) ;;
+		*)
+			spirv-opt --inline-entry-points-exhaustive --eliminate-dead-functions \
+				"$tmp/$name.d3d.spv" -o "$tmp/$name.air.spv" > "$tmp/log" 2>&1 \
+				|| { echo "$name: SPIR-V could not be made one function"; cat "$tmp/log"; exit 1; }
+			python3 "$here/gen_air.py" "$name" "$src/$file" "$tmp/$name.air.spv" "$out/air/$name.h" \
+				|| { echo "$name: SPIR-V to AIR failed"; exit 1; }
 			;;
 	esac
 	[ -n "$KEEP" ] && cp "$tmp/$name.sm50.hlsl" "$KEEP/" 2>/dev/null || true

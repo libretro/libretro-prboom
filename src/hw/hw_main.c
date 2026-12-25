@@ -139,6 +139,11 @@ const hw_backend_t *HW_Select(enum hw_renderer r)
          hw_be = &hw_backend_deko3d;
 #endif
          break;
+      case HW_R_METAL:
+#ifdef HAVE_HW_METAL
+         hw_be = &hw_backend_metal;
+#endif
+         break;
       default:
          break;
    }
@@ -287,6 +292,7 @@ int HW_CanHDR(void)
       case HW_R_VULKAN:
       case HW_R_D3D11:
       case HW_R_D3D12:
+      case HW_R_METAL:
          return 1;
       case HW_R_ES3:
       case HW_R_ES31:

@@ -383,6 +383,8 @@ void HW_Shutdown(void)
    else if (hw_be)
       hw_log("prboom: %s renderer: textures made on the draw path 0, stream spills 0\n",
             hw_be->name);
+   if (hw_be)
+      hw_log("prboom: sprites: %u sets at once, %u times one was full\n", hw_sprite_sets, hw_sprite_full);
    if (hw_be && (hw_caps & HW_CAP_STORE))
       hw_log("prboom: store: %u subsectors drawn from it, %u made for it\n",
             hw_keep_drawn, hw_keep_made);
@@ -678,7 +680,7 @@ void HW_RenderPlayerView(player_t *player)
    static int portals_was;
    hw_portal_cam_t portal_cam[HW_PORTAL_VIEWS];
    static int sky_was;
-   int y, slices, i;
+   int y, slices, threads, i;
    hw_job_t jobs[HW_MAX_SLICES];
 
    R_HWSetupFrame(player);
@@ -814,19 +816,19 @@ void HW_RenderPlayerView(player_t *player)
    slices = R_GetRenderThreads();
    if (slices < 1) slices = 1;
    if (slices > HW_MAX_SLICES) slices = HW_MAX_SLICES;
-   if (slices > 1 && hw_num_vis_subs < 64)
-      slices = 1;
+   threads = slices > 1 && R_RenderMTEnsure(slices - 1) ? slices : 1;
+   slices  = hw_num_vis_subs < 64 ? 1 : threads;
    for (i = 0; i < slices; i++)
    {
       jobs[i].index = i;
       jobs[i].count = slices;
    }
-   if (slices > 1 && R_RenderMTEnsure(slices - 1))
+   if (slices > 1)
    {
       R_RenderMTRun(hw_job_run, jobs, sizeof(jobs[0]), slices - 1);
       hw_job_run(&jobs[slices - 1]);
       HW_SceneSky(&ctx[0], 0.0f, 0.0f, (float)frame.vp_w, (float)frame.vp_h);
-      HW_SceneThings(&ctx[0]);
+      HW_SceneThings(&ctx[0], threads);
       HW_SceneDecals(&ctx[0]);
       R_RenderMTWait();
    }
@@ -835,7 +837,7 @@ void HW_RenderPlayerView(player_t *player)
       for (i = 0; i < slices; i++)
          hw_job_run(&jobs[i]);
       HW_SceneSky(&ctx[0], 0.0f, 0.0f, (float)frame.vp_w, (float)frame.vp_h);
-      HW_SceneThings(&ctx[0]);
+      HW_SceneThings(&ctx[0], threads);
       HW_SceneDecals(&ctx[0]);
    }
    if (has_sky)
@@ -865,7 +867,7 @@ void HW_RenderPlayerView(player_t *player)
       hw_scene_skybox = 0;
       ctx[0].view = HW_VIEW_SKY;
       HW_SceneSubsectors(&ctx[0], 0, hw_num_vis_subs, 1);
-      HW_SceneThings(&ctx[0]);
+      HW_SceneThings(&ctx[0], threads);
       ctx[0].view = HW_VIEW_3D;
       viewx = kx; viewy = ky; viewz = kz; viewangle = ka;
       hw_view = keep;
@@ -921,7 +923,7 @@ void HW_RenderPlayerView(player_t *player)
          HW_SceneCollect();
          hw_scene_skybox = 0;
          HW_SceneSubsectors(&ctx[0], 0, hw_num_vis_subs, 1);
-         HW_SceneThings(&ctx[0]);
+         HW_SceneThings(&ctx[0], threads);
       }
       ctx[0].view = HW_VIEW_3D;
       viewx = kx; viewy = ky; viewz = kz; viewangle = ka;

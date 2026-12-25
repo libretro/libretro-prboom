@@ -79,6 +79,10 @@ PORTAL_PRESS ?= 3@100,8@140,8@180,8@220
 # weapon and the status bar, is there all the same.  Bodies as near to each
 # other as these differ from software's in which is in front, here and there
 CROWD_FAR  ?= 20
+# and it is the same however many threads share the work: there are more
+# bodies than one set of sprites holds, and sunk into the floor they are in
+# more parts
+CROWD_DUMP ?= 300,330,360,390,400
 # a yard under the sky, with what software draws in ways of its own: a
 # sector shut below its neighbour's sky, whose top shows over a wall hung
 # from its own ceiling, a tall building behind a low wall, which hides it,
@@ -388,6 +392,17 @@ check: all
 	      bar=0 far=$(CROWD_FAR) holes=6 solid=400 2>check.log >check_cmp.txt \
 	      || { grep '^against' check_cmp.txt; cat check.log; echo "FAILED: $$r, a crowd"; exit 1; }; \
 	done; \
+	printf '%s\n%s\n%s\n' "$(abspath $(IWAD))" check_sink.wad check_crowd.wad > check_horde.m3u; \
+	for t in 1 2 4; do \
+	   VK_ICD_FILENAMES=$(LVP) ./hw_host $(CORE) check_horde.m3u frames=402 dump=$(CROWD_DUMP) out=check_bcmp \
+	      $(SAME) press=$(PORTAL_PRESS) prboom-renderer=vulkan prboom-render_threads=$$t 2>check.log \
+	      | grep '^frame' > check_horde_$$t.txt; \
+	   cmp check_horde_1.txt check_horde_$$t.txt \
+	      || { echo "FAILED: a crowd is drawn another way with $$t threads"; exit 1; }; \
+	done; \
+	grep -c . check_horde_4.txt | grep -q '^5$$' || { echo "FAILED: a crowd drew too few frames"; exit 1; }; \
+	awk '/sprites: /{ n = $$3; m = $$7 } END { exit n < 2 || m < 1 }' check.log \
+	   || { cat check.log; echo "FAILED: a crowd is not enough of one to be shared out"; exit 1; }; \
 	./hw_host mkyard=check_yard.wad; \
 	printf '%s\n%s\n' "$(abspath $(IWAD))" check_yard.wad > check_yard.m3u; \
 	./hw_host $(CORE) check_yard.m3u frames=402 dump=400 out=check_ysw $(SAME) press=$(PORTAL_PRESS) \
@@ -880,7 +895,7 @@ clean:
 	   check_lights.wad check_lights.m3u check_glow.wad check_glow.m3u \
 	   check_vox.wad check_vox.m3u check_portal.wad check_portal.m3u check_slope.wad check_slope.m3u \
 	   check_slab.wad check_slab.m3u check_water.wad check_water.m3u \
-	   check_crowd.wad check_crowd.m3u check_yard.wad check_yard.m3u check_court.wad check_court.m3u check_court2.wad check_court2.m3u check_field.wad check_field.m3u check_open.wad check_open.m3u check_open2.wad check_open2.m3u \
+	   check_crowd.wad check_crowd.m3u check_horde.m3u check_yard.wad check_yard.m3u check_court.wad check_court.m3u check_court2.wad check_court2.m3u check_field.wad check_field.m3u check_open.wad check_open.m3u check_open2.wad check_open2.m3u \
 	   check_portals.wad check_portals.m3u \
 	   check_horizon.wad check_horizon.m3u
 	rm -rf check_wine check_sink check_dim check_invuln check_cmap check_hz check_nopnames check_lights check_glow check_vox check_portal check_horizon check_slope check_slab check_water check_crowd check_yard check_court check_court2 check_field check_open check_open2 check_portals

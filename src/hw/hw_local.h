@@ -193,6 +193,8 @@ void HW_KeepBegin(hw_ctx_t *c, int nctx, int on);
 unsigned HW_KeepGather(hw_ctx_t *c, int nctx, const hw_keep_t **list);
 /* subsectors drawn from the store and made anew, for the test hosts */
 extern unsigned hw_keep_drawn, hw_keep_made;
+/* the most sets of sprites worked on at once, and how often one was full */
+extern unsigned hw_sprite_sets, hw_sprite_full;
 void HW_SceneLevel(void);
 void HW_SceneFree(void);
 /* main thread: what is in view */
@@ -224,7 +226,7 @@ extern int hw_num_vis_things;
 /* any thread: the walls and planes of hw_vis_subs[first], [first + step] ... */
 void HW_SceneSubsectors(hw_ctx_t *c, int first, int last, int step);
 /* main thread */
-void HW_SceneThings(hw_ctx_t *c);
+void HW_SceneThings(hw_ctx_t *c, int threads);
 void HW_SceneDecals(hw_ctx_t *c);
 /* the camera of the 3D skybox the view's sky shows, if it shows one */
 int  HW_SceneSkyCamera(fixed_t *x, fixed_t *y, fixed_t *z, unsigned *angle);

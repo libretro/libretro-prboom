@@ -114,7 +114,8 @@ and nothing of Doom.
   level's load, for its walls and for its things (`HW_LevelThings`), and
   the things leave `HW_LAST_VERTS` of their slice for the weapon, the 2D
   layer and a tint. Work on sprites grows with how many there are and not
-  with how many pairs: they are compared by distance (`by_dist`).
+  with how many pairs: they are compared by distance (`by_dist`) and
+  where they are on the screen (`hw_sprites_by_strip`).
 - **The 2D layer costs what changed.** The software screen is the 2D
   layer's texture; only rows written since the last frame are converted,
   and only those whose pixels differ are uploaded. The `V_` functions mark
@@ -169,8 +170,14 @@ and nothing of Doom.
   (`hw_sprite_cols`), and a nearer sprite such a part would cover is
   drawn nearer still (`hw_sprites_order`).
 - **Never read the frame's vertices back.** They may be mapped GPU
-  memory. What needs a second look is made in plain memory and copied
-  once, as sprites are (`spr_v`).
+  memory. What needs a second look is worked out in plain memory, and
+  each vertex is written once and in order, as sprites are
+  (`hw_sprites_write`).
+- **A frame does not depend on the number of threads.** Sprites are
+  worked on in sets of `SPR_THINGS`, the same ones with one thread as
+  with sixteen. `hw_sprites_cut` and `hw_sprites_write` run on any thread
+  and touch their own set alone; textures are made and room in the frame
+  is given out on the main one, in order.
 - **Light goes through the game's own table.** World textures hold
   palette numbers, and the shader looks each up in a texture of every
   colormap's 32 rows and inverse row (`hw_make_map`), so a dark blue goes

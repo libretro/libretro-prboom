@@ -41,8 +41,8 @@
 #define HW_NEAR HW_VIEW_NEAR
 #define HW_FAR  65536.0f
 /* the software screen's "nothing drawn here" */
-#define HW_KEY32 0x00010203u
-#define HW_KEY16 0x0020u
+#define HW_KEY32 V_KEY32
+#define HW_KEY16 V_KEY16
 
 /* r_main.c, v_video.c */
 void R_HWSetupFrame(player_t *player);

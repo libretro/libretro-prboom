@@ -83,6 +83,10 @@ CROWD_FAR  ?= 20
 # bodies than one set of sprites holds, and sunk into the floor they are in
 # more parts
 CROWD_DUMP ?= 300,330,360,390,400
+# black drawn over the view, in 16 bits and at the gamma level that makes it
+# the colour the renderers had for "show the scene here": Hexen's bar had
+# holes that way at any
+BLACK_ARGS ?= press=$(PORTAL_PRESS),3@300 "prboom-color_format=16bits" prboom-resolution=640x400
 # a yard under the sky, with what software draws in ways of its own: a
 # sector shut below its neighbour's sky, whose top shows over a wall hung
 # from its own ceiling, a tall building behind a low wall, which hides it,
@@ -380,6 +384,18 @@ check: all
 	      [ $$r = gl1 ] || awk '/store: /{ n = $$3 } END { exit n < 250 }' check.log \
 	         || { cat check.log; echo "FAILED: $$r does not keep $$m in the store"; exit 1; }; \
 	   done; \
+	done; \
+	./hw_host mkblack=check_black.wad; \
+	printf '%s\n%s\n' "$(abspath $(IWAD))" check_black.wad > check_black.m3u; \
+	echo "usegamma 2" > check_black.prboom.cfg; \
+	./hw_host $(CORE) check_black.m3u frames=332 dump=330 out=check_ksw $(BLACK_ARGS) \
+	   prboom-renderer=software >/dev/null 2>check.log \
+	   || { cat check.log; echo "FAILED: software reference, black over the view"; exit 1; }; \
+	for r in gl1 arb2 es2 es3 es31 vulkan; do \
+	   VK_ICD_FILENAMES=$(LVP) ./hw_host $(CORE) check_black.m3u frames=332 dump=330 out=check_kcmp \
+	      $(BLACK_ARGS) prboom-renderer=$$r misses=0 against=check_ksw \
+	      far=5 holes=6 solid=20 2>check.log >check_cmp.txt \
+	      || { grep '^against' check_cmp.txt; cat check.log; echo "FAILED: $$r, black over the view"; exit 1; }; \
 	done; \
 	./hw_host mkcrowd=check_crowd.wad; \
 	printf '%s\n%s\n' "$(abspath $(IWAD))" check_crowd.wad > check_crowd.m3u; \
@@ -895,7 +911,7 @@ clean:
 	   check_lights.wad check_lights.m3u check_glow.wad check_glow.m3u \
 	   check_vox.wad check_vox.m3u check_portal.wad check_portal.m3u check_slope.wad check_slope.m3u \
 	   check_slab.wad check_slab.m3u check_water.wad check_water.m3u \
-	   check_crowd.wad check_crowd.m3u check_horde.m3u check_yard.wad check_yard.m3u check_court.wad check_court.m3u check_court2.wad check_court2.m3u check_field.wad check_field.m3u check_open.wad check_open.m3u check_open2.wad check_open2.m3u \
+	   check_crowd.wad check_crowd.m3u check_horde.m3u check_black.wad check_black.m3u check_black.prboom.cfg check_yard.wad check_yard.m3u check_court.wad check_court.m3u check_court2.wad check_court2.m3u check_field.wad check_field.m3u check_open.wad check_open.m3u check_open2.wad check_open2.m3u \
 	   check_portals.wad check_portals.m3u \
 	   check_horizon.wad check_horizon.m3u
 	rm -rf check_wine check_sink check_dim check_invuln check_cmap check_hz check_nopnames check_lights check_glow check_vox check_portal check_horizon check_slope check_slab check_water check_crowd check_yard check_court check_court2 check_field check_open check_open2 check_portals

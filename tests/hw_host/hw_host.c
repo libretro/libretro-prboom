@@ -1313,6 +1313,38 @@ int main(int argc, char **argv)
       fclose(f);
       return 0;
    }
+   /* mkblack=<path>: the menu's picture as a block of palette colour 0, to
+    * be drawn over the view: a black that is 0x0020 at gamma level 2 */
+   if (argc == 2 && !strncmp(argv[1], "mkblack=", 8))
+   {
+      enum { W = 160, H = 100, COL = H + 5, SIZE = 8 + W * 4 + COL };
+      static unsigned char wad[12 + SIZE + 16];
+      unsigned char *p = wad + 12;
+      uint32_t v;
+      int x;
+      FILE *f = fopen(argv[1] + 8, "wb");
+      if (!f)
+         return 2;
+      memcpy(wad, "PWAD", 4);
+      v = 1;         memcpy(wad + 4, &v, 4);
+      v = 12 + SIZE; memcpy(wad + 8, &v, 4);
+      p[0] = W; p[2] = H;           /* a patch, all its columns the same one */
+      for (x = 0; x < W; x++)
+      {
+         v = 8 + W * 4;
+         memcpy(p + 8 + x * 4, &v, 4);
+      }
+      p += 8 + W * 4;
+      p[1] = H;
+      p[H + 4] = 255;
+      p += COL;
+      v = 12;   memcpy(p, &v, 4);
+      v = SIZE; memcpy(p + 4, &v, 4);
+      memcpy(p + 8, "M_DOOM", 6);
+      fwrite(wad, 1, sizeof(wad), f);
+      fclose(f);
+      return 0;
+   }
    /* mkvoxel=<path>: writes a PWAD with a voxel model, a striped box 16
     * by 12 by 40 with a hole through it, and a VOXELDEF that gives it to
     * the commoner monsters, pickups and lamps */

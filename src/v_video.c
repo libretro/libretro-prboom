@@ -1289,6 +1289,12 @@ static void V_SynthPaletteColor(const uint8_t *base, int palnum, int idx,
   out[2] = (uint8_t)(bb + ((tb - bb) * num) / den);
 }
 
+/* a colour that is not the one for "show the scene" */
+static uint16_t V_NotKey16(uint16_t c)
+{
+  return c == V_KEY16 ? 0 : c;
+}
+
 void V_UpdateTrueColorPalette(void) {
   int i, w, p;
   /* A hardware renderer tints the frame itself (HW_FinishFrame), so
@@ -1315,8 +1321,10 @@ void V_UpdateTrueColorPalette(void) {
    * composed-LUT caches key on, so they rebuild too. */
   static float paperWhiteOnLastPaletteGeneration = -1.0f;
   static int   gamutOnLastPaletteGeneration      = -1;
+  static int   hwOnLastPaletteGeneration         = -1;
 
   if (usegammaOnLastPaletteGeneration != usegamma
+      || hwOnLastPaletteGeneration != (hw_active != 0)
       || (VID_HDR && (paperWhiteOnLastPaletteGeneration != vid_paper_white_nits
                    || gamutOnLastPaletteGeneration      != vid_expand_gamut))) {
     if (Palettes16) free(Palettes16);
@@ -1324,6 +1332,7 @@ void V_UpdateTrueColorPalette(void) {
     if (PalettesTC) free(PalettesTC);
     PalettesTC = NULL;
     usegammaOnLastPaletteGeneration = usegamma;
+    hwOnLastPaletteGeneration = hw_active != 0;
     paperWhiteOnLastPaletteGeneration = vid_paper_white_nits;
     gamutOnLastPaletteGeneration      = vid_expand_gamut;
   }
@@ -1387,6 +1396,13 @@ void V_UpdateTrueColorPalette(void) {
                     (nr<<11) | (ng<<5) | nb
                     );
 #endif
+              if (hw_active)
+              {
+                 const int at = ((p*256+i)*VID_NUMCOLORWEIGHTS)+w;
+                 Palettes16[at] = V_NotKey16(Palettes16[at]);
+                 if (PalettesTC && (PalettesTC[at] & 0xffffffu) == V_KEY32)
+                    PalettesTC[at] ^= 1;
+              }
            }
         }
      }

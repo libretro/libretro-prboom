@@ -181,6 +181,12 @@ extern void V_PlotPixel(int,int,int,uint8_t);
  * re-upload those and no others.  A writer that goes around the V_
  * functions calls V_MarkAll. */
 extern unsigned char v_row_marks[];
+
+/* What a pixel of the software screen holds where the hardware renderers
+ * are to show the scene.  With one of them on no palette has a colour that
+ * is the same: a screen's black would be a hole. */
+#define V_KEY16 0x0020u
+#define V_KEY32 0x00010203u
 void V_MarkRows(int y0, int y1);
 void V_MarkAll(void);
 

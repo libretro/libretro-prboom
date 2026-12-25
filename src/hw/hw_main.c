@@ -62,7 +62,8 @@ const struct retro_hw_render_upscaler_interface *hw_upscaler;
 static int hw_upscaling;   /* the last frame's size was the upscaler's */
 
 static enum hw_renderer renderer = HW_R_SOFTWARE;
-static int context_up, level_pending, scene_ready;
+static int context_up, level_pending, level_built, scene_ready;
+static unsigned levels_made;
 static int hw_scale = 1;
 static unsigned cap_v, cap_i, cap_store;
 static unsigned cap_things;     /* of cap_v, what is there for the things alone */
@@ -283,6 +284,22 @@ void HW_LevelLoaded(void)
    nv += cap_things;
    hw_set_capacity(nv, (hw_caps & HW_CAP_STORE) ? HW_KeepSize() : 0);
    reset_pending = 1;
+   level_built   = 1;
+   levels_made++;
+}
+
+/* All that was made of the level is of what does not change in play, or is
+ * held against what it was made of before it is drawn: a state, which starts
+ * its level each time, finds it as it is. */
+void HW_LevelAgain(void)
+{
+   if (!hw_be || !context_up || level_pending || !level_built)
+   {
+      HW_LevelLoaded();
+      return;
+   }
+   HW_SceneAgain();
+   reset_pending = 1;
 }
 
 int HW_CanHDR(void)
@@ -335,8 +352,9 @@ void HW_ContextReset(void)
       ST_Redraw();
       return;
    }
-   context_up = 1;
-   hw_active  = 1;
+   context_up  = 1;
+   level_built = 0;
+   hw_active   = 1;
    hw_surface(0);
    still_w = still_h = 0;
    still_have = still_start = wipe_cut = 0;
@@ -391,10 +409,14 @@ void HW_Shutdown(void)
       hw_log("prboom: store: %u subsectors drawn from it, %u made for it\n",
             hw_keep_drawn, hw_keep_made);
    if (hw_be)
+      hw_log("prboom: levels: %u made\n", levels_made);
+   levels_made = 0;
+   if (hw_be)
       hw_log("prboom: 2D layer: %u rows sent in %u frames, %u rows drawn\n",
             overlay_rows_sent, overlay_frames, overlay_rows_drawn);
    HW_ContextDestroy();
    HW_SceneFree();
+   level_built = 0;
    HW_TexFree();
    free(prim_store);            prim_store = NULL;
    free((void *)prim_sorted);   prim_sorted = NULL;

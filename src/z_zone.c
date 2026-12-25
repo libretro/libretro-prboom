@@ -328,6 +328,13 @@ void Z_ChangeTag(void *ptr, int tag)
    block->tag = tag;
 }
 
+/* All that have the one get the other. */
+void Z_MoveTag(int from, int to)
+{
+   while (blockbytag[from])
+      (Z_ChangeTag)((uint8_t*)blockbytag[from] + HEADER_SIZE, to);
+}
+
 /* Z_ChangeUser
  *
  * Update the back-pointer of an existing block.  Use this if the caller

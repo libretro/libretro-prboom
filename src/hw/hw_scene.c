@@ -2245,6 +2245,18 @@ static unsigned keep_size, keep_used, keep_pcap, keep_pused;
 static unsigned keep_frame, keep_flushed;
 static int keep_on, keep_full;
 
+/* The same level, set up anew: its slopes are new ones, and may be where
+ * another's was. */
+void HW_SceneAgain(void)
+{
+   static const secplane_t none;
+   int i;
+   for (i = 0; keep_sec && i < numsectors; i++)
+      if (keep_sec[i].fslope || keep_sec[i].cslope)
+         keep_sec[i].fslope = keep_sec[i].cslope = &none;
+}
+
+
 static void keep_free(void)
 {
    free(keep_sec);   keep_sec = NULL;

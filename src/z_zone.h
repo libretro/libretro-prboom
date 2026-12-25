@@ -55,7 +55,9 @@
 // ZONE MEMORY
 // PU - purge tags.
 
-enum {PU_FREE, PU_STATIC, PU_SOUND, PU_MUSIC, PU_LEVEL, PU_LEVSPEC, PU_CACHE,
+/* PU_MAP is a level's as its lumps describe it, kept for the next time the
+ * same one is set up (P_SetupLevel). */
+enum {PU_FREE, PU_STATIC, PU_SOUND, PU_MUSIC, PU_MAP, PU_LEVEL, PU_LEVSPEC, PU_CACHE,
       /* Must always be last -- killough */ PU_MAX};
 
 #define PU_PURGELEVEL PU_CACHE        /* First purgable tag's level */
@@ -64,6 +66,7 @@ void *(Z_Malloc)(size_t size, int tag, void **ptr);
 void (Z_Free)(void *ptr);
 void (Z_FreeTags)(int lowtag, int hightag);
 void (Z_ChangeTag)(void *ptr, int tag);
+void Z_MoveTag(int from, int to);
 /* Z_ChangeUser updates the back-pointer of an already-allocated block.
  * Use it to clear the back-pointer before the variable that owns it
  * goes out of scope, or to transfer ownership between structures. */

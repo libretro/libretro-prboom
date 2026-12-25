@@ -197,6 +197,7 @@ extern unsigned hw_keep_drawn, hw_keep_made;
 extern unsigned hw_sprite_sets, hw_sprite_full;
 void HW_SceneLevel(void);
 void HW_SceneFree(void);
+void HW_SceneAgain(void);
 /* main thread: what is in view */
 /* set while the skybox's own view is collected: what it sees is not the
  * player's, and stays off the automap */

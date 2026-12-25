@@ -142,9 +142,14 @@ def main():
     with zipfile.ZipFile(os.path.join(out, 'mod_stored.pk3'), 'w') as z:
         z.writestr('readme.txt', 'x')
         z.writestr('maps/e1m1.wad', wad(b'PWAD', level))
+    # a song that the map names itself
+    song = next(d for n, d in lumps if n.rstrip(b'\0') == b'D_E1M1')
+    save('song.wad', wad(b'PWAD', level + [(b'D_ITSOWN', song), (b'UMAPINFO',
+        b'MAP E1M1 { music = "D_ITSOWN" }')]))
     save('room.wad', wad(b'PWAD', room(b'\0')))
     save('room_fill.wad', wad(b'PWAD', room(b'\xff')))
     save('room_bad.wad', wad(b'PWAD', room(b'\0', 8, b'XGL9' + bytes(64))))
 
 
-main()
+if __name__ == "__main__":
+    main()

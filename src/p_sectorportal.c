@@ -294,6 +294,8 @@ static void P_TranslateEternityPortalLines(void)
   for (i = 0; i < numlines; i++)
   {
     line_t *ln = &lines[i];
+    if (ln->special < 283 || ln->special > 347)
+      continue;
     for (k = 0; k < n; k++)
       if (ln->special == conv[k].special)
       {

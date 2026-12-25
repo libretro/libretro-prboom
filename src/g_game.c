@@ -2291,7 +2291,9 @@ static int G_DoLoadGameFromSaveBuffer(int length)
   save_p += (G_ReadOptions(save_p) - save_p);
 
   // load a base level
+  p_loading_state = TRUE;
   G_InitNew (gameskill, gameepisode, gamemap);
+  p_loading_state = FALSE;
 
   /* get the times - killough 11/98: save entire word */
   memcpy(&leveltime, save_p, sizeof leveltime);

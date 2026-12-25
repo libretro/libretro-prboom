@@ -8,6 +8,11 @@
  * It takes little more memory than it is large, few reads load it, and none
  * at all is made while it plays.
  *
+ *   memory_test <core.so> again <file>
+ * Of a state's level only what the game changes is made again by the second
+ * load of it: that takes a quarter of the memory of the first at most, and what is
+ * saved after it is what was loaded.
+ *
  *   memory_test <core.so> fails <file>
  * A map that cannot be loaded is not tried again each tic. */
 #define _GNU_SOURCE
@@ -37,6 +42,18 @@ FILE *fopen64(const char *path, const char *mode)
 { REAL(FILE *, fopen64, (const char *, const char *)); return real(path, mode); }
 int stat(const char *path, struct stat *st)
 { REAL(int, stat, (const char *, struct stat *)); return real(path, st); }
+
+/* what is asked of the C library, but for a sanitizer's */
+static size_t taken;
+#if !defined(__SANITIZE_ADDRESS__) && !defined(__SANITIZE_THREAD__)
+#define COUNTS_MEMORY
+extern void *__libc_malloc(size_t);
+extern void *__libc_calloc(size_t, size_t);
+void *malloc(size_t size)
+{ taken += size; return __libc_malloc(size); }
+void *calloc(size_t n, size_t size)
+{ taken += n * size; return __libc_calloc(n, size); }
+#endif
 
 static uint32_t    hash;
 static int         frame, failures;
@@ -154,6 +171,9 @@ int main(int argc, char **argv)
    bool (*retro_load_game)(const struct retro_game_info *);
    void (*retro_unload_game)(void);
    void (*retro_run)(void);
+   size_t (*retro_serialize_size)(void);
+   bool (*retro_serialize)(void *, size_t);
+   bool (*retro_unserialize)(const void *, size_t);
    const char *mode;
    uint32_t want = 0;
    int i, first, frames = 500, bad = 0;
@@ -172,6 +192,7 @@ int main(int argc, char **argv)
    SYM(retro_set_input_poll); SYM(retro_set_input_state);
    SYM(retro_init); SYM(retro_deinit);
    SYM(retro_load_game); SYM(retro_unload_game); SYM(retro_run);
+   SYM(retro_serialize_size); SYM(retro_serialize); SYM(retro_unserialize);
    for (i = first * 2; i < argc * 2; i++)
    {
       const char *file = argv[i / 2];
@@ -219,6 +240,42 @@ int main(int argc, char **argv)
             printf("FAIL: that is too much\n");
             bad++;
          }
+      }
+      else if (!strcmp(mode, "again"))
+      {
+         const size_t size = retro_serialize_size();
+         char  *state = (char *)calloc(1, size), *now = (char *)calloc(1, size);
+         size_t took[4];
+         int    k, ok = state && now && retro_serialize(state, size);
+
+         for (k = 0; ok && k < 4; k++)
+         {
+            taken   = 0;
+            ok      = retro_unserialize(state, size);
+            took[k] = taken;
+            memset(now, 0, size);
+            ok = ok && retro_serialize(now, size) && !memcmp(state, now, size);
+            /* on, and back again */
+            for (frame = 500; ok && frame < 520; frame++)
+               retro_run();
+         }
+         free(state);
+         free(now);
+         printf("%s: ", file);
+         if (!ok)
+            printf("FAIL: load %d was not of the state\n", k);
+         else
+            printf("loads took %lu, %lu, %lu and %lu KB\n",
+                   (unsigned long)(took[0] / 1024), (unsigned long)(took[1] / 1024),
+                   (unsigned long)(took[2] / 1024), (unsigned long)(took[3] / 1024));
+#ifdef COUNTS_MEMORY
+         if (ok && took[3] > took[0] / 4)
+         {
+            printf("FAIL: the level is made again each time\n");
+            ok = 0;
+         }
+#endif
+         bad += !ok;
       }
       else if (!strcmp(mode, "fails"))
       {

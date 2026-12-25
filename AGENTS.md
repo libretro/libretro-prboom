@@ -440,6 +440,15 @@ ever edited in this core.
   run-ahead every frame ends in a load, and what is not there is lost.
 - **`retro_serialize_size` says at load what the largest map needs.** A
   frontend makes its rewind and run-ahead buffers once, then.
+- **A load finds its level as it is.** A state is loaded into its level
+  as that starts, and rewind and run-ahead load one each frame. What the
+  lumps make is kept from the first load on (`P_KeepMap`, `PU_MAP`), and
+  what the game changes of it is put back from a copy: a loader that
+  writes anything else the game then changes has to be in that copy, and
+  whatever a loader goes by in `P_SameSetup`. Whatever comes after the
+  `spawn` label is done each time. A renderer keeps what it made too
+  (`HW_LevelAgain`). `tests/memory` (`again`) and the lane (`made=`)
+  fail when either is made anew. UDMF maps are read again.
 - **What is made from the palette is keyed on `V_PaletteSerial`,**
   never on the palette's address: the blended palette's two blocks
   come round again with other contents.

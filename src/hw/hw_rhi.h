@@ -248,6 +248,7 @@ struct player_s;
 #define hw_active 0
 #define HW_Renderer() HW_R_SOFTWARE
 #define HW_LevelLoaded() ((void)0)
+#define HW_LevelAgain()  ((void)0)
 #define HW_Shutdown() ((void)0)
 #define HW_RenderPlayerView(p) ((void)(p))
 #define HW_FinishFrame(s, w, h, p, ow, oh) 0
@@ -279,6 +280,7 @@ const hw_backend_t *HW_Select(enum hw_renderer r);
 void HW_ContextReset(void);
 void HW_ContextDestroy(void);
 void HW_LevelLoaded(void);       /* textures for the level, streams sized */
+void HW_LevelAgain(void);        /* or the one that is loaded, started anew */
 void HW_Shutdown(void);
 void HW_RenderPlayerView(struct player_s *player);
 /* the frame: the scene built by HW_RenderPlayerView, if any, under the

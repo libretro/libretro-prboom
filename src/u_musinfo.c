@@ -75,8 +75,6 @@ void U_ParseMusInfo(const char *mapid)
   int musinfolump;
   memset(&musinfo, 0, sizeof(musinfo));
 
-  S_music[NUMMUSIC].lumpnum = -1;
-
   musinfolump = W_CheckNumForName("MUSINFO");
   if (musinfolump != -1)
   {

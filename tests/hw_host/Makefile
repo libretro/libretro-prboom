@@ -532,7 +532,7 @@ check: all
 	      || { cat check.log; echo "FAILED: software reference, the melt (run-ahead $$a)"; exit 1; }; \
 	   for r in gl1 arb2 es2 es3 es31 vulkan; do \
 	      VK_ICD_FILENAMES=$(LVP) ./hw_host $(CORE) $(IWAD) frames=$(MELT_FRAMES) dump=$(MELT_DUMP) out=check_mcmp \
-	         $(SAME) press=$(MELT_PRESS) again=$$a prboom-renderer=$$r prboom-render_threads=4 misses=0 \
+	         $(SAME) press=$(MELT_PRESS) again=$$a prboom-renderer=$$r prboom-render_threads=4 misses=0 made=4 \
 	         against=check_msw bar=0 far=$(MELT_FAR) 2>check.log >check_cmp.txt \
 	         || { grep '^against' check_cmp.txt; cat check.log; echo "FAILED: $$r, the melt (run-ahead $$a)"; exit 1; }; \
 	   done; \

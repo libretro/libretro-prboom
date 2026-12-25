@@ -3081,6 +3081,122 @@ static void P_UDMFError(const char *fmt, ...)
   I_Error("%s", msg);
 }
 
+/* ---- the same level again -------------------------------------------------
+ *
+ * A state is loaded into its level as it is when it starts, so a rewind, and
+ * run-ahead each frame, sets the same one up over and over.  What comes of
+ * its lumps is then the same: from the first load of a state on it is kept
+ * (PU_MAP), and what the game changes of it is put back from a copy. */
+
+/* all that the lumps, what is spawned, and what a renderer makes of them go by */
+typedef struct
+{
+  int lump, gl_lump, episode, map, skill, compat, sound, deathmatch, netgame;
+  int players;
+} setup_t;
+
+static setup_t last_setup;
+static dbool   last_setup_whole;    /* and it was gone through with */
+
+dbool p_loading_state;              /* set around the setup a state asks for */
+
+static struct
+{
+  struct { void *live; size_t size; } part[6];
+  unsigned char *copy;              /* of the parts; NULL: nothing is kept */
+  int            reject;            /* the lump that is locked, or -1 */
+} kept;
+
+static dbool P_SameSetup(int lump, int gl_lump, int episode, int map,
+                         int skill)
+{
+  setup_t now;
+  dbool   same;
+  int     i;
+
+  memset(&now, 0, sizeof(now));
+  now.lump       = lump;
+  now.gl_lump    = gl_lump;
+  now.episode    = episode;
+  now.map        = map;
+  now.skill      = skill;
+  now.compat     = compatibility_level;
+  now.sound      = comp[comp_sound];
+  now.deathmatch = deathmatch;
+  now.netgame    = netgame;
+  for (i = 0; i < MAXPLAYERS; i++)
+    now.players |= (playeringame[i] != 0) << i;
+  same = last_setup_whole && !memcmp(&now, &last_setup, sizeof(now));
+  last_setup       = now;
+  last_setup_whole = FALSE;
+  return same;
+}
+
+static void P_DropMap(void)
+{
+  if (!kept.copy)
+    return;
+  free(kept.copy);
+  memset(&kept, 0, sizeof(kept));
+  Z_FreeTags(PU_MAP, PU_MAP);
+}
+
+/* Once the lumps are read, and before anything is spawned. */
+static void P_KeepMap(void)
+{
+#ifndef MEMORY_LOW
+  size_t all = 0, at = 0;
+  int    i, n = 0;
+
+#define PART(p, count) \
+  kept.part[n].live = p; \
+  all += kept.part[n++].size = (size_t)(count) * sizeof(*p)
+  PART(sectors, numsectors);
+  PART(sides, numsides);
+  PART(lines, numlines);
+  if (map_format.polyobjs)          /* they move their segs */
+  {
+    PART(vertexes, numvertexes);
+    PART(segs, numsegs);
+    PART(subsectors, numsubsectors);
+  }
+#undef PART
+  if (!(kept.copy = (unsigned char *)malloc(all + 1)))
+  {
+    memset(&kept, 0, sizeof(kept));
+    return;
+  }
+  for (i = 0; i < n; i++)
+  {
+    memcpy(kept.copy + at, kept.part[i].live, kept.part[i].size);
+    at += kept.part[i].size;
+  }
+  kept.reject = rejectlump;
+  Z_MoveTag(PU_LEVEL, PU_MAP);
+#endif
+}
+
+static void P_RestoreMap(void)
+{
+  size_t at = 0;
+  int    i;
+
+  for (i = 0; i < 6 && kept.part[i].live; i++)
+  {
+    memcpy(kept.part[i].live, kept.copy + at, kept.part[i].size);
+    at += kept.part[i].size;
+  }
+  memset(blocklinks, 0, (size_t)bmapwidth * bmapheight * sizeof(*blocklinks));
+  if (map_format.polyobjs)
+    PO_ResetBlockMap(false);
+  /* its lock went when the setup began */
+  if (kept.reject >= 0)
+  {
+    rejectlump   = kept.reject;
+    rejectmatrix = W_CacheLumpNum(rejectlump);
+  }
+}
+
 void P_SetupLevel(int episode, int map, int playermask, skill_t skill)
 {
    int   i;
@@ -3089,7 +3205,7 @@ void P_SetupLevel(int episode, int map, int playermask, skill_t skill)
 
    char  gl_lumpname[9];
    int   gl_lumpnum;
-   dbool udmf_level;
+   dbool udmf_level, again;
 
    R_StopAllInterpolations();
 
@@ -3210,6 +3326,16 @@ void P_SetupLevel(int episode, int map, int playermask, skill_t skill)
    P_ClearSkyboxes();           /* and last level's skybox cameras/pickers */
    P_ClearSectorPortals();      /* and last level's stacked-sector portals */
    P_ClearLinePortals();
+
+   again = P_SameSetup(lumpnum, gl_lumpnum, episode, map, skill);
+   if (!again)
+      P_DropMap();
+
+   if (kept.copy)
+   {
+      P_RestoreMap();
+      goto spawn;
+   }
 
    if (udmf_level)
    {
@@ -3374,6 +3500,11 @@ void P_SetupLevel(int episode, int map, int playermask, skill_t skill)
    if (compatibility_level>=lxdoom_1_compatibility || M_CheckParm("-force_remove_slime_trails") > 0)
       P_RemoveSlimeTrails();    // killough 10/98: remove slime trails from wad
 
+   /* a UDMF map's text has its things too, and is read again */
+   if (p_loading_state && !udmf_level)
+      P_KeepMap();
+
+spawn:
    // Note: you don't need to clear player queue slots --
    // a much simpler fix is in g_game.c -- killough 10/98
 
@@ -3578,12 +3709,16 @@ void P_SetupLevel(int episode, int map, int playermask, skill_t skill)
    P_MapEnd();
 
    // preload graphics
-   if (precache)
+   if (precache && !again)
       R_PrecacheLevel();
 
    /* the hardware renderers make the level's textures and size their
     * streams here, never at a draw */
-   HW_LevelLoaded();
+   if (again)
+      HW_LevelAgain();
+   else
+      HW_LevelLoaded();
+   last_setup_whole = TRUE;
 
    R_SmoothPlaying_Reset(NULL); // e6y
 }
@@ -3621,6 +3756,10 @@ void P_Deinit(void)
    /* The thinker list heads outlive the PU_LEVEL blocks they link, so
     * drop them before the references below. */
    P_DeinitThinkers();
+
+   P_DropMap();
+   last_setup_whole = FALSE;
+   p_loading_state  = FALSE;
 
    /* rejectlump is a lump index into the wad set this session opened.
     * A session that ends with a level still loaded leaves it set, and

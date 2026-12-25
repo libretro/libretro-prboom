@@ -105,6 +105,7 @@ typedef struct hw_drawn
    unsigned at, to, count;
    float dist, front, l, r;
    int   look;
+   int   placed;     /* its quads are in quad_at */
 } hw_drawn_t;
 static hw_drawn_t *drawn_things;
 typedef struct { float dist, l, r; int i; } hw_bydist_t;
@@ -4906,12 +4907,14 @@ static int hw_sprite_rows(hw_sprow_t *r, float zt, float zb, int h, int beyond,
    }
    if (over)
    {
-      first = (int)ceil((zt - hi) / step);
+      float rows = (zt - hi) / step;
+      first = (int)rows;
+      if ((float)first < rows) first++;
       if (first > h) first = h;
    }
    if (under)
    {
-      last = (int)floor((zt - lo) / step);
+      last = (int)((zt - lo) / step);
       if (last < first) last = first;
    }
    if (first + (h - last) > SPR_ROWS - 4)
@@ -4922,9 +4925,7 @@ static int hw_sprite_rows(hw_sprow_t *r, float zt, float zb, int h, int beyond,
       if (i > first && i < last)
          i = last;
       z = zt - step * (float)i;
-      if (i < first && i % stride)
-         continue;
-      if (i > last && i < h && (h - i) % stride)
+      if (stride > 1 && ((i < first && i % stride) || (i > last && i < h && (h - i) % stride)))
          continue;
       r[n].z    = z;
       r[n].v    = (float)i / (float)h;
@@ -4983,15 +4984,23 @@ static int hw_sprite_cols(float *pull, int *upto, float x, float y, float x0, fl
    float lo_y = y0 < y1 ? y0 : y1, hi_y = y0 < y1 ? y1 : y0;
    float edge[SPR_COLS + 1], most = (HW_VIEW_NEAR + 1.0f) / dist;
    int bx0, bx1, by0, by1, bx, by, k, n = 1;
+   fixed_t out_l, out_r, out_b, out_t;
 
    pull[0] = 1.0f;
    upto[0] = SPR_COLS;
    if (!blockmap || !line_first || !line_seg || dist <= HW_VIEW_NEAR + 2.0f)
       return 1;
-   bx0 = ((fixed_t)(lo_x * 65536.0f) - bmaporgx) >> MAPBLOCKSHIFT;
-   bx1 = ((fixed_t)(hi_x * 65536.0f) - bmaporgx) >> MAPBLOCKSHIFT;
-   by0 = ((fixed_t)(lo_y * 65536.0f) - bmaporgy) >> MAPBLOCKSHIFT;
-   by1 = ((fixed_t)(hi_y * 65536.0f) - bmaporgy) >> MAPBLOCKSHIFT;
+   out_l = (fixed_t)(lo_x * 65536.0f);
+   out_r = (fixed_t)(hi_x * 65536.0f);
+   out_b = (fixed_t)(lo_y * 65536.0f);
+   out_t = (fixed_t)(hi_y * 65536.0f);
+   bx0 = (out_l - bmaporgx) >> MAPBLOCKSHIFT;
+   bx1 = (out_r - bmaporgx) >> MAPBLOCKSHIFT;
+   by0 = (out_b - bmaporgy) >> MAPBLOCKSHIFT;
+   by1 = (out_t - bmaporgy) >> MAPBLOCKSHIFT;
+   /* a line this far to a side is past it however a float rounds */
+   out_l -= FRACUNIT; out_r += FRACUNIT;
+   out_b -= FRACUNIT; out_t += FRACUNIT;
    if (bx0 < 0) bx0 = 0;
    if (by0 < 0) by0 = 0;
    if (bx1 >= bmapwidth)  bx1 = bmapwidth - 1;
@@ -5007,6 +5016,9 @@ static int hw_sprite_cols(float *pull, int *upto, float x, float y, float x0, fl
             float px, py, dx, dy;
             int m;
             if (*list < 0 || *list >= numlines)
+               continue;
+            if (l->bbox[BOXRIGHT] < out_l || l->bbox[BOXLEFT] > out_r
+                  || l->bbox[BOXTOP] < out_b || l->bbox[BOXBOTTOM] > out_t)
                continue;
             px = HW_F(l->v1->x); py = HW_F(l->v1->y);
             dx = HW_F(l->dx);    dy = HW_F(l->dy);
@@ -5136,7 +5148,7 @@ static void hw_quad_light(hw_vertex_t *v, float from, float to)
    }
 }
 
-/* strip i of a sprite between two of its rows */
+/* a strip of a sprite between two of its rows, each corner by itself */
 static void hw_sprite_strip(hw_vertex_t *v, const hw_sprow_t *r, float wall, float x0, float y0,
       float x1, float y1, float u0, float u1, int light, int bright, int alpha)
 {
@@ -5145,21 +5157,6 @@ static void hw_sprite_strip(hw_vertex_t *v, const hw_sprow_t *r, float wall, flo
    float pull = r[0].pull < r[1].pull ? r[0].pull : r[1].pull;
    if (wall < pull || (wall > 1.0f && pull == 1.0f))
       pull = wall;
-   if (!hw_view.bake)
-   {
-      /* the corners differ in where they are alone */
-      hw_put(v, hw_view.x + (x0 - hw_view.x) * pull, hw_view.y + (y0 - hw_view.y) * pull,
-            hw_view.z + (r[0].z - hw_view.z) * pull, u0, r[0].v, light, bright, alpha);
-      v[3]   = v[0];
-      v[3].x = hw_view.x + (x1 - hw_view.x) * pull;
-      v[3].y = hw_view.y + (y1 - hw_view.y) * pull;
-      v[3].u = u1;
-      v[1]   = v[0];
-      v[2]   = v[3];
-      v[1].z = v[2].z = hw_view.z + (r[1].z - hw_view.z) * pull;
-      v[1].v = v[2].v = r[1].v;
-   }
-   else
    for (i = 0; i < 4; i++)
    {
       const hw_sprow_t *q = &r[row[i]];
@@ -5173,6 +5170,50 @@ static void hw_sprite_strip(hw_vertex_t *v, const hw_sprow_t *r, float wall, flo
       float d = (x0 - hw_view.x) * hw_view.fx + (y0 - hw_view.y) * hw_view.fy;
       hw_quad_light(v, d, d * pull);
    }
+}
+
+/* Where a part across a sprite begins, from the view: and how far ahead that
+ * is, and HW_LightFactor there if a part of the sprite is drawn nearer. */
+typedef struct { float dx, dy, u, d, lit; } hw_spredge_t;
+
+/* The same strip where no light is baked, which is nearly every one: its
+ * corners differ in where they are alone, so what is one for the whole
+ * sprite comes made, in `look`.  shaded: it goes dark with distance. */
+static void hw_sprite_quad(hw_vertex_t *v, const hw_sprow_t *r, float wall,
+      const hw_spredge_t *e, const hw_vertex_t *look, int shaded)
+{
+   float pull = r[0].pull < r[1].pull ? r[0].pull : r[1].pull;
+   if (wall < pull || (wall > 1.0f && pull == 1.0f))
+      pull = wall;
+   v[0]   = *look;
+   v[0].x = hw_view.x + e[0].dx * pull;
+   v[0].y = hw_view.y + e[0].dy * pull;
+   v[0].z = hw_view.z + (r[0].z - hw_view.z) * pull;
+   v[0].u = e[0].u;
+   v[0].v = r[0].v;
+   if (pull < 1.0f && shaded)
+   {
+      /* hw_quad_light, from where it is to where it is drawn */
+      float to = e->d * pull, k;
+      int   further = e->d - to < 255.0f ? (int)(e->d - to) : 255;
+      if (further < 0)
+         further = 0;
+      k = e->lit / hw_vert_factor(look->light, to + (float)further);
+      v[0].further = (unsigned char)further;
+      v[0].r = (unsigned char)((float)look->r * k + 0.5f);
+      v[0].g = look->g == look->r ? v[0].r : (unsigned char)((float)look->g * k + 0.5f);
+      v[0].b = look->b == look->r ? v[0].r : (unsigned char)((float)look->b * k + 0.5f);
+   }
+   v[1]   = v[0];
+   v[1].z = hw_view.z + (r[1].z - hw_view.z) * pull;
+   v[1].v = r[1].v;
+   v[3]   = v[0];
+   v[3].x = hw_view.x + e[1].dx * pull;
+   v[3].y = hw_view.y + e[1].dy * pull;
+   v[3].u = e[1].u;
+   v[2]   = v[3];
+   v[2].z = v[1].z;
+   v[2].v = v[1].v;
 }
 
 /* a sprite's quad, all of it as far ahead: how far, and where it is on
@@ -5201,6 +5242,17 @@ static void hw_quad_pull(hw_vertex_t *v, float from, float to)
       v[i].y = hw_view.y + (v[i].y - hw_view.y) * k;
       v[i].z = hw_view.z + (v[i].z - hw_view.z) * k;
    }
+}
+
+/* where every quad of a thing is, kept for as long as it is there */
+static void hw_thing_place(hw_drawn_t *p)
+{
+   unsigned a;
+   if (p->placed)
+      return;
+   p->placed = 1;
+   for (a = p->at; a < p->at + p->count; a += 4)
+      quad_at[a / 4].dist = hw_quad_at(spr_v + a, quad_at[a / 4].box);
 }
 
 /* The things drawn, nearest first: by_dist, by way of by_dist2.  The view
@@ -5272,29 +5324,31 @@ static void hw_sprites_order(int n, int pulled)
          && by_dist[i].l < by_dist[i - 1].r && by_dist[i].r > by_dist[i - 1].l;
    if (!pulled && !tied)
       return;
-   /* where every quad is, kept for as long as it is there */
-   for (i = 0; i < n; i++)
-      for (a = 0; a < drawn_things[i].count; a += 4)
-      {
-         hw_quadat_t *w = &quad_at[(drawn_things[i].at + a) / 4];
-         w->dist = hw_quad_at(spr_v + drawn_things[i].at + a, w->box);
-      }
    /* Of things on one spot, as a monster is on what it guards, the first
     * is on top, as in software. */
    for (i = 0; i < n; i = j)
    {
       int k, m;
+      unsigned char covers[64];     /* those of the others each is before */
       for (j = i + 1; j < n && by_dist[j].dist - by_dist[i].dist < 0.01f; j++)
          ;
       /* but not each against each of a crowd */
-      for (k = i; k < j && j > i + 1 && j - i <= 64; k++)
+      if (j == i + 1 || j - i > 64)
+         continue;
+      memset(covers, 0, sizeof(covers));
+      for (k = i; k < j; k++)
+      {
+         const hw_bydist_t *p = &by_dist[k];
+         for (m = k + 1; m < j; m++)
+            if (by_dist[m].l < p->r && by_dist[m].r > p->l)
+               covers[(by_dist[m].i > p->i ? k : m) - i]++;
+      }
+      for (k = i; k < j; k++)
       {
          hw_drawn_t *p = &drawn_things[by_dist[k].i];
-         int over = 0;
-         for (m = i; m < j; m++)
-            over += by_dist[m].i > by_dist[k].i && by_dist[m].r > p->l && by_dist[m].l < p->r;
-         if (over > 8)
-            over = 8;
+         int over = covers[k - i] > 8 ? 8 : covers[k - i];
+         if (over)
+            hw_thing_place(p);
          for (a = 0; over && a < p->count; a += 4)
          {
             hw_quadat_t *w = &quad_at[(p->at + a) / 4];
@@ -5324,6 +5378,8 @@ static void hw_sprites_order(int n, int pulled)
             if (by_dist[j].r <= p->l || by_dist[j].l >= p->r)
                continue;
             q = &drawn_things[by_dist[j].i];
+            hw_thing_place(p);
+            hw_thing_place(q);
             for (a = 0; a < p->count; a += 4)
             {
                const float *pb = quad_at[(p->at + a) / 4].box;
@@ -5373,13 +5429,40 @@ static hw_vertex_t *hw_alloc_quad(hw_ctx_t *c, unsigned texref, int state, float
    return v;
 }
 
+/* Room for n quads of one sprite, which there is (HW_SceneThings asks):
+ * what hw_alloc_quad gives for one after the other.  Returns whether it
+ * had it for the first. */
+static int hw_alloc_quads(hw_ctx_t *c, unsigned texref, int state, float order, unsigned n)
+{
+   hw_prim_t *p;
+   if (!hw_alloc_quad(c, texref, state, order))
+      return 0;
+   p = &c->prims[c->nprims - 1];
+   if (p->count + n * 4u < 0xfff0u)
+   {
+      p->count   = (unsigned short)(p->count + (n - 1u) * 4u);
+      c->vcount += (n - 1u) * 4u;
+   }
+   else
+      while (--n)
+         hw_alloc_quad(c, texref, state, order);
+   return 1;
+}
+
 static void hw_sprites_done(hw_ctx_t *c, int n, int pulled)
 {
-   int i;
+   int i, j;
    hw_sprites_order(n, pulled);
-   for (i = 0; i < n; i++)
-      memcpy(c->v + drawn_things[i].to, spr_v + drawn_things[i].at,
-            sizeof(*spr_v) * drawn_things[i].count);
+   for (i = 0; i < n; i = j)
+   {
+      /* they mostly lie one after another in the frame too */
+      const hw_drawn_t *p = &drawn_things[i];
+      unsigned count = p->count;
+      for (j = i + 1; j < n && drawn_things[j].at == p->at + count
+            && drawn_things[j].to == p->to + count; j++)
+         count += drawn_things[j].count;
+      memcpy(c->v + p->to, spr_v + p->at, sizeof(*spr_v) * count);
+   }
 }
 
 /* as many things as a frame of the level should have room for */
@@ -5422,7 +5505,7 @@ void HW_SceneThings(hw_ctx_t *c)
       hw_sprow_t rows[SPR_ROWS];
       float cols[SPR_COLS];
       int upto[SPR_COLS];
-      int i, row, col, nrows, ncols, glowing, hued;
+      int i, row, col, nrows, ncols, glowing, hued, nearer;
       float edge[SPR_COLS + 1][3];
       hw_drawn_t *drew;
 
@@ -5566,13 +5649,21 @@ void HW_SceneThings(hw_ctx_t *c)
       drew->dist = drew->front = dist;
       drew->l    = ((x0 - hw_view.x) * hw_view.rx + (y0 - hw_view.y) * hw_view.ry) / dist;
       drew->r    = ((x1 - hw_view.x) * hw_view.rx + (y1 - hw_view.y) * hw_view.ry) / dist;
+      nearer = 0;
       for (i = 0; i < ncols; i++)
+      {
+         nearer |= cols[i] < 1.0f;
          if (cols[i] * dist < drew->front)
             drew->front = cols[i] * dist;
+      }
       for (i = 0; i < nrows; i++)
+      {
+         nearer |= rows[i].pull < 1.0f;
          if (rows[i].pull * dist < drew->front)
             drew->front = rows[i].pull * dist;
+      }
       drew->look = drew->front < dist;
+      drew->placed = 0;
       pulled    |= drew->look;
       /* where the columns begin and end */
       for (i = 0; i <= ncols; i++)
@@ -5585,6 +5676,36 @@ void HW_SceneThings(hw_ctx_t *c)
       glowing = state == HW_ST_MASKED && !bright && U_BrightmaskForSprite(lump);
       hued    = shade && !bright && state != HW_ST_ADD && !hw_view.fullbright
             && hue[0] + hue[1] + hue[2] > 0.01f;
+      if (!hw_view.bake && !glowing && !hued)
+      {
+         /* a plain one, which is one prim */
+         hw_spredge_t e[SPR_COLS + 1];
+         hw_vertex_t  look;
+         int shaded = !bright && !hw_view.fullbright;
+         if (!hw_alloc_quads(c, HW_TEXREF(HW_TK_HANDLE, ti->handle), state, dist,
+                  (unsigned)((nrows - 1) * ncols)))
+         {
+            drew->count = 0;
+            continue;
+         }
+         hw_put(&look, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, light, bright, alpha);
+         if (!shade)
+            look.r = look.g = look.b = 0;
+         for (i = 0; i <= ncols; i++)
+         {
+            e[i].dx = edge[i][0] - hw_view.x;
+            e[i].dy = edge[i][1] - hw_view.y;
+            e[i].u  = edge[i][2];
+            e[i].d  = e[i].dx * hw_view.fx + e[i].dy * hw_view.fy;
+            if (shaded && nearer)
+               e[i].lit = hw_vert_factor(look.light, e[i].d);
+         }
+         for (row = 0; row < nrows - 1; row++)
+            for (col = 0; col < ncols; col++, nv += 4)
+               hw_sprite_quad(spr_v + nv, rows + row, cols[col], e + col, &look, shaded);
+         drew->count = nv - drew->at;
+         continue;
+      }
       for (row = 0; row < nrows - 1; row++)
       for (col = 0; col < ncols; col++)
       {

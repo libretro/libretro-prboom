@@ -914,13 +914,13 @@ static int wad_from(char *arg, int maps)
  * is in a frame it has no picture for. */
 #define YARD_X 4
 #define YARD_Y 4
-static const short yard_xs[3][YARD_X + 1] = { { 0, 256, 384, 512, 640 }, { 0, 256, 384, 640, 1024 },
-   { 0, 128, 256, 384, 640 } };
-static const short yard_ys[3][YARD_Y + 1] = { { 0, 96, 192, 288, 384 }, { 0, 128, 256, 384, 512 },
-   { 0, 128, 256, 384, 512 } };
+static const short yard_xs[4][YARD_X + 1] = { { 0, 256, 384, 512, 640 }, { 0, 256, 384, 640, 1024 },
+   { 0, 128, 256, 384, 640 }, { 0, 4000, 9000, 12000, 15000 } };
+static const short yard_ys[4][YARD_Y + 1] = { { 0, 96, 192, 288, 384 }, { 0, 128, 256, 384, 512 },
+   { 0, 128, 256, 384, 512 }, { 0, 3000, 5000, 9000, 12000 } };
 /* each cell's sector: 0 the yard, 1 the hedge, 2 the building, 3 the niche,
  * 4 the far end */
-static const signed char yard_cells[3][YARD_X][YARD_Y] = {
+static const signed char yard_cells[4][YARD_X][YARD_Y] = {
    { { 0, 0, 0, 0 }, { 1, -1, 0, 3 }, { -1, 2, 0, -1 }, { -1, -1, 4, -1 } },
 /* and in the court: 0 the court, 1 a pool with its lines' both sides its
  * own, 2 shut behind a gate drawn as a middle, 3 shut but seen with the
@@ -929,7 +929,10 @@ static const signed char yard_cells[3][YARD_X][YARD_Y] = {
  * 10 raised over the view with nothing drawn on their sides; in the second
  * court 3 is a pit by the heights of 4, and the floor is animated */
    { { 0, 0, 1, 0 }, { 0, 0, 0, 0 }, { 2, 7, 5, 3 }, { 4, 8, 6, 0 } },
-   { { 0, 0, 0, 0 }, { 3, 0, 9, 9 }, { 0, 0, 10, 9 }, { 4, 0, 9, 0 } } };
+   { { 0, 0, 0, 0 }, { 3, 0, 9, 9 }, { 0, 0, 10, 9 }, { 4, 0, 9, 0 } },
+/* the field: high walls that are further off than 8192 both ways, and a
+ * block before some of them */
+   { { 0, 0, 0, 0 }, { 0, 0, 0, 0 }, { 0, -1, 0, 0 }, { 0, 0, 0, 0 } } };
 #define COURT_POOL    1
 #define COURT_CONTROL 4
 static const short *yard_x, *yard_y;
@@ -1023,7 +1026,8 @@ static int make_yard(const char *path, int court)
       for (i = 0; i < 11; i++)
          m += sprintf(map + m, "sector { heightfloor = %d; heightceiling = %d; texturefloor = \"%s\"; "
                "textureceiling = \"%s\"; lightlevel = %d;%s }\n",
-               court == 2 && i == COURT_CONTROL ? -48 : sec[i][0], court == 2 && i == 3 ? 128 : sec[i][1],
+               court == 2 && i == COURT_CONTROL ? -48 : sec[i][0],
+               court == 3 ? 6000 : court == 2 && i == 3 ? 128 : sec[i][1],
                i == 7 ? "F_SKY1" : i == 1 ? "FLAT5_4" : court == 2 && !i ? "NUKAGE1" : "FLOOR4_8", i == 2 || (court == 1 && (i == 3 || i == COURT_CONTROL)) ? "CEIL3_5" : "F_SKY1",
                sec[i][2], i == 3 ? " id = 8;" : "");
    }
@@ -1349,6 +1353,8 @@ int main(int argc, char **argv)
       return make_yard(argv[1] + 8, 1);
    if (argc == 2 && !strncmp(argv[1], "mkcourt2=", 9))
       return make_yard(argv[1] + 9, 2);
+   if (argc == 2 && !strncmp(argv[1], "mkfield=", 8))
+      return make_yard(argv[1] + 8, 3);
    /* mkportals=<path>: mkportal's, with two more walls that are line portals.
     * mkportal=<path>: writes a PWAD whose E1M1 is a room with its floor
     * in two halves, each a window by a pair of stacked-sector things

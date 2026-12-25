@@ -234,6 +234,15 @@ int SlopeDiv(unsigned num, unsigned den)
   return ans <= SLOPERANGE ? ans : SLOPERANGE;
 }
 
+/* The same for the view, right however far off a wall is: num<<3 is too
+ * much for 32 bits from 8192 units on.  SlopeDiv has to stay as it is, for
+ * the game aims by it. */
+static INLINE int R_ViewSlope(unsigned num, unsigned den)
+{
+  return num < (1u << 29) || den < 512 ? SlopeDiv(num, den)
+    : (int)(((uint64_t)num << 3) / (den >> 8));
+}
+
 //
 // R_PointToAngle
 // To get a global angle from cartesian coordinates,
@@ -261,15 +270,15 @@ angle_t R_PointToAngle (fixed_t x, fixed_t y)
       {
          /* y>= 0 */
          if (x>y)
-            return tantoangle[ SlopeDiv(y,x)];     /* octant 0 */
-         return ANG90-1-tantoangle[ SlopeDiv(x,y)];  /* octant 1 */
+            return tantoangle[ R_ViewSlope(y,x)];     /* octant 0 */
+         return ANG90-1-tantoangle[ R_ViewSlope(x,y)];  /* octant 1 */
       }
 
       /* y<0 */
       y = -y;
       if (x>y)
-         return -tantoangle[SlopeDiv(y,x)];  /* octant 8 */
-      return ANG270+tantoangle[ SlopeDiv(x,y)];  /* octant 7 */
+         return -tantoangle[R_ViewSlope(y,x)];  /* octant 8 */
+      return ANG270+tantoangle[ R_ViewSlope(x,y)];  /* octant 7 */
    }
 
    /* x < 0 */
@@ -278,15 +287,15 @@ angle_t R_PointToAngle (fixed_t x, fixed_t y)
    if (y>= 0)
    {
       if (x>y)
-         return ANG180-1-tantoangle[ SlopeDiv(y,x)]; /* octant 3 */
-      return ANG90+ tantoangle[ SlopeDiv(x,y)];  /* octant 2 */
+         return ANG180-1-tantoangle[ R_ViewSlope(y,x)]; /* octant 3 */
+      return ANG90+ tantoangle[ R_ViewSlope(x,y)];  /* octant 2 */
    }
 
    /* y < 0 */
    y = -y;
    if (x>y)
-      return ANG180+tantoangle[ SlopeDiv(y,x)]; /* octant 4 */
-   return ANG270-1-tantoangle[ SlopeDiv(x,y)];  /* octant 5 */
+      return ANG180+tantoangle[ R_ViewSlope(y,x)]; /* octant 4 */
+   return ANG270-1-tantoangle[ R_ViewSlope(x,y)];  /* octant 5 */
 }
 
 angle_t R_PointToAngle2(fixed_t x1, fixed_t y1, fixed_t x2, fixed_t y2)

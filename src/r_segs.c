@@ -1376,6 +1376,7 @@ static fixed_t R_PointToDist(fixed_t x, fixed_t y)
 {
    fixed_t dx = D_abs(x - viewx);
    fixed_t dy = D_abs(y - viewy);
+   int64_t far_off;
 
    if (dy > dx)
    {
@@ -1384,8 +1385,10 @@ static fixed_t R_PointToDist(fixed_t x, fixed_t y)
       dy = t;
    }
 
-   return FixedDiv(dx, finesine[(tantoangle[FixedDiv(dy,dx) >> DBITS]
-            + ANG90) >> ANGLETOFINESHIFT]);
+   /* not FixedDiv, which has all from 16384 on as the furthest there is */
+   far_off = ((int64_t)dx << FRACBITS) / finesine[(tantoangle[FixedDiv(dy,dx) >> DBITS]
+            + ANG90) >> ANGLETOFINESHIFT];
+   return far_off < INT_MAX ? (fixed_t)far_off : INT_MAX;
 }
 
 /* World hit of the view ray through screen column x with the current

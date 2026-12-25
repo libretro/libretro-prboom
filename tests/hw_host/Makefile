@@ -100,6 +100,10 @@ COURT_ARGS ?= far=8 holes=12 solid=5
 # software draws nothing where a block is against an outer wall, which is 334
 # of them; it was 2022
 COURT2_ARGS ?= far=12 holes=12 solid=360
+# and a field with walls further off than 8192 both ways, which software had
+# in the wrong place and at half their height: 296 blocks, now 7.  GL 1 is
+# left out, as it shades such a wall by its corners.
+FIELD_ARGS ?= far=8 holes=16 solid=20
 # still, then on the way and arrived: a 3D floor down, deep water up over
 # the view
 SLAB_PRESS ?= $(PORTAL_PRESS),8@400
@@ -419,6 +423,17 @@ check: all
 	   [ $$r = gl1 ] || [ $$r = arb2 ] || awk '/store: /{ n = $$3; m = $$8 } END { exit n < 1000 || m > 40 }' check.log \
 	      || { cat check.log; echo "FAILED: $$r makes the store again for an animation"; exit 1; }; \
 	done; \
+	./hw_host mkfield=check_field.wad; \
+	printf '%s\n%s\n' "$(abspath $(IWAD))" check_field.wad > check_field.m3u; \
+	./hw_host $(CORE) check_field.m3u frames=402 dump=400 out=check_usw $(SAME) press=$(PORTAL_PRESS) \
+	   prboom-renderer=software >/dev/null 2>check.log \
+	   || { cat check.log; echo "FAILED: software reference, a field"; exit 1; }; \
+	for r in arb2 es2 es3 es31 vulkan; do \
+	   VK_ICD_FILENAMES=$(LVP) ./hw_host $(CORE) check_field.m3u frames=402 dump=400 out=check_ucmp \
+	      $(SAME) press=$(PORTAL_PRESS) prboom-renderer=$$r misses=0 against=check_usw \
+	      bar=0 $(FIELD_ARGS) 2>check.log >check_cmp.txt \
+	      || { grep '^against' check_cmp.txt; cat check.log; echo "FAILED: $$r, a field"; exit 1; }; \
+	done; \
 	./hw_host mkportal=check_portal.wad; \
 	printf '%s\n%s\n' "$(abspath $(IWAD))" check_portal.wad > check_portal.m3u; \
 	./hw_host $(CORE) check_portal.m3u frames=402 dump=400 out=check_psw $(SAME) press=$(PORTAL_PRESS) \
@@ -704,9 +719,9 @@ clean:
 	   check_lights.wad check_lights.m3u check_glow.wad check_glow.m3u \
 	   check_vox.wad check_vox.m3u check_portal.wad check_portal.m3u check_slope.wad check_slope.m3u \
 	   check_slab.wad check_slab.m3u check_water.wad check_water.m3u \
-	   check_crowd.wad check_crowd.m3u check_yard.wad check_yard.m3u check_court.wad check_court.m3u check_court2.wad check_court2.m3u check_open.wad check_open.m3u check_open2.wad check_open2.m3u \
+	   check_crowd.wad check_crowd.m3u check_yard.wad check_yard.m3u check_court.wad check_court.m3u check_court2.wad check_court2.m3u check_field.wad check_field.m3u check_open.wad check_open.m3u check_open2.wad check_open2.m3u \
 	   check_portals.wad check_portals.m3u \
 	   check_horizon.wad check_horizon.m3u
-	rm -rf check_wine check_sink check_dim check_invuln check_cmap check_hz check_nopnames check_lights check_glow check_vox check_portal check_horizon check_slope check_slab check_water check_crowd check_yard check_court check_court2 check_open check_open2 check_portals
+	rm -rf check_wine check_sink check_dim check_invuln check_cmap check_hz check_nopnames check_lights check_glow check_vox check_portal check_horizon check_slope check_slab check_water check_crowd check_yard check_court check_court2 check_field check_open check_open2 check_portals
 
 .PHONY: all check check-d3d check-deko3d check-deko3d-san clean

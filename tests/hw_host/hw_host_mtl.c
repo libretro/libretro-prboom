@@ -16,6 +16,9 @@
  *   HOST_MTL_CHECK=1   every picture is looked at, so that one shown
  *                      again can be told from what it was
  *   HOST_MTL_NONE=1    there is no interface: the core's renderer cannot start
+ *   HOST_MTL_THROTTLE=n  1: no more frames in flight than there are
+ *                      indices, the oldest waited for (1 on a Mac, 0 on the
+ *                      stand-in)
  * and on the stand-in alone:
  *   HOST_MTL_LAG=n     the GPU gets to a frame n command buffers later, or
  *                      once it is waited for (2, or as many as there are
@@ -65,6 +68,14 @@ static int have_hash;
 /* HOST_MTL_LATE: the pictures not yet read, by the index they came under */
 static struct { id tex; uint32_t hash; unsigned w, h; } waiting[MAX_INDICES];
 
+/* HOST_MTL_THROTTLE: a command buffer behind each frame shown, by its
+ * index.  RetroArch's Metal driver has no more frames in flight than it
+ * has indices: it waits for the oldest before the next.  Without this the
+ * host, which has no display to wait for, runs away from a real GPU and
+ * the core skips every frame it has no slot for. */
+static id flight[MAX_INDICES];
+static int throttle;
+
 static unsigned from_env(const char *name, unsigned otherwise)
 {
    const char *v = getenv(name);
@@ -106,9 +117,15 @@ int host_mtl_start(void)
    /* no later than the core has slots to go on with: one more than indices */
    lag       = from_env("HOST_MTL_LAG", num_indices > 2 ? 2 : num_indices - 1);
    draw_from = from_env("HOST_MTL_ALL", ~0u);
+#ifdef HOST_MTLSIM
+   throttle  = (int)from_env("HOST_MTL_THROTTLE", 0);
+#else
+   throttle  = (int)from_env("HOST_MTL_THROTTLE", 1);
+#endif
    index_now = skipped = 0;
    fresh = have_hash = 0;
    memset(waiting, 0, sizeof(waiting));
+   memset(flight, 0, sizeof(flight));
    if (!(dev = MTLCreateSystemDefaultDevice()))
    {
       fprintf(stderr, "hw_host: this machine has no Metal device\n");
@@ -133,16 +150,23 @@ const struct retro_hw_render_interface *host_mtl_interface(void)
    return dev && !getenv("HOST_MTL_NONE") ? (const struct retro_hw_render_interface *)&iface : NULL;
 }
 
+/* A frame that is to be looked at has to be drawn: the GPU catches up,
+ * however far behind it was, so that the core has a slot. */
 void host_mtl_draw(int on)
 {
 #ifdef HOST_MTLSIM
    mtlsim_draw = on || check || frame_no >= draw_from;
-   /* a frame that is to be looked at has to be drawn: the GPU catches
-    * up, however far behind it was, so that the core has a slot */
    if (on && queue)
       mtlsim_advance(queue, 0);
 #else
-   (void)on;
+   if (on && queue)
+   {
+      id pool = send((id)objc_getClass("NSAutoreleasePool"), "new");
+      id cmd  = send(queue, "commandBuffer");
+      send(cmd, "commit");
+      send(cmd, "waitUntilCompleted");
+      send(pool, "drain");
+   }
 #endif
    frame_no++;
 }
@@ -202,6 +226,20 @@ static uint32_t read_texture(id tex, unsigned char *rgb, unsigned w, unsigned h)
    return hash;
 }
 
+/* the frame of the index is committed; the next one's last is done */
+static void in_flight(unsigned index, unsigned next)
+{
+   id pool = send((id)objc_getClass("NSAutoreleasePool"), "new");
+   id cmd  = send(queue, "commandBuffer");
+   send(cmd, "commit");
+   release(&flight[index]);
+   flight[index] = send(cmd, "retain");
+   if (flight[next])
+      send(flight[next], "waitUntilCompleted");
+   release(&flight[next]);
+   send(pool, "drain");
+}
+
 int host_mtl_show(unsigned char *rgb, unsigned w, unsigned h)
 {
 #ifdef HOST_MTLSIM
@@ -229,6 +267,8 @@ int host_mtl_show(unsigned char *rgb, unsigned w, unsigned h)
          waiting[index_now].h    = h;
       }
       fresh     = 0;
+      if (throttle)
+         in_flight(index_now, (index_now + 1) % num_indices);
       index_now = (index_now + 1) % num_indices;
       /* video_refresh has committed its uses of the picture of the index
        * it moves to: here they are */
@@ -264,7 +304,10 @@ void host_mtl_leave(void)
    mtlsim_advance(queue, 0);
 #endif
    for (i = 0; i < MAX_INDICES; i++)
+   {
       release(&waiting[i].tex);
+      release(&flight[i]);
+   }
 }
 
 int host_mtl_stop(void)

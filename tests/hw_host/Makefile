@@ -781,6 +781,8 @@ check-metal: hw_host_mtl
 	   grep '^metal' check_cmp.txt | sed "s|^metal|Metal, $$what|"; \
 	}; \
 	pair "the demos" A= $(IWAD) "bar=0 far=5 holes=6 rows=40 drawn=160 kept=$(STORE_KEPT)" same frames=$(LONG) dump=$(LONG_DUMP); \
+	pair "a slow GPU the frontend waits for" "HOST_MTL_THROTTLE=1 HOST_MTL_LAG=9" $(IWAD) \
+	   "bar=0 far=5 holes=6 kept=$(STORE_KEPT)" same frames=1402 dump=1260,1400; \
 	pair "the demos, depth not in tile memory" MTLSIM_TILED=0 $(IWAD) "bar=0 far=5 holes=6" same frames=1402 dump=1260,1400; \
 	for a in 0 1; do \
 	   pair "the melt (run-ahead $$a)" HOST_MTL_ALL=200 $(IWAD) "bar=0 far=$(MELT_FAR)" same \
@@ -835,6 +837,8 @@ check-metal: hw_host_mtl
 # which ends the run where the renderer breaks a rule.  This is where it
 # shows whether Apple's Metal takes the AIR.  77: the machine has no
 # Metal device, and nothing was drawn.
+# Every pair is run and those that failed are named at the end: a turn on
+# a Mac is waited for.
 #
 #   make platform=osx
 #   make -C tests/hw_host check-metal-mac IWAD=freedoom1.wad
@@ -847,18 +851,19 @@ hw_host_mtl_mac: hw_host.c hw_host_mtl.c hw_host_mtl.h
 
 check-metal-mac: hw_host_mtl_mac
 	@test -f $(IWAD) || { echo "no IWAD at $(IWAD); pass IWAD=<path>"; exit 2; }
-	@set -e; MTL="$(MTLMAC)"; \
+	@set -e; MTL="$(MTLMAC)"; bad=; \
 	pair() { \
 	   what=$$1; vars=$$2; content=$$3; limits=$$4; mode=$$5; shift 5; \
 	   if [ $$mode = hdr ]; then set -- "$$@" $(HDR); else set -- "$$@" $(SAME); fi; \
 	   env $$vars $$MTL $$content "$$@" out=check_msw prboom-renderer=software >check_a.txt 2>check.log \
-	      || { cat check.log; echo "FAILED: software reference, $$what"; exit 1; }; \
+	      || { tail -8 check.log; echo "FAILED: software reference, $$what"; bad="$$bad [$$what]"; return 0; }; \
 	   rc=0; env $$vars $$MTL $$content "$$@" out=check_mcmp $(MTLREN) prboom-render_threads=4 \
 	      against=check_msw $$limits >check_cmp.txt 2>check.log || rc=$$?; \
 	   if [ $$rc = 77 ]; then echo "no Metal device here: nothing was drawn"; exit 77; fi; \
-	   [ $$rc = 0 ] || { grep '^against\|^metal' check_cmp.txt; cat check.log; echo "FAILED: Metal, $$what"; exit 1; }; \
+	   [ $$rc = 0 ] || { grep '^against\|^metal' check_cmp.txt; tail -8 check.log; \
+	      echo "FAILED: Metal, $$what"; bad="$$bad [$$what]"; return 0; }; \
 	   [ $$(grep -c '^against' check_cmp.txt) = $$(grep -c '^frame' check_a.txt) ] \
-	      || { cat check.log; echo "FAILED: Metal compared too few frames, $$what"; exit 1; }; \
+	      || { tail -8 check.log; echo "FAILED: Metal compared too few frames, $$what"; bad="$$bad [$$what]"; return 0; }; \
 	   grep '^metal' check_cmp.txt | sed "s|^metal|Metal, $$what|"; \
 	}; \
 	pair "the demos" A= $(IWAD) "bar=0 far=5 holes=6 rows=40 drawn=160 kept=$(STORE_KEPT)" same frames=$(LONG) dump=$(LONG_DUMP); \
@@ -875,6 +880,7 @@ check-metal-mac: hw_host_mtl_mac
 	   pair "HOST_MTL_$$p" "HOST_MTL_$$p" $(IWAD) "bar=0 far=5" same frames=1402 dump=1260,1400; \
 	done; \
 	pair "the context lost" A= $(IWAD) "bar=0 far=5" same frames=1402 dump=1260,1400 lose=1200; \
+	[ -z "$$bad" ] || { echo "FAILED on Metal:$$bad"; exit 1; }; \
 	echo "hw_host: Metal passed, on Metal"
 
 # the same under a sanitizer, with a core built the same way

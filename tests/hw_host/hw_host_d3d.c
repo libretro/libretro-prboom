@@ -49,6 +49,169 @@ static HWND window;
 static void set_texture9(void *h, LPDIRECT3DTEXTURE9 t) { (void)h; tex9 = t; }
 static struct retro_hw_render_interface_d3d9 iface9;
 
+/* HOST_D3D9_SM2: the device is one of shader model 2 and holds the core to
+ * it.  Its capabilities say so, and what such a device would refuse is a
+ * fault: a shader of model 3 or longer than 64 arithmetic and 32 texture
+ * instructions, UBYTE4N, 32-bit indices, and a texture of odd size that
+ * repeats.  HOST_D3D9_SM2=mixed: its vertex shaders are 3.0, as where the
+ * CPU does the vertices.  With or without it, a draw whose two shaders are
+ * of two models is one. */
+static IDirect3DDevice9Vtbl real9, held9;
+static const char *sm2;
+static struct { const void *shader; int model; } made9[16];
+static unsigned made9_n;
+static int model_vs, model_ps;
+static unsigned draws9;
+
+/* a shader is of model 2 at most, and a pixel's of 64 + 32 instructions */
+static int fits_sm2(const DWORD *code, int pixel)
+{
+   unsigned alu = 0, tex = 0;
+   const DWORD *at = code + 1;
+   if ((*code & 0xffffu) > 0x0200u)
+      return 0;
+   for (; (*at & 0xffffu) != D3DSIO_END; at++)
+   {
+      DWORD op = *at & D3DSI_OPCODE_MASK;
+      if (op == D3DSIO_COMMENT)
+      {
+         at += (*at & D3DSI_COMMENTSIZE_MASK) >> D3DSI_COMMENTSIZE_SHIFT;
+         continue;
+      }
+      if (op == D3DSIO_TEX)
+         tex++;
+      else if (op == D3DSIO_LRP || op == D3DSIO_POW || op == D3DSIO_DP2ADD)
+         alu += op == D3DSIO_POW ? 3 : 2;
+      else if (op == D3DSIO_NRM || op == D3DSIO_CRS || op == D3DSIO_M3x3)
+         alu += op == D3DSIO_CRS ? 2 : 3;
+      else if (op == D3DSIO_SINCOS)
+         alu += 8;
+      else if (op != D3DSIO_DCL && op != D3DSIO_DEF && op != D3DSIO_NOP)
+         alu++;
+      at += (*at & D3DSI_INSTLENGTH_MASK) >> D3DSI_INSTLENGTH_SHIFT;
+   }
+   if (pixel)
+      fprintf(stderr, "hw_host: a ps_2_0 of %u + %u instructions\n", alu, tex);
+   return !pixel || (alu <= 64 && tex <= 32);
+}
+
+static HRESULT made(const DWORD *code, const void *shader, HRESULT hr)
+{
+   if (SUCCEEDED(hr) && made9_n < sizeof(made9) / sizeof(made9[0]))
+   {
+      made9[made9_n].shader  = shader;
+      made9[made9_n++].model = (int)(*code >> 8 & 0xff);
+   }
+   return hr;
+}
+static int model_of(const void *shader)
+{
+   unsigned i = made9_n;
+   while (i--)
+      if (made9[i].shader == shader)
+         return made9[i].model;
+   return 0;
+}
+
+static HRESULT WINAPI caps9(IDirect3DDevice9 *d, D3DCAPS9 *caps)
+{
+   HRESULT hr = real9.GetDeviceCaps(d, caps);
+   if (sm2)
+   {
+      if (strcmp(sm2, "mixed"))
+         caps->VertexShaderVersion = D3DVS_VERSION(2, 0);
+      caps->PixelShaderVersion   = D3DPS_VERSION(2, 0);
+      caps->MaxVertexShaderConst = 256;
+      caps->DeclTypes           &= ~(DWORD)D3DDTCAPS_UBYTE4N;
+      caps->MaxVertexIndex       = 0xffff;
+      caps->MaxPrimitiveCount    = 0xffff;
+      caps->TextureCaps         |= D3DPTEXTURECAPS_POW2 | D3DPTEXTURECAPS_NONPOW2CONDITIONAL;
+   }
+   return hr;
+}
+static HRESULT WINAPI vs9(IDirect3DDevice9 *d, const DWORD *code, IDirect3DVertexShader9 **to)
+{
+   HRESULT hr;
+   if (sm2 && !fits_sm2(code, 0))
+      fault("a vertex shader a shader model 2 device does not take", 0);
+   hr = real9.CreateVertexShader(d, code, to);
+   return made(code, *to, hr);
+}
+static HRESULT WINAPI ps9(IDirect3DDevice9 *d, const DWORD *code, IDirect3DPixelShader9 **to)
+{
+   HRESULT hr;
+   if (sm2 && !fits_sm2(code, 1))
+      fault("a pixel shader a shader model 2 device does not take", 0);
+   hr = real9.CreatePixelShader(d, code, to);
+   return made(code, *to, hr);
+}
+static HRESULT WINAPI set_vs9(IDirect3DDevice9 *d, IDirect3DVertexShader9 *s)
+{
+   model_vs = model_of(s);
+   return real9.SetVertexShader(d, s);
+}
+static HRESULT WINAPI set_ps9(IDirect3DDevice9 *d, IDirect3DPixelShader9 *s)
+{
+   model_ps = model_of(s);
+   return real9.SetPixelShader(d, s);
+}
+static HRESULT WINAPI decl9(IDirect3DDevice9 *d, const D3DVERTEXELEMENT9 *e, IDirect3DVertexDeclaration9 **to)
+{
+   const D3DVERTEXELEMENT9 *at;
+   for (at = e; sm2 && at->Stream != 0xff; at++)
+      if (at->Type > D3DDECLTYPE_SHORT4)
+         fault("a vertex format a shader model 2 device may not have", at->Type);
+   return real9.CreateVertexDeclaration(d, e, to);
+}
+static HRESULT WINAPI ib9(IDirect3DDevice9 *d, UINT size, DWORD usage, D3DFORMAT fmt, D3DPOOL pool,
+      IDirect3DIndexBuffer9 **to, HANDLE *share)
+{
+   if (sm2 && fmt == D3DFMT_INDEX32)
+      fault("32-bit indices on a device without", 0);
+   return real9.CreateIndexBuffer(d, size, usage, fmt, pool, to, share);
+}
+static HRESULT WINAPI draw9(IDirect3DDevice9 *d, D3DPRIMITIVETYPE type, INT base, UINT lowest,
+      UINT nv, UINT first, UINT n)
+{
+   draws9++;
+   if (!model_vs || model_vs != model_ps)
+      fault("a draw with shaders of two models", model_vs << 4 | model_ps);
+   if (sm2)
+   {
+      IDirect3DBaseTexture9 *t = NULL;
+      D3DSURFACE_DESC sd;
+      DWORD u = 0, v = 0;
+      if (lowest + nv > 0xffff || n > 0xffff)
+         fault("a draw longer than the device takes", (long)n);
+      if (SUCCEEDED(IDirect3DDevice9_GetTexture(d, 0, &t)) && t)
+      {
+         IDirect3DDevice9_GetSamplerState(d, 0, D3DSAMP_ADDRESSU, &u);
+         IDirect3DDevice9_GetSamplerState(d, 0, D3DSAMP_ADDRESSV, &v);
+         IDirect3DTexture9_GetLevelDesc((IDirect3DTexture9 *)t, 0, &sd);
+         if ((u != D3DTADDRESS_CLAMP || v != D3DTADDRESS_CLAMP)
+               && ((sd.Width & (sd.Width - 1)) || (sd.Height & (sd.Height - 1))))
+            fault("a texture of odd size repeats", (long)(sd.Width << 16 | sd.Height));
+         IDirect3DBaseTexture9_Release(t);
+      }
+   }
+   return real9.DrawIndexedPrimitive(d, type, base, lowest, nv, first, n);
+}
+
+static void hold9(void)
+{
+   sm2 = getenv("HOST_D3D9_SM2");
+   real9 = held9 = *dev9->lpVtbl;
+   held9.GetDeviceCaps           = caps9;
+   held9.CreateVertexShader      = vs9;
+   held9.CreatePixelShader       = ps9;
+   held9.SetVertexShader         = set_vs9;
+   held9.SetPixelShader          = set_ps9;
+   held9.CreateVertexDeclaration = decl9;
+   held9.CreateIndexBuffer       = ib9;
+   held9.DrawIndexedPrimitive    = draw9;
+   dev9->lpVtbl = &held9;
+}
+
 static int start9(void)
 {
    D3DPRESENT_PARAMETERS pp;
@@ -72,6 +235,7 @@ static int start9(void)
       fault("no Direct3D 9 device", hr);
       return 0;
    }
+   hold9();
    iface9.interface_type      = RETRO_HW_RENDER_INTERFACE_D3D9;
    iface9.interface_version   = RETRO_HW_RENDER_INTERFACE_D3D9_VERSION;
    iface9.device              = dev9;
@@ -408,6 +572,8 @@ int host_d3d_stop(void)
       hr = ID3D11Device_GetDeviceRemovedReason(dev11);
    if (dev12)
       hr = ID3D12Device_GetDeviceRemovedReason(dev12);
+   if (dev9)
+      fprintf(stderr, "hw_host: Direct3D 9: %u draws\n", draws9);
    if (dev9)
       hr = IDirect3DDevice9_TestCooperativeLevel(dev9);
    if (FAILED(hr))

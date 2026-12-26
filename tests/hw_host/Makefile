@@ -588,16 +588,21 @@ check: all
 MINGW  ?= x86_64-w64-mingw32-gcc
 DLL    ?= ../../prboom_libretro.dll
 VKD3D  ?= .
-WINE   ?= env -i HOME="$$HOME" PATH="$$PATH" DISPLAY="$$DISPLAY" WINEPREFIX="$(abspath .)/check_wine" \
+WINE   ?= env -i HOME="$$HOME" PATH="$$PATH" DISPLAY="$$DISPLAY" XAUTHORITY="$$XAUTHORITY" WINEPREFIX="$(abspath .)/check_wine" \
 	WINEDEBUG=-all WINEDLLOVERRIDES="mscoree,mshtml=;d3d12,d3d12core=n,b" VK_ICD_FILENAMES=$(LVP)
 D3D_FRAMES ?= 1550
 D3D_DUMP   ?= 1260,1400,1540
-D3DS       ?= d3d9 d3d11 d3d12
-D3DWINE     = $(WINE) wine hw_host_d3d.exe $(DLL) $(IWAD) $(SAME)
+# d3d9sm2 is Direct3D 9 on a device of shader model 2, which the host makes
+# of Wine's and holds the core to (hw_host_d3d.c)
+D3DS       ?= d3d9 d3d9sm2 d3d11 d3d12
+# and its frames are held up against those of shader model 3, which were
+# against software's: a channel was 1 away at most, in 25 of 256000 pixels
+D3DSM2_ARGS ?= far=0 holes=0 solid=0 shade=0
+D3DWINE     = $(WINE) $$e wine hw_host_d3d.exe $(DLL) $(IWAD) $(SAME)
 D3DHOST     = $(D3DWINE) frames=$(D3D_FRAMES) dump=$(D3D_DUMP)
 # the light of a dim room and a colormap, which each renderer has a shader
 # of its own for
-D3DLIGHT    = $(WINE) wine hw_host_d3d.exe $(DLL)
+D3DLIGHT    = $(WINE) $$e wine hw_host_d3d.exe $(DLL)
 D3DDIM_ARGS  ?= check_dim.m3u frames=602 dump=420,600 solid=5 shade=75
 D3DCMAP_ARGS ?= check_cmap.m3u frames=802 dump=600,800 solid=40
 D3DLIGHTS_ARGS ?= check_lights.m3u frames=2032 dump=1890,2030 far=$(LIGHT_FAR)
@@ -611,7 +616,7 @@ hw_host_d3d.exe: hw_host.c hw_host_d3d.c hw_host_d3d.h
 
 check-d3d: hw_host_d3d.exe
 	@test -f $(IWAD) || { echo "no IWAD at $(IWAD); pass IWAD=<path>"; exit 2; }
-	@set -e; for f in d3d12.dll d3d12core.dll; do \
+	@set -e; e=; for f in d3d12.dll d3d12core.dll; do \
 	   [ $(VKD3D)/$$f -ef $$f ] || cp $(VKD3D)/$$f .; \
 	done; \
 	$(D3DHOST) out=check_dsw prboom-renderer=software >check_cmp.txt 2>check.log \
@@ -628,25 +633,30 @@ check-d3d: hw_host_d3d.exe
 	done; \
 	$(D3DLIGHT) $(IWAD) $(D3DHDR_ARGS) $(HDR) out=check_dhsw prboom-renderer=software >check_cmp.txt 2>check.log \
 	   || { cat check.log; echo "FAILED: software reference under Wine, HDR"; exit 1; }; \
-	for r in $(filter-out d3d9,$(D3DS)); do \
+	for r in $(filter-out d3d9%,$(D3DS)); do \
 	   $(D3DLIGHT) $(IWAD) $(D3DHDR_ARGS) $(HDR) out=check_dhcmp prboom-renderer=$$r misses=0 against=check_dhsw \
 	      bar=0 far=$(HDR_FAR) holes=16 solid=5 >check_cmp.txt 2>check.log \
 	      || { grep '^against' check_cmp.txt; cat check.log; echo "FAILED: $$r, HDR"; exit 1; }; \
 	   grep -c '^against' check_cmp.txt | grep -q '^2$$' || { cat check.log; echo "FAILED: $$r compared too few HDR frames"; exit 1; }; \
 	done; \
 	for r in $(D3DS); do \
-	   k="kept=$(STORE_KEPT)"; [ $$r = d3d9 ] && k=; \
-	   $(D3DHOST) out=check_dcmp prboom-renderer=$$r prboom-render_threads=4 \
+	   k="kept=$(STORE_KEPT)"; e=; d=$$r; \
+	   case $$r in d3d9) k=;; d3d9sm2) k=; e=HOST_D3D9_SM2=1; d=d3d9;; esac; \
+	   $(D3DHOST) out=check_dcmp prboom-renderer=$$d prboom-render_threads=4 \
 	      misses=0 against=check_dsw bar=0 far=5 holes=6 rows=40 drawn=160 $$k >check_cmp.txt 2>check.log \
 	      || { grep '^against' check_cmp.txt; cat check.log; echo "FAILED: $$r"; exit 1; }; \
 	   grep -c '^against' check_cmp.txt | grep -q '^3$$' || { cat check.log; echo "FAILED: $$r compared too few frames"; exit 1; }; \
+	   [ $$r != d3d9sm2 ] || grep -q 'shader model 2' check.log || { cat check.log; echo "FAILED: $$r is not of shader model 2"; exit 1; }; \
+	   [ $$r != d3d9 ] || grep -q 'shader model 3' check.log || { cat check.log; echo "FAILED: $$r is not of shader model 3"; exit 1; }; \
 	   grep 'renderer, ' check.log || true; grep '^against' check_cmp.txt; \
-	   $(D3DMELT) out=check_dmcmp prboom-renderer=$$r misses=0 against=check_dmsw bar=0 far=$(MELT_FAR) \
+	   $(D3DMELT) out=check_dmcmp prboom-renderer=$$d misses=0 against=check_dmsw bar=0 far=$(MELT_FAR) \
 	      >check_cmp.txt 2>check.log \
 	      || { grep '^against' check_cmp.txt; cat check.log; echo "FAILED: $$r, the melt"; exit 1; }; \
 	   for m in dim cmap lights glow; do \
 	      case $$m in dim) x="$(D3DDIM_ARGS)";; cmap) x="$(D3DCMAP_ARGS)";; glow) x="$(D3DGLOW_ARGS)";; *) x="$(D3DLIGHTS_ARGS)";; esac; \
-	      $(D3DLIGHT) $$x $(SAME) out=check_dicmp prboom-renderer=$$r misses=0 against=check_d$$m bar=0 \
+	      o=check_dicmp; a=check_d$$m; [ $$r = d3d9 ] && o=check_d9$$m; \
+	      [ $${r}+$(filter d3d9,$(D3DS)) = d3d9sm2+d3d9 ] && a=check_d9$$m && x="$$x $(D3DSM2_ARGS)"; \
+	      $(D3DLIGHT) $$x $(SAME) out=$$o prboom-renderer=$$d misses=0 against=$$a bar=0 \
 	         >check_cmp.txt 2>check.log \
 	         || { grep '^against' check_cmp.txt; cat check.log; echo "FAILED: $$r, $$m"; exit 1; }; \
 	   done; \

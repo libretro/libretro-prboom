@@ -1,9 +1,12 @@
 /*
  * hw_d3d9.c: the Direct3D 9 renderer, on the frontend's device.
  *
- * Shader model 3: the vertex and pixel shader are bytecode the tree
- * carries (src/hw/d3dbc, made by tools/hw_shaders/compile.sh), so the
- * frontend's D3DCompile is never asked and nothing is compiled.  The
+ * The vertex and pixel shaders are bytecode the tree carries, made by
+ * tools/hw_shaders/compile.sh, so the frontend's D3DCompile is never asked
+ * and nothing is compiled.  There is a set for shader model 3
+ * (src/hw/d3dbc) and one for shader model 2 (src/hw/d3dbc2), of the same
+ * sources; a device gets the one or the other whole (dx9_init), as
+ * Direct3D 9 does not draw with a pair of two models.  The
  * device is the frontend's and is used only between lock_context and
  * unlock_context, creating and releasing included; the frame is one of a
  * render target texture per sync index, handed over without a copy.
@@ -28,6 +31,10 @@
 #include "d3dbc/world_frag.h"
 #include "d3dbc/light_vert.h"
 #include "d3dbc/light4_frag.h"
+#include "d3dbc2/world_vert.h"
+#include "d3dbc2/world_frag.h"
+#include "d3dbc2/light_vert.h"
+#include "d3dbc2/light4_frag.h"
 
 #define DX9_SLOTS 8
 
@@ -56,6 +63,13 @@ static struct
    unsigned ntex, tex_cap;
    unsigned cap_v, cap_i;
    int in_frame;
+   int shader_model;       /* 3 or 2 */
+   /* a device that takes no 32-bit indices: the builder writes them into
+    * index_lent, and index_locked gets them as 16-bit ones */
+   int index_16bit;
+   unsigned run_indices;   /* the most of them a draw takes */
+   unsigned *index_lent;
+   WORD *index_locked;
 } dx;
 
 static int dx9_fetch(void)
@@ -73,8 +87,42 @@ static int dx9_fetch(void)
 #define DX9_LOCK()   dx.iface->lock_context(dx.iface->handle)
 #define DX9_UNLOCK() dx.iface->unlock_context(dx.iface->handle)
 
+/* Shader model 3 where both shaders and the vertex format are there, else
+ * 2, else 0.  A chip whose vertices the CPU does has vertex shader 3
+ * beside pixel shader 2: that is a device of model 2. */
+static int dx9_shader_model(const D3DCAPS9 *caps)
+{
+   if (     caps->VertexShaderVersion >= D3DVS_VERSION(3, 0)
+         && caps->PixelShaderVersion >= D3DPS_VERSION(3, 0)
+         && (caps->DeclTypes & D3DDTCAPS_UBYTE4N))
+      return 3;
+   if (     caps->VertexShaderVersion >= D3DVS_VERSION(2, 0)
+         && caps->PixelShaderVersion >= D3DPS_VERSION(2, 0))
+      return 2;
+   return 0;
+}
+
 static int dx9_init(void)
 {
+   /* what a model is made of: its light's sources take a register more
+    * with 2 (dx9_light_columns), and it reads bytes as D3DCOLOR, which
+    * there is no device without */
+   static const struct
+   {
+      const unsigned char *vs, *ps, *light_vs, *light_ps;
+   } code[2] =
+   {
+      { d3dbc2_world_vert, d3dbc2_world_frag, d3dbc2_light_vert, d3dbc2_light4_frag },
+      { d3dbc_world_vert,  d3dbc_world_frag,  d3dbc_light_vert,  d3dbc_light4_frag }
+   };
+   static const D3DVERTEXELEMENT9 elems2[5] =
+   {
+      { 0, 0,  D3DDECLTYPE_FLOAT3,   D3DDECLMETHOD_DEFAULT, D3DDECLUSAGE_TEXCOORD, 0 },
+      { 0, 12, D3DDECLTYPE_FLOAT2,   D3DDECLMETHOD_DEFAULT, D3DDECLUSAGE_TEXCOORD, 1 },
+      { 0, 20, D3DDECLTYPE_D3DCOLOR, D3DDECLMETHOD_DEFAULT, D3DDECLUSAGE_TEXCOORD, 2 },
+      { 0, 24, D3DDECLTYPE_D3DCOLOR, D3DDECLMETHOD_DEFAULT, D3DDECLUSAGE_TEXCOORD, 3 },
+      D3DDECL_END()
+   };
    static const D3DVERTEXELEMENT9 elems[5] =
    {
       { 0, 0,  D3DDECLTYPE_FLOAT3,  D3DDECLMETHOD_DEFAULT, D3DDECLUSAGE_TEXCOORD, 0 },
@@ -84,7 +132,7 @@ static int dx9_init(void)
       D3DDECL_END()
    };
    D3DCAPS9 caps;
-   int ok;
+   int ok, set;
 
    memset(&dx, 0, sizeof(dx));
    if (!dx9_fetch())
@@ -92,21 +140,26 @@ static int dx9_init(void)
    DX9_LOCK();
    memset(&caps, 0, sizeof(caps));
    IDirect3DDevice9_GetDeviceCaps(dx.dev, &caps);
-   ok = caps.VertexShaderVersion >= D3DVS_VERSION(3, 0)
-      && caps.PixelShaderVersion >= D3DPS_VERSION(3, 0)
-      && caps.MaxVertexIndex > 0xffff
-      && (caps.DeclTypes & D3DDTCAPS_UBYTE4N);
+   dx.shader_model = dx9_shader_model(&caps);
+   dx.index_16bit  = caps.MaxVertexIndex <= 0xffff;
+   dx.run_indices  = caps.MaxPrimitiveCount && caps.MaxPrimitiveCount < 0x100000
+      ? (unsigned)caps.MaxPrimitiveCount * 3u : 0x300000u;
+   /* the frame and the 2D layer are of any size */
+   ok = dx.shader_model && (!(caps.TextureCaps & D3DPTEXTURECAPS_POW2)
+         || (caps.TextureCaps & D3DPTEXTURECAPS_NONPOW2CONDITIONAL));
    if (!ok)
-      hw_log("prboom: the Direct3D 9 renderer needs shader model 3 and 32-bit indices\n");
+      hw_log("prboom: the Direct3D 9 renderer needs shader model 2 and textures of any size\n");
+   set = dx.shader_model == 3;
    ok = ok
-      && SUCCEEDED(IDirect3DDevice9_CreateVertexShader(dx.dev, (const DWORD *)(const void *)d3dbc_world_vert, &dx.vs))
-      && SUCCEEDED(IDirect3DDevice9_CreatePixelShader(dx.dev, (const DWORD *)(const void *)d3dbc_world_frag, &dx.ps))
-      && SUCCEEDED(IDirect3DDevice9_CreateVertexShader(dx.dev, (const DWORD *)(const void *)d3dbc_light_vert, &dx.light_vs))
-      && SUCCEEDED(IDirect3DDevice9_CreatePixelShader(dx.dev, (const DWORD *)(const void *)d3dbc_light4_frag, &dx.light_ps))
-      && SUCCEEDED(IDirect3DDevice9_CreateVertexDeclaration(dx.dev, elems, &dx.decl));
+      && SUCCEEDED(IDirect3DDevice9_CreateVertexShader(dx.dev, (const DWORD *)(const void *)code[set].vs, &dx.vs))
+      && SUCCEEDED(IDirect3DDevice9_CreatePixelShader(dx.dev, (const DWORD *)(const void *)code[set].ps, &dx.ps))
+      && SUCCEEDED(IDirect3DDevice9_CreateVertexShader(dx.dev, (const DWORD *)(const void *)code[set].light_vs, &dx.light_vs))
+      && SUCCEEDED(IDirect3DDevice9_CreatePixelShader(dx.dev, (const DWORD *)(const void *)code[set].light_ps, &dx.light_ps))
+      && SUCCEEDED(IDirect3DDevice9_CreateVertexDeclaration(dx.dev, set ? elems : elems2, &dx.decl));
    DX9_UNLOCK();
    if (ok)
-      hw_log("prboom: Direct3D 9 renderer\n");
+      hw_log("prboom: Direct3D 9 renderer, shader model %d%s\n", dx.shader_model,
+            dx.index_16bit ? ", 16-bit indices" : "");
    return ok;
 }
 
@@ -127,8 +180,10 @@ static void dx9_streams_free(void)
 {
    if (dx.vb) IDirect3DVertexBuffer9_Release(dx.vb);
    if (dx.ib) IDirect3DIndexBuffer9_Release(dx.ib);
+   free(dx.index_lent);
    dx.vb = NULL;
    dx.ib = NULL;
+   dx.index_lent = NULL;
 }
 
 static void dx9_stills_free(void)
@@ -262,8 +317,11 @@ static int dx9_set_capacity(unsigned nv, unsigned ni, unsigned ns)
    dx.cap_i = ni;
    ok = SUCCEEDED(IDirect3DDevice9_CreateVertexBuffer(dx.dev, nv * (UINT)sizeof(hw_vertex_t),
                D3DUSAGE_DYNAMIC | D3DUSAGE_WRITEONLY, 0, D3DPOOL_DEFAULT, &dx.vb, NULL))
-      && SUCCEEDED(IDirect3DDevice9_CreateIndexBuffer(dx.dev, ni * 4,
-               D3DUSAGE_DYNAMIC | D3DUSAGE_WRITEONLY, D3DFMT_INDEX32, D3DPOOL_DEFAULT, &dx.ib, NULL));
+      && SUCCEEDED(IDirect3DDevice9_CreateIndexBuffer(dx.dev, ni * (dx.index_16bit ? 2 : 4),
+               D3DUSAGE_DYNAMIC | D3DUSAGE_WRITEONLY, dx.index_16bit ? D3DFMT_INDEX16 : D3DFMT_INDEX32,
+               D3DPOOL_DEFAULT, &dx.ib, NULL));
+   if (ok && dx.index_16bit)
+      ok = (dx.index_lent = (unsigned *)malloc((size_t)ni * sizeof(unsigned))) != NULL;
    DX9_UNLOCK();
    return ok;
 }
@@ -273,7 +331,7 @@ static int dx9_frame_begin(unsigned width, unsigned height,
 {
    void *pv = NULL, *pi = NULL;
 
-   if (!dx9_fetch() || !dx.vb || !dx.ib)
+   if (!dx9_fetch() || !dx.vb || !dx.ib || (dx.index_16bit && !dx.index_lent))
       return 0;
    dx.cur = dx.iface->get_sync_index(dx.iface->handle) % DX9_SLOTS;
    /* not with the device held: the frontend needs it to finish */
@@ -310,7 +368,8 @@ static int dx9_frame_begin(unsigned width, unsigned height,
       goto fail;
    }
    *vertices = (hw_vertex_t *)pv;
-   *indices  = (unsigned *)pi;
+   *indices  = dx.index_16bit ? dx.index_lent : (unsigned *)pi;
+   dx.index_locked = (WORD *)pi;
    dx.in_frame = 1;
    return 1;
 fail:
@@ -334,6 +393,88 @@ static void dx9_set_state(int state)
          added ? D3DBLEND_ONE : D3DBLEND_INVSRCALPHA);
 }
 
+/* How many of n indices, whole triangles from the first, one draw with
+ * 16-bit ones takes: those that lie within 65535 vertices of each other,
+ * the first of which is its base. */
+static unsigned dx9_run(const unsigned *index, unsigned n, unsigned *base, unsigned *span)
+{
+   unsigned i, k, lo = index[0], hi = index[0];
+   if (n > dx.run_indices)
+      n = dx.run_indices;
+   for (i = 0; i + 3 <= n; i += 3)
+   {
+      unsigned l = lo, h = hi;
+      for (k = i; k < i + 3; k++)
+      {
+         if (index[k] < l) l = index[k];
+         if (index[k] > h) h = index[k];
+      }
+      if (h - l > 0xfffeu)
+         break;
+      lo = l;
+      hi = h;
+   }
+   *base = lo;
+   *span = i ? hi - lo + 1 : 0;
+   return i ? i : 3;     /* one that no 16 bits hold is left out */
+}
+
+/* the frame's indices, as the draws below take them */
+static void dx9_index_write(const hw_frame_t *f)
+{
+   unsigned i, k, at, n, base, span;
+   for (i = 0; i < f->num_batches; i++)
+   {
+      const hw_batch_t *b = &f->batches[i];
+      for (at = 0; at + 3 <= b->num_indices; at += n)
+      {
+         const unsigned *from = dx.index_lent + b->first_index + at;
+         WORD *to = dx.index_locked + b->first_index + at;
+         n = dx9_run(from, b->num_indices - at, &base, &span);
+         for (k = 0; span && k < n; k++)
+            to[k] = (WORD)(from[k] - base);
+      }
+   }
+}
+
+static void dx9_index_draw(const hw_batch_t *b)
+{
+   unsigned at, n, base, span;
+   for (at = 0; at + 3 <= b->num_indices; at += n)
+   {
+      n = dx9_run(dx.index_lent + b->first_index + at, b->num_indices - at, &base, &span);
+      if (span)
+         IDirect3DDevice9_DrawIndexedPrimitive(dx.dev, D3DPT_TRIANGLELIST, (INT)base, 0, span,
+               b->first_index + at, n / 3);
+   }
+}
+
+/* Four sources as light.frag has them for shader model 2 (COLUMNS): a
+ * register is one number of each, and what holds for the whole surface is
+ * worked out here and not at every pixel. */
+static void dx9_light_columns(const hw_source_t *src, float to[13][4])
+{
+   int i;
+   for (i = 0; i < 4; i++, src++)
+   {
+      float line = src->axis[3] < 1.0f ? src->axis[3] : 1.0f;
+      float flat = 2.0f - src->axis[3];
+      to[0][i]  = src->at[0];
+      to[1][i]  = src->at[1];
+      to[2][i]  = src->at[2];
+      to[3][i]  = src->axis[0];
+      to[4][i]  = src->axis[1];
+      to[5][i]  = src->axis[2];
+      to[6][i]  = flat < 0.0f ? 0.0f : flat > 1.0f ? 1.0f : flat;
+      to[7][i]  = src->at[3] * (1.0f - line);
+      to[8][i]  = src->at[3] * line;
+      to[9][i]  = src->hue[0];
+      to[10][i] = src->hue[1];
+      to[11][i] = src->hue[2];
+      to[12][i] = src->hue[3];
+   }
+}
+
 static void dx9_still_copy(int still, unsigned target)
 {
    IDirect3DSurface9 *from = NULL, *to = NULL;
@@ -354,10 +495,13 @@ static void dx9_frame_end(const hw_frame_t *f)
    unsigned i;
    int last_state = -1, last_view = -1, last_light = 0;
    unsigned last_tex = 0;
+   const UINT light_rows = dx.shader_model == 3 ? 12 : 13;
 
    if (!dx.in_frame)
       return;
    dx.in_frame = 0;
+   if (dx.index_16bit)
+      dx9_index_write(f);
    IDirect3DVertexBuffer9_Unlock(dx.vb);
    IDirect3DIndexBuffer9_Unlock(dx.ib);
 
@@ -415,7 +559,8 @@ static void dx9_frame_end(const hw_frame_t *f)
    IDirect3DDevice9_SetSamplerState(dx.dev, 1, D3DSAMP_ADDRESSV, D3DTADDRESS_CLAMP);
    /* vertex constants: c0-c3 the matrix by columns, c4 the light plane,
     * c5 half a pixel in clip space; pixel constant c0 the parameters.  For
-    * light the pixel's c0 to c11 are its sources and c12 the parameters */
+    * light the pixel's c0 to c11 are its sources and c12 the parameters;
+    * with shader model 2 the sources go up to c12, and c13 is those */
 
    for (i = 0; i < f->num_batches; i++)
    {
@@ -452,10 +597,17 @@ static void dx9_frame_end(const hw_frame_t *f)
          if (b->state == HW_ST_LIGHT)
          {
             const hw_light_t *l = &f->lights[b->light];
-            IDirect3DDevice9_SetPixelShaderConstantF(dx.dev, 0, l->src[0].at, 12);
+            if (dx.shader_model == 3)
+               IDirect3DDevice9_SetPixelShaderConstantF(dx.dev, 0, l->src[0].at, light_rows);
+            else
+            {
+               float columns[13][4];
+               dx9_light_columns(l->src, columns);
+               IDirect3DDevice9_SetPixelShaderConstantF(dx.dev, 0, columns[0], light_rows);
+            }
          }
          IDirect3DDevice9_SetVertexShaderConstantF(dx.dev, 5, hp, 1);
-         IDirect3DDevice9_SetPixelShaderConstantF(dx.dev, b->state == HW_ST_LIGHT ? 12 : 0, p, 1);
+         IDirect3DDevice9_SetPixelShaderConstantF(dx.dev, b->state == HW_ST_LIGHT ? light_rows : 0, p, 1);
          last_state = b->state;
          last_light = b->light;
          last_view  = b->view;
@@ -474,7 +626,9 @@ static void dx9_frame_end(const hw_frame_t *f)
          IDirect3DDevice9_SetSamplerState(dx.dev, 0, D3DSAMP_ADDRESSV, addr);
          last_tex = b->tex;
       }
-      if (last_tex)
+      if (last_tex && dx.index_16bit)
+         dx9_index_draw(b);
+      else if (last_tex)
          IDirect3DDevice9_DrawIndexedPrimitive(dx.dev, D3DPT_TRIANGLELIST, 0, 0, f->num_vertices,
                b->first_index, b->num_indices / 3);
    }

@@ -56,7 +56,12 @@ and nothing of Doom.
   `tools/hw_shaders/compile.sh` makes the SPIR-V, DXBC, DXIL, Direct3D 9,
   deko3d (DKSH) and Metal (AIR) bytecode the tree carries, and
   `tools/hw_shaders/check.sh` fails a tree whose bytecode is older than
-  its source. No HLSL and no Metal source is written into the tree, the
+  its source. Direct3D 9's is made twice, for shader model 3 (`d3dbc`)
+  and for 2 (`d3dbc2`), and a device gets one whole set by its
+  capabilities (`dx9_init`). Model 2 has 64 arithmetic instructions to a
+  pixel, no loop and no `textureLod`: `light.frag` takes 61 there, with
+  its four lights side by side in the constants (`COLUMNS`,
+  `dx9_light_columns`), so what is added to it has to be paid for. No HLSL and no Metal source is written into the tree, the
   core links no shader compiler, and `hw_gl.c`'s GLSL and ARB programs
   are kept equal to `world.vert`/`world.frag` by hand: a change to one is
   a change to all three. The AIR is made from the SPIR-V itself
@@ -228,7 +233,10 @@ and nothing of Doom.
   mingw-w64, and the Windows build. The Direct3D renderers run on Linux
   too: `make -C tests/hw_host check-d3d IWAD=... VKD3D=...` plays the
   demos with the Windows core under Wine, with vkd3d-proton for Direct3D
-  12, and holds each up against the software renderer. deko3d has no
+  12, and holds each up against the software renderer. Direct3D 9 runs
+  twice, the second time (`d3d9sm2`) on a device the host makes one of
+  shader model 2 with 16-bit indices, no UBYTE4N and textures of a power
+  of two where they repeat; anything it does not have is a fault. deko3d has no
   software driver: `make -C tests/hw_host check-deko3d IWAD=...`, with a
   core built with `HAVE_HW_DEKO3D=1 DEKO3D_HEADERS=tests/hw_host/deko3d`,
   runs the renderer on a stand-in for the library (`deko3d/dksim.h`) that

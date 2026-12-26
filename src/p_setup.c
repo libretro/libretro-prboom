@@ -3292,6 +3292,14 @@ void P_SetupLevel(int episode, int map, int playermask, skill_t skill)
 
    leveltime = 0; totallive = 0;
 
+   if (lumpnum < 0)
+   {
+      /* no such map, which is logged: nothing after it is one either */
+      level_setup_failed = TRUE;
+      P_DropMap();
+      return;
+   }
+
    // note: most of this ordering is important
 
    // killough 3/1/98: P_LoadBlockMap call moved down to below

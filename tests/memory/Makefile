@@ -38,7 +38,7 @@ check: memory_test
 	   $(O)/mod_cut.wad $(O)/mod_deep.wad $(O)/mod.pk3 $(O)/mod_stored.pk3
 	./memory_test $(CORE) same $(FRAMES) $(O)/xnod.wad $(O)/znod.wad
 	./memory_test $(CORE) same $(FRAMES) $(O)/room.wad $(O)/room_fill.wad
-	./memory_test $(CORE) fails $(O)/room_bad.wad
+	./memory_test $(CORE) fails $(O)/room_bad.wad $(O)/gone.wad
 	./memory_test $(CORE) again $(O)/names.wad $(O)/mod.wad $(O)/song.wad $(O)/iwad/straight.wad
 	./memory_test $(CORE) after $(O)/names.wad $(O)/names.wad $(O)/freedoom1.wad
 	./memory_test $(CORE) after $(O)/freedoom1.wad $(O)/names.wad

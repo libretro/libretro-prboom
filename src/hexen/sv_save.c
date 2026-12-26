@@ -994,6 +994,13 @@ void SV_MapTeleport(int map, int position)
   else
   {
     G_InitNew(gameskill, gameepisode, gamemap);
+    if (level_setup_failed)
+    {
+      /* there is no such map: G_DoLoadLevel went back to the title, and
+       * there is nothing for the players to arrive in */
+      hub_travel = FALSE;
+      return;
+    }
     P_MapStart();
 
     /* destroy the freshly spawned player mobjs; the real ones follow.  A map

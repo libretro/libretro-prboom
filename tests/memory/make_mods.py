@@ -248,6 +248,10 @@ def main():
                           + [(b'TITLEPIC', png(640, 400))]))
     save('room.wad', wad(b'PWAD', room(b'\0')))
     save('room_fill.wad', wad(b'PWAD', room(b'\xff')))
+    # its only episode starts on a map there is none of
+    save('gone.wad', wad(b'PWAD', [(b'UMAPINFO', b"""MAP E1M1 { episode = clear }
+MAP E9M9 { episode = "", "Gone", "g" }
+""")]))
     save('room_bad.wad', wad(b'PWAD', room(b'\0', 8, b'XGL9' + bytes(64))))
 
 

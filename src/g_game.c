@@ -884,7 +884,6 @@ static void G_DoLoadLevel (void)
      * node format we cannot decode).  Don't run or render it -- drop back
      * to the demo/title screen so the core stays responsive instead of
      * ticking and rendering a level with no player mobj or BSP. */
-    extern dbool level_setup_failed;
     if (level_setup_failed)
     {
       int i;

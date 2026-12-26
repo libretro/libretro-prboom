@@ -257,6 +257,8 @@ struct player_s;
 #define HW_Reset() ((void)0)
 #define HW_GrabStart(on) ((void)0)
 #define HW_WipeReady() 0
+#define HW_BlendPixel(pixel, r, g, b, a) 0
+#define HW_BlendRoom() ((void)0)
 #define HW_MapGround(h, color) ((void)0)
 #define HW_MapLine(x0, y0, x1, y1, color) ((void)0)
 #define HW_WipeHeld() 0
@@ -277,6 +279,11 @@ extern int hw_plain_frame;
 /* the first row of the software screen that the next view leaves alone:
  * what is over it there is what was */
 extern int hw_held_from;
+/* A colour (8 bits a channel) over a pixel of the software screen, a of 256
+ * of it, where the scene shows there or did before the last such one: 0
+ * where something solid is, which is for the caller to blend with. */
+int  HW_BlendPixel(void *pixel, int r, int g, int b, int a);
+void HW_BlendRoom(void);         /* a level's load: there may be some to come */
 void HW_KeyArea(int w, int h);   /* the upper left of the software screen shows the scene */
 /* The automap, under the 2D layer: its ground, of the first h rows, and
  * its lines, from pixel to pixel of the software screen. */

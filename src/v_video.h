@@ -212,22 +212,32 @@ uint64_t V_TallyEnd(void);
  * (FALSE), and come to the screen with V_DrawKept, with a new number each
  * time they are made. */
 #ifdef HAVE_HW_RENDER
-enum { V_LIST_OFF, V_LIST_ON, V_LIST_ASIDE, V_LIST_PLAY };
+enum { V_LIST_OFF, V_LIST_ON, V_LIST_ASIDE, V_LIST_PLAY, V_LIST_THROUGH };
 extern int v_list_mode;
 extern int v_listed;          /* the frame was: the rows it wrote are marked */
 extern unsigned v_list_frames, v_list_held;
 void V_ListBegin(void);
-void V_ListEnd(void);
+void V_ListEnd(int own);         /* the rows from own on are drawn on by others as well */
 void V_ListFlush(void);
 void V_ListForget(void);
 void V_ListAside(dbool on);
+/* What is drawn between these is drawn at once, on rows that nothing on the
+ * list is on. */
+void V_ListThrough(dbool on);
+/* A drawer of someone else's, and up to 7 numbers for it: 1 when it is on
+ * the list, to be called from there, where this says 0. */
+typedef void (*v_drawer_t)(const int *arg);
+int  V_ListCall(v_drawer_t drawer, const int *arg, int n);
 int  V_ListKey(int w, int h);  /* the upper left of the screen shows the scene */
 #else
 #define V_ListBegin() ((void)0)
-#define V_ListEnd() ((void)0)
+#define V_ListEnd(own) ((void)(own))
 #define V_ListFlush() ((void)0)
 #define V_ListForget() ((void)0)
 #define V_ListAside(on) ((void)0)
+#define V_ListThrough(on) ((void)0)
+#define V_ListCall(drawer, arg, n) 0
+typedef void (*v_drawer_t)(const int *arg);
 #define V_ListKey(w, h) 0
 #endif
 void V_DrawKept(const void *picture, unsigned serial);

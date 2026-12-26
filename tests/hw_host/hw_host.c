@@ -1355,6 +1355,56 @@ int main(int argc, char **argv)
       fclose(f);
       return 0;
    }
+   /* mkfade=<path>: writes a PWAD whose script fades the game's title in
+    * and out over the view, with a line of text that stays */
+   if (argc == 2 && !strncmp(argv[1], "mkfade=", 7))
+   {
+      enum { NUMBER = 3, SETFONT = 166, BEGIN = 85, STRING = 87, MORE = 159, OPTION = 160, END = 161 };
+      static const int code[] = {
+         SETFONT, 0, BEGIN, NUMBER, 2, STRING, MORE, NUMBER, 3, NUMBER, 5, NUMBER, 6,
+         NUMBER, 160 << 16, NUMBER, 80 << 16, NUMBER, 1 << 16, OPTION,
+         NUMBER, 4 << 16, NUMBER, 4 << 16, END,
+         SETFONT, 1, BEGIN, NUMBER, 2, STRING, MORE, NUMBER, 0, NUMBER, 6, NUMBER, 6,
+         NUMBER, 20 << 16, NUMBER, 30 << 16, NUMBER, 60 << 16, OPTION, END, 1 };
+      static const char text[] = "M_DOOM\0SMALLFONT\0STAY A WHILE";
+      static const char lib[]  = "FADEACS\n";
+      enum { WORDS = sizeof(code) / sizeof(code[0]) };
+      /* the code, one script, number 1 and open, and three strings */
+      int acs[2 + WORDS + 4 + 4], n = 2 + WORDS, at, i;
+      uint32_t v;
+      FILE *f = fopen(argv[1] + 7, "wb");
+      if (!f)
+         return 2;
+      memcpy(acs, "ACS", 4);
+      acs[1] = n * 4;
+      memcpy(acs + 2, code, sizeof(code));
+      acs[n++] = 1;
+      acs[n++] = 1001;
+      acs[n++] = 8;
+      acs[n++] = 0;
+      acs[n++] = 3;
+      at = (int)sizeof(acs);
+      acs[n++] = at;
+      acs[n++] = at + 7;
+      acs[n++] = at + 17;
+      fwrite("PWAD", 1, 4, f);
+      v = 2;                                   fwrite(&v, 4, 1, f);
+      v = 12 + sizeof(acs) + sizeof(text) + 8; fwrite(&v, 4, 1, f);
+      fwrite(acs, 1, sizeof(acs), f);
+      fwrite(text, 1, sizeof(text), f);
+      fwrite(lib, 1, 8, f);
+      for (i = 0; i < 2; i++)
+      {
+         char name[9] = "FADEACS";
+         v = i ? 12 + sizeof(acs) + sizeof(text) : 12; fwrite(&v, 4, 1, f);
+         v = i ? 8 : sizeof(acs) + sizeof(text);       fwrite(&v, 4, 1, f);
+         if (i)
+            strcpy(name, "LOADACS");
+         fwrite(name, 1, 8, f);
+      }
+      fclose(f);
+      return 0;
+   }
    /* mkvoxel=<path>: writes a PWAD with a voxel model, a striped box 16
     * by 12 by 40 with a hole through it, and a VOXELDEF that gives it to
     * the commoner monsters, pickups and lamps */

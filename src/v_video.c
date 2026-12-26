@@ -308,7 +308,8 @@ enum
 {
   V_OP_NONE,          /* the list is filled up with noughts to a round number */
   V_OP_KEY, V_OP_COPY, V_OP_BACK, V_OP_RAW, V_OP_RAWPART, V_OP_PATCH, V_OP_PATCHFS,
-  V_OP_IMAGE, V_OP_FULL, V_OP_FILL, V_OP_LINE, V_OP_BOX, V_OP_KEPT
+  V_OP_IMAGE, V_OP_FULL, V_OP_FILL, V_OP_LINE, V_OP_BOX, V_OP_KEPT,
+  V_OP_CALL
 };
 #define V_LIST_WORDS 65536
 static int      v_list[V_LIST_WORDS];
@@ -348,7 +349,13 @@ void V_ListAside(dbool on)
     v_list_mode = on ? V_LIST_ASIDE : V_LIST_ON;
 }
 
-void V_ListEnd(void)
+void V_ListThrough(dbool on)
+{
+  if (v_list_mode == (on ? V_LIST_ON : V_LIST_THROUGH))
+    v_list_mode = on ? V_LIST_THROUGH : V_LIST_ON;
+}
+
+void V_ListEnd(int own)
 {
   uint64_t sum;
   int i;
@@ -367,7 +374,13 @@ void V_ListEnd(void)
   if (sum == v_list_sum)
     v_list_held++;
   else
+  {
+    V_WatchRows();
     V_ListPlay();
+    /* what is on a row of theirs is not there for long */
+    if (v_rows_to >= own)
+      sum = 0;
+  }
   v_list_sum  = sum;
   v_list_mode = V_LIST_OFF;
   v_listed    = 1;
@@ -392,6 +405,30 @@ static int V_ListAdd(int op, int words, int a, int b, int c, int d, int e, int f
   return 1;
 }
 
+/* a function, as words */
+typedef union { v_drawer_t f; int w[sizeof(v_drawer_t) / sizeof(int)]; } v_call_t;
+#define V_CALL_WORDS ((int)(sizeof(v_drawer_t) / sizeof(int)))
+
+int V_ListCall(v_drawer_t drawer, const int *arg, int n)
+{
+  v_call_t call;
+  int *w;
+  if (v_list_mode != V_LIST_ON)
+    return 0;
+  if (v_list_n + 1 + V_CALL_WORDS + n + 3 > V_LIST_WORDS)
+  {
+    V_ListFlush();
+    return 0;
+  }
+  call.f = drawer;
+  w      = v_list + v_list_n;
+  *w++   = V_OP_CALL << 8 | (V_CALL_WORDS + n);
+  memcpy(w, call.w, sizeof(call.w));
+  memcpy(w + V_CALL_WORDS, arg, (size_t)n * sizeof(*arg));
+  v_list_n += 1 + V_CALL_WORDS + n;
+  return 1;
+}
+
 /* two numbers of 16 bits in a word */
 #define V_TWO(a, b)  ((int)((unsigned)(a) << 16 | ((unsigned)(b) & 0xffffu)))
 #define V_HIGH(w)    ((int)(w) >> 16)
@@ -411,7 +448,7 @@ void V_MarkRows(int y0, int y1)
   if (!hw_active)
     return;
 #ifdef HAVE_HW_RENDER
-  if (v_list_mode != V_LIST_PLAY)
+  if (v_list_mode != V_LIST_PLAY && v_list_mode != V_LIST_THROUGH)
   {
     /* what is drawn aside is not on the screen; anyone else writes to it
      * now, over what is on the list so far */
@@ -2170,6 +2207,13 @@ static void V_ListPlay(void)
         at.w[1] = w[1];
         V_DrawKept(at.p, (unsigned)w[2]);
         break;
+      case V_OP_CALL:
+      {
+        v_call_t call;
+        memcpy(call.w, w, sizeof(call.w));
+        call.f(w + V_CALL_WORDS);
+        break;
+      }
       default:
         break;
     }

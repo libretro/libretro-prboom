@@ -130,6 +130,12 @@ UI_HELD   ?= 80
 MAP_ARGS  ?= frames=500 dump=315,345,375,405,455,495 \
 	press=3@100,8@140,8@180,8@220,2@300,4@310+20,5@332+40,4@374+20,6@396+20,7@418+40,6@460+20,4@482+8,5@492+8
 MAP_HELD  ?= 90
+# a script's picture that fades in and out over the view, and its text that
+# stays: the picture was blended with the black under the 2D layer's holes,
+# and had 70 solid blocks unlike software's, now 0; and with either up every
+# row of the layer was drawn and compared each frame.
+FADE_ARGS ?= frames=600 dump=270,300,340,400,480 press=3@100,8@140,8@180,8@220 prboom-resolution=640x400
+FADE_HELD ?= 60
 MAP_ROWS  ?= 20
 # a stretch of the demo with pickups and hits in it: the flashes are a
 # tint the renderer draws, so the status bar is not drawn and sent again
@@ -564,6 +570,17 @@ check: all
 	      prboom-renderer=$$r misses=0 held=$(MAP_HELD) rows=$(MAP_ROWS) against=check_uisw bar=0 far=1 2>check.log >check_ui.txt \
 	      || { grep '^against' check_ui.txt; cat check.log; echo "FAILED: $$r with a moving automap"; exit 1; }; \
 	done; \
+	./hw_host mkfade=check_fade.wad; printf '%s\n%s\n' "$(abspath $(IWAD))" check_fade.wad > check_fade.m3u; \
+	for c in "24bits (truecolor)" 16bits; do \
+	   ./hw_host $(CORE) check_fade.m3u $(FADE_ARGS) "prboom-color_format=$$c" out=check_uisw \
+	      prboom-renderer=software >/dev/null 2>check.log \
+	      || { cat check.log; echo "FAILED: software reference for a fading picture, $$c"; exit 1; }; \
+	   for r in gl1 arb2 es2 es3 es31 vulkan; do \
+	      VK_ICD_FILENAMES=$(LVP) ./hw_host $(CORE) check_fade.m3u $(FADE_ARGS) "prboom-color_format=$$c" out=check_ui \
+	         prboom-renderer=$$r misses=0 held=$(FADE_HELD) against=check_uisw bar=0 far=2 holes=8 solid=5 2>check.log >check_ui.txt \
+	         || { grep '^against' check_ui.txt; cat check.log; echo "FAILED: $$r with a fading picture, $$c"; exit 1; }; \
+	   done; \
+	done; \
 	./hw_host $(CORE) $(IWAD) $(HDR_ARGS) out=check_hsw $(HDR) \
 	   prboom-renderer=software >check_hsw.txt 2>check.log \
 	   || { cat check.log; echo "FAILED: software reference, HDR"; exit 1; }; \
@@ -944,11 +961,11 @@ clean:
 	   check_sink.wad check_sink.m3u check_dim.wad check_dim.m3u \
 	   check_invuln.wad check_invuln.m3u check_cmap.wad check_cmap.m3u check_hz.m3u check_hz.state \
 	   check_lights.wad check_lights.m3u check_glow.wad check_glow.m3u \
-	   check_vox.wad check_vox.m3u check_portal.wad check_portal.m3u check_slope.wad check_slope.m3u \
+	   check_fade.wad check_fade.m3u check_vox.wad check_vox.m3u check_portal.wad check_portal.m3u check_slope.wad check_slope.m3u \
 	   check_slab.wad check_slab.m3u check_water.wad check_water.m3u \
 	   check_crowd.wad check_crowd.m3u check_horde.m3u check_black.wad check_black.m3u check_black.prboom.cfg check_yard.wad check_yard.m3u check_court.wad check_court.m3u check_court2.wad check_court2.m3u check_field.wad check_field.m3u check_open.wad check_open.m3u check_open2.wad check_open2.m3u \
 	   check_portals.wad check_portals.m3u \
 	   check_horizon.wad check_horizon.m3u
-	rm -rf check_wine check_sink check_dim check_invuln check_cmap check_hz check_nopnames check_lights check_glow check_vox check_portal check_horizon check_slope check_slab check_water check_crowd check_yard check_court check_court2 check_field check_open check_open2 check_portals
+	rm -rf check_wine check_fade check_sink check_dim check_invuln check_cmap check_hz check_nopnames check_lights check_glow check_vox check_portal check_horizon check_slope check_slab check_water check_crowd check_yard check_court check_court2 check_field check_open check_open2 check_portals
 
 .PHONY: all check check-d3d check-deko3d check-deko3d-san check-metal check-metal-san check-metal-mac clean

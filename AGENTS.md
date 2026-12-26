@@ -136,7 +136,14 @@ and nothing of Doom.
   is on the list and the rest of the frame as it comes; and a picture kept
   in memory of its own is drawn inside `V_ListAside` and shown with
   `V_DrawKept`, with a new number when it is made again. `held=` in the
-  lane counts.
+  lane counts. A drawer outside `v_video.c` goes on it as a function and its
+  numbers (`V_ListCall`), as those of a script's messages do. On plain play
+  the HUD is on the list and the status bar goes through it
+  (`V_ListThrough`), as it has rows of its own.
+  What is half over the scene goes through `HW_BlendPixel`: the software
+  screen has a colour where the scene shows and nothing to blend with there,
+  so how solid such a pixel is is kept beside it (`overlay_cover`, made at
+  the load of a level with scripts) and is its texel's alpha.
   The automap's ground and lines are not on it: they are the renderer's,
   drawn anew each frame as quads under the 2D layer (`HW_MapGround`,
   `HW_MapLine`), whose rows there show the scene (`V_ListKey`). A line

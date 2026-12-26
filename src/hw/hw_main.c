@@ -247,8 +247,35 @@ static int hw_set_capacity(unsigned nv, unsigned nstore)
    return prim_store && prim_sorted && prim_merge && batches;
 }
 
+/* What is half over the scene, by pixel of the software screen: how solid,
+ * and the colour the pixel had for it.  With another there now something
+ * else was drawn since, and that is solid. */
+static uint32_t *overlay_cover;
+static int cover_wanted;
+static unsigned char cover_row[MAX_SCREENHEIGHT + 1];    /* there are some on the row */
+static unsigned char cover_look[MAX_SCREENHEIGHT + 1];   /* its texels are to be made again */
+
+static void hw_cover_make(void)
+{
+   free(overlay_cover);
+   overlay_cover = NULL;
+   memset(cover_row, 0, sizeof(cover_row));
+   if (cover_wanted && overlay_w && overlay_h)
+      overlay_cover = (uint32_t *)calloc((size_t)overlay_w * overlay_h, sizeof(uint32_t));
+}
+
+void HW_BlendRoom(void)
+{
+   if (cover_wanted)
+      return;
+   cover_wanted = 1;
+   hw_cover_make();
+}
+
 static void hw_overlay_free(void)
 {
+   free(overlay_cover);
+   overlay_cover = NULL;
    free(overlay_rgba);
    free(overlay_held);
    overlay_held = NULL;
@@ -689,6 +716,13 @@ static void hw_key_row(int y, int w)
       for (x = 0; x < MAX_SCREENWIDTH; x++)
          key[x] = key_bytes == 2 ? HW_KEY16 << 16 | HW_KEY16 : HW_KEY32;
    }
+   if (cover_row[y])
+   {
+      cover_row[y]  = 0;
+      cover_look[y] = 1;
+      if (overlay_cover)
+         memset(overlay_cover + (size_t)y * overlay_w, 0, overlay_w * sizeof(uint32_t));
+   }
    overlay_unkeyed[y] = 0;
    v_row_marks[y]     = 1;
    memcpy(screens[0].data + (size_t)y * SCREENPITCH, key, (size_t)w * key_bytes);
@@ -1114,7 +1148,7 @@ static void hw_overlay_tables(void)
 /* One row of the software screen into its row of the texture, in one
  * pass: the key becomes "see the scene", and the texels are compared
  * with what the row held as they are written over it. */
-static unsigned hw_overlay_row(uint32_t *d, const void *src, unsigned w)
+static unsigned hw_overlay_row(uint32_t *d, const void *src, unsigned w, const uint32_t *cover)
 {
    const uint32_t opaque = HW_TEXEL(0, 0, 0, 255);
    uint32_t drawn = 0, diff = 0;
@@ -1126,6 +1160,8 @@ static unsigned hw_overlay_row(uint32_t *d, const void *src, unsigned w)
       {
          unsigned p = s[x];
          uint32_t a = p == HW_KEY16 ? 0 : opaque;
+         if (cover && cover[x] && (cover[x] & 0xffffffu) == p)
+            a = HW_TEXEL(0, 0, 0, cover[x] >> 24);
          uint32_t t = overlay_r5[(p >> 11) & 31] | overlay_g6[(p >> 5) & 63]
             | overlay_b5[p & 31] | a;
          drawn |= a;
@@ -1140,6 +1176,8 @@ static unsigned hw_overlay_row(uint32_t *d, const void *src, unsigned w)
       {
          uint32_t p = s[x] & 0x00ffffffu;
          uint32_t a = p == HW_KEY32 ? 0 : opaque;
+         if (cover && cover[x] && (cover[x] & 0xffffffu) == p)
+            a = HW_TEXEL(0, 0, 0, cover[x] >> 24);
          uint32_t t = HW_TEXEL((p >> 16) & 255, (p >> 8) & 255, p & 255, 0) | a;
          drawn |= a;
          diff  |= t ^ d[x];
@@ -1158,8 +1196,11 @@ static unsigned hw_overlay_look(unsigned y, const unsigned char *src)
    unsigned char *held = overlay_held + (size_t)y * bytes;
    uint32_t *d = overlay_rgba + (size_t)y * overlay_w;
    size_t lo = 0, hi = bytes;
+   const uint32_t *cover = cover_row[y] && overlay_cover ? overlay_cover + (size_t)y * overlay_w : NULL;
    unsigned x, got;
-   if (overlay_row[y])
+   if (cover_look[y])
+      cover_look[y] = 0;
+   else if (overlay_row[y])
    {
       if (!memcmp(held, src, bytes))
          return overlay_row[y] & HW_ROW_DRAWN;
@@ -1171,11 +1212,63 @@ static unsigned hw_overlay_look(unsigned y, const unsigned char *src)
    }
    memcpy(held + lo, src + lo, hi - lo);
    x   = (unsigned)(lo / overlay_bytes);
-   got = hw_overlay_row(d + x, src + lo, (unsigned)((hi - lo) / overlay_bytes));
+   got = hw_overlay_row(d + x, src + lo, (unsigned)((hi - lo) / overlay_bytes),
+         cover ? cover + x : NULL);
    if (!(got & HW_ROW_DRAWN) && hi - lo < bytes)
-      got |= hw_overlay_row(d, src, overlay_w) & HW_ROW_DRAWN;
+      got |= hw_overlay_row(d, src, overlay_w, cover) & HW_ROW_DRAWN;
    overlay_row[y] = (unsigned char)(HW_ROW_HELD | (got & HW_ROW_DRAWN));
    return got;
+}
+
+int HW_BlendPixel(void *pixel, int r, int g, int b, int a)
+{
+   size_t at  = (size_t)((unsigned char *)pixel - (unsigned char *)screens[0].data);
+   unsigned y = (unsigned)(at / SCREENPITCH);
+   unsigned x = (unsigned)(at % SCREENPITCH) / (unsigned)vid_pixelbytes;
+   int under = 0, solid;           /* of 256 */
+   uint32_t p, *cover;
+   if (!overlay_cover || overlay_bytes != (unsigned)vid_pixelbytes || x >= overlay_w || y >= overlay_h
+         || y >= MAX_SCREENHEIGHT)
+      return 0;
+   cover = overlay_cover + (size_t)y * overlay_w + x;
+   p     = vid_pixelbytes == 2 ? *(unsigned short *)pixel : *(unsigned int *)pixel & 0xffffffu;
+   if (p != (vid_pixelbytes == 2 ? HW_KEY16 : HW_KEY32))
+   {
+      if (!*cover || (*cover & 0xffffffu) != p)
+         return 0;
+      under = (int)(*cover >> 24) + 1;
+   }
+   if (a > 256)
+      a = 256;
+   under = under * (256 - a) >> 8;         /* what is left of it to see */
+   solid = a + under;
+   if (solid <= 0)
+      return 1;
+   if (under)
+   {
+      int pr = vid_pixelbytes == 2 ? (int)(p >> 11 & 31) * 255 / 31 : (int)(p >> 16 & 255);
+      int pg = vid_pixelbytes == 2 ? (int)(p >> 5 & 63) * 255 / 63 : (int)(p >> 8 & 255);
+      int pb = vid_pixelbytes == 2 ? (int)(p & 31) * 255 / 31 : (int)(p & 255);
+      r = (r * a + pr * under) / solid;
+      g = (g * a + pg * under) / solid;
+      b = (b * a + pb * under) / solid;
+   }
+   if (vid_pixelbytes == 2)
+   {
+      p = (uint32_t)(r >> 3) << 11 | (uint32_t)(g >> 2) << 5 | (uint32_t)(b >> 3);
+      p = p == HW_KEY16 ? 0 : p;
+      *(unsigned short *)pixel = (unsigned short)p;
+   }
+   else
+   {
+      p = (uint32_t)r << 16 | (uint32_t)g << 8 | (uint32_t)b;
+      p = p == HW_KEY32 ? p ^ 1u : p;
+      *(unsigned int *)pixel = p;
+   }
+   *cover        = solid >= 255 ? 0 : (uint32_t)solid << 24 | p;
+   cover_row[y]  = 1;
+   cover_look[y] = 1;
+   return 1;
 }
 
 /* The software screen as a texture.  Only the rows written since the last
@@ -1196,6 +1289,7 @@ static void hw_overlay_update(const void *screen, unsigned w, unsigned h, unsign
       memset(overlay_row, 0, sizeof(overlay_row));
       overlay_w = w;
       overlay_h = h;
+      hw_cover_make();
       overlay_tex = overlay_rgba && overlay_held
          ? hw_be->tex_create(w, h, (const unsigned char *)overlay_rgba, 0) : 0;
       memset(overlay_unkeyed, 1, sizeof(overlay_unkeyed));

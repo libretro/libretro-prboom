@@ -48,6 +48,7 @@
 #include "hexen/p_spec_hexen.h"
 #include "hu_lib.h"
 #include "hu_stuff.h"
+#include "hw/hw_rhi.h"
 #include "p_zacs.h"
 #include "u_png.h"
 
@@ -1295,6 +1296,7 @@ dbool Z_ACSLoadBehavior(int lump)
   }
 
   zacs_running = Z_Calloc(zacs_numscripts, 1, PU_LEVEL, 0);
+  HW_BlendRoom();                 /* they may fade a picture over the view */
   lprintf(LO_INFO, "Z_ACSLoadBehavior: %d scripts, %d strings, "
           "%d functions, %d map arrays (%s)\n",
           zacs_numscripts, zacs_numstrings, zacs_numfuncs,
@@ -2098,13 +2100,13 @@ static void zacs_fon2_blit(const zacs_fon2_t *f, int gi, int dx, int dy,
     return;
   gp = f->pix + f->goff[gi];
   surf = (uint8_t *)screens[0].data;
-  V_MarkAll();   /* written directly: the hardware renderers re-read it all */
   sx_step = (gw << 16) / dw;
   sy_step = (f->height << 16) / dh;
   x0 = dx < 0 ? 0 : dx;
   y0 = dy < 0 ? 0 : dy;
   x1 = dx + dw; if (x1 > SCREENWIDTH)  x1 = SCREENWIDTH;
   y1 = dy + dh; if (y1 > SCREENHEIGHT) y1 = SCREENHEIGHT;
+  V_MarkRows(y0, y1 - 1);       /* written directly: the hardware renderers read them again */
   for (oy = y0; oy < y1; oy++)
   {
     int srcy = ((oy - dy) * sy_step) >> 16;
@@ -2909,13 +2911,13 @@ static void zacs_blit_scaled_indexed(int lump, int dx, int dy, int dw, int dh,
     return;
   }
   surf = (uint8_t *)screens[0].data;
-  V_MarkAll();   /* written directly: the hardware renderers re-read it all */
   sx_step = (sw << 16) / dw;
   sy_step = (sh << 16) / dh;
   x0 = dx < 0 ? 0 : dx;
   y0 = dy < 0 ? 0 : dy;
   x1 = dx + dw; if (x1 > SCREENWIDTH)  x1 = SCREENWIDTH;
   y1 = dy + dh; if (y1 > SCREENHEIGHT) y1 = SCREENHEIGHT;
+  V_MarkRows(y0, y1 - 1);       /* written directly: the hardware renderers read them again */
   sx_start = (x0 - dx) * sx_step;
 
   for (oy = y0; oy < y1; oy++)
@@ -2947,6 +2949,9 @@ static void zacs_blit_scaled_indexed(int lump, int dx, int dy, int dw, int dh,
          * no expand/narrow step. */
         uint32_t *rowTC = (uint32_t *)row;
         uint32_t sp = VID_PALTC((unsigned char)idx, VID_NUMCOLORWEIGHTS - 1);
+        if (hw_active && alpha < 256
+            && HW_BlendPixel(rowTC + ox, (sp >> 16) & 255, (sp >> 8) & 255, sp & 255, alpha))
+          continue;
         rowTC[ox] = (alpha >= 256) ? sp
                                    : zacs_tc_mix(sp, rowTC[ox], alpha);
       }
@@ -2956,7 +2961,8 @@ static void zacs_blit_scaled_indexed(int lump, int dx, int dy, int dw, int dh,
         uint16_t s = VID_PAL16((unsigned char)idx, VID_NUMCOLORWEIGHTS - 1);
         if (alpha >= 256)
           row16[ox] = s;
-        else
+        else if (!hw_active || !HW_BlendPixel(row16 + ox, ((s >> 11) & 31) * 255 / 31,
+                   ((s >> 5) & 63) * 255 / 63, (s & 31) * 255 / 31, alpha))
         {
           uint16_t d = row16[ox];
           int sr = (s >> 11) & 0x1f, sg = (s >> 5) & 0x3f, sb = s & 0x1f;
@@ -2998,13 +3004,13 @@ static void zacs_blit_glyph_scaled(int lump, int dx, int dy, int dw, int dh,
     return;
   }
   surf = (uint8_t *)screens[0].data;
-  V_MarkAll();   /* written directly: the hardware renderers re-read it all */
   sx_step = (sw << 16) / dw;
   sy_step = (sh << 16) / dh;
   x0 = dx < 0 ? 0 : dx;
   y0 = dy < 0 ? 0 : dy;
   x1 = dx + dw; if (x1 > SCREENWIDTH)  x1 = SCREENWIDTH;
   y1 = dy + dh; if (y1 > SCREENHEIGHT) y1 = SCREENHEIGHT;
+  V_MarkRows(y0, y1 - 1);       /* written directly: the hardware renderers read them again */
   sx_start = (x0 - dx) * sx_step;
 
   for (oy = y0; oy < y1; oy++)
@@ -3206,6 +3212,9 @@ static void zacs_composite_tailTC(uint32_t *row, const unsigned *srow,
     a = (a * alpha) >> 8;
     if (a <= 0)
       continue;
+    if (hw_active && HW_BlendPixel(row + ox, (int)(p & 0xff), (int)((p >> 8) & 0xff),
+          (int)((p >> 16) & 0xff), a))
+      continue;
     row[ox] = zacs_tc_over(row[ox], (int)(p & 0xff),
                            (int)((p >> 8) & 0xff),
                            (int)((p >> 16) & 0xff), a);
@@ -3223,6 +3232,9 @@ static void zacs_composite_tail(uint16_t *row, const unsigned *srow,
       continue;
     a = (a * alpha) >> 8;
     if (a <= 0)
+      continue;
+    if (hw_active && HW_BlendPixel(row + ox, (int)(p & 0xff), (int)((p >> 8) & 0xff),
+          (int)((p >> 16) & 0xff), a))
       continue;
     {
       int sr = (int)(p & 0xff);
@@ -3250,12 +3262,13 @@ static void zacs_composite_tail(uint16_t *row, const unsigned *srow,
 static void zacs_composite_scaled(const zacs_scaled_t *sc, int dx, int dy,
                                   int alpha)
 {
-  uint8_t *surf = (V_MarkAll(), (uint8_t *)screens[0].data);
+  uint8_t *surf = (uint8_t *)screens[0].data;
   const int tc = VID_TRUECOLOR;
   int oy, y0, y1;
   if (sc->empty || alpha <= 0)
     return;
   y0 = sc->by0; y1 = sc->by1;
+  V_MarkRows(dy + y0, dy + y1 - 1);
   for (oy = y0; oy < y1; oy++)
   {
     int dyy = dy + oy;
@@ -3277,7 +3290,7 @@ static void zacs_composite_scaled(const zacs_scaled_t *sc, int dx, int dy,
      * Truecolor takes the scalar TC tail for the whole span: this is a HUD
      * overlay composited over a small bounding box once per tic, not a
      * per-frame hot path, so it is not worth a second vector kernel. */
-    if (!tc)
+    if (!tc && !hw_active)
     for (; ox + 8 <= x1; ox += 8)
     {
       ZACS_ALIGN16 uint32_t sp[8];
@@ -3373,6 +3386,7 @@ static void zacs_composite_scaled(const zacs_scaled_t *sc, int dx, int dy,
   }
 }
 
+static void zacs_call_scaled(const int *arg);
 static void zacs_blit_scaled(int lump, int dx, int dy, int dw, int dh,
                              int alpha)
 {
@@ -3380,7 +3394,11 @@ static void zacs_blit_scaled(int lump, int dx, int dy, int dw, int dh,
   int aw = 0, ah = 0;
   int slot;
   zacs_scaled_t *sc;
+  int arg[6];
   if (lump < 0 || dw <= 0 || dh <= 0 || alpha <= 0)
+    return;
+  arg[0] = lump; arg[1] = dx; arg[2] = dy; arg[3] = dw; arg[4] = dh; arg[5] = alpha;
+  if (V_ListCall(zacs_call_scaled, arg, 6))
     return;
 
   argb = U_PNGCacheRGBA(lump, &aw, &ah);
@@ -3411,13 +3429,13 @@ static void zacs_blit_scaled(int lump, int dx, int dy, int dw, int dh,
   int ox, oy, x0, x1, y0, y1;
   int sx_step, sy_step, sx_start;
   surf    = (uint8_t *)screens[0].data;
-  V_MarkAll();
   sx_step = (aw << 16) / dw;
   sy_step = (ah << 16) / dh;
   x0 = dx < 0 ? 0 : dx;
   y0 = dy < 0 ? 0 : dy;
   x1 = dx + dw; if (x1 > SCREENWIDTH)  x1 = SCREENWIDTH;
   y1 = dy + dh; if (y1 > SCREENHEIGHT) y1 = SCREENHEIGHT;
+  V_MarkRows(y0, y1 - 1);       /* written directly: the hardware renderers read them again */
   sx_start = (x0 - dx) * sx_step;
 
   for (oy = y0; oy < y1; oy++)
@@ -3435,7 +3453,7 @@ static void zacs_blit_scaled(int lump, int dx, int dy, int dw, int dh,
      * fold the fade into each texel's alpha scalar, then run the 8-bit channel
      * LERP and 565 pack in vector lanes.  Bit-identical to the scalar tail.
      * Truecolor uses the scalar path (uncached fallback, rarely reached). */
-    if (!tc)
+    if (!tc && !hw_active)
     for (; ox + 8 <= x1; ox += 8)
     {
       ZACS_ALIGN16 uint32_t sp[8];
@@ -3535,6 +3553,9 @@ static void zacs_blit_scaled(int lump, int dx, int dy, int dw, int dh,
       a = (a * alpha) >> 8;
       if (a <= 0)
         continue;
+      if (hw_active && HW_BlendPixel(row + (size_t)ox * vid_pixelbytes, (int)(p & 0xff),
+            (int)((p >> 8) & 0xff), (int)((p >> 16) & 0xff), a))
+        continue;
       if (tc)
       {
         uint32_t *rowTC = (uint32_t *)row;
@@ -3564,6 +3585,33 @@ static void zacs_blit_scaled(int lump, int dx, int dy, int dw, int dh,
     }
   }
   }
+}
+
+/* The three above from the 2D layer's list, and a glyph onto it: the colours
+ * go there as the number of their table, for a table stays where it is. */
+static void zacs_call_scaled(const int *arg)
+{
+  zacs_blit_scaled(arg[0], arg[1], arg[2], arg[3], arg[4], arg[5]);
+}
+
+static void zacs_call_fon2(const int *arg)
+{
+  zacs_fon2_blit(zacs_fon2_get(arg[0]), arg[1], arg[2], arg[3], arg[4], arg[5],
+                 arg[6] < 0 ? NULL : colrngs[arg[6]]);
+}
+
+static void zacs_call_glyph(const int *arg)
+{
+  zacs_blit_glyph_scaled(arg[0], arg[2], arg[3], arg[4], arg[5],
+                         arg[6] < 0 ? NULL : colrngs[arg[6]]);
+}
+
+static void zacs_glyph(v_drawer_t draw, int lump, int glyph, int x, int y, int w, int h, int cm)
+{
+  int arg[7];
+  arg[0] = lump; arg[1] = glyph; arg[2] = x; arg[3] = y; arg[4] = w; arg[5] = h; arg[6] = cm;
+  if (!V_ListCall(draw, arg, 7))
+    draw(arg);
 }
 
 /* Current fade alpha (0..256) for a hud message, from its fade ramps. */
@@ -3664,7 +3712,7 @@ void Z_ACSHudDrawer(void)
       const char *src = m->text;
       char buf[ZACS_PRINTBUF];
       int cm = m->color;
-      const uint8_t *trans;
+      int trans;                      /* a colour's table, -1 for none */
       /* box-to-screen scale in 16.16 */
       long long fx = ((long long)SCREENWIDTH  << 16) / (hw > 0 ? hw : 320);
       long long fy = ((long long)SCREENHEIGHT << 16) / (hh > 0 ? hh : 200);
@@ -3675,18 +3723,18 @@ void Z_ACSHudDrawer(void)
       /* If the message's font is a FON2 bitmap font, draw case-preserving
        * glyphs from it; otherwise fall back to the stock upper-case hu_font. */
       const zacs_fon2_t *f2 = zacs_fon2_for(m->font);
-      const uint8_t *base_trans;
+      int base_trans;
       /* CR_LIMIT is the "untranslated" sentinel from zacs_zdoom_color: leave
        * the glyphs in the font's own colours (the name / SPEAKING labels rely
        * on the font's native red).  Any other in-range value recolours through
        * its translation table. */
       if (cm == CR_LIMIT)
-        trans = NULL;
+        trans = -1;
       else
       {
         if (cm < 0 || cm >= CR_LIMIT)
           cm = CR_DEFAULT;
-        trans = colrngs[cm];
+        trans = cm;
       }
       base_trans = trans;             /* restored by a "\c-" reset escape */
       /* typewriter reveal: only show the first (age/typeon)+1 characters */
@@ -3711,8 +3759,8 @@ void Z_ACSHudDrawer(void)
         {
           int e = zacs_color_escape((unsigned char)t[2]);
           if (e == -2)        trans = base_trans;
-          else if (e == CR_LIMIT) trans = NULL;
-          else                trans = colrngs[e];
+          else if (e == CR_LIMIT) trans = -1;
+          else                trans = e;
           t += 2;
           continue;
         }
@@ -3735,7 +3783,7 @@ void Z_ACSHudDrawer(void)
           gw = f2->gw[gi];
           dw = (int)(((long long)gw         * fx) >> 16);
           dh = (int)(((long long)f2->height * fy) >> 16);
-          zacs_fon2_blit(f2, gi, penx, peny, dw, dh, trans);
+          zacs_glyph(zacs_call_fon2, f2->lump, gi, penx, peny, dw, dh, trans);
           penx += (int)(((long long)gw * fx) >> 16);
           continue;
         }
@@ -3754,7 +3802,7 @@ void Z_ACSHudDrawer(void)
         }
         dw = (int)(((long long)hu_font[c - HU_FONTSTART].width  * fx) >> 16);
         dh = (int)(((long long)hu_font[c - HU_FONTSTART].height * fy) >> 16);
-        zacs_blit_glyph_scaled(lump, penx, peny, dw, dh, trans);
+        zacs_glyph(zacs_call_glyph, lump, 0, penx, peny, dw, dh, trans);
         penx += (int)(((long long)gw * fx) >> 16);
       }
     }

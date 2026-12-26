@@ -396,8 +396,6 @@ void D_Display (void)
            * through the V_ functions, which mark the rows they write */
           hw_plain_frame = hw_active && !menuactive && !paused
             && !(automapmode & am_active) && viewwidth == SCREENWIDTH;
-          if (hw_plain_frame)
-            V_ListFlush();
           if (hw_active)
           {
             hw_held_from = hw_plain_frame && hw_plain_last
@@ -411,10 +409,19 @@ void D_Display (void)
           AM_Drawer();
         /* the screen a hardware renderer reads keeps its pixels from one
          * frame to the next, so the bar redraws only what changed */
+        if (hw_plain_frame)
+        {
+          /* the bar has its own way of drawing only what changed, and rows
+           * of its own; Raven's may have some in the view */
+          if (raven)
+            V_ListFlush();
+          V_ListThrough(TRUE);
+        }
         ST_Drawer(
             statusbar,
             !(hw_plain_frame && hw_plain_last),
             (menuactive == mnact_full));
+        V_ListThrough(FALSE);
         HU_Drawer();
 
         /* If the world is frozen, snapshot the finished frame so the next
@@ -457,7 +464,7 @@ void D_Display (void)
 
   // menus go directly to the screen
   M_Drawer();          // menu is drawn even on top of everything
-  V_ListEnd();
+  V_ListEnd(hw_plain_frame && viewheight != SCREENHEIGHT ? viewheight : SCREENHEIGHT + 1);
 
   /* Input collection lives entirely in TryRunTics, which runs
    * once per retro_run.  The upstream code polled input again

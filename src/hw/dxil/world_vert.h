@@ -1,6 +1,6 @@
 /* world.vert - made by tools/hw_shaders/compile.sh, do not edit
  * built by: libdxcompiler.so: 1.9(dev;4946-9efbb6c3); libdxil.so: 1.9
- * source-sha256: 1349423bfb06a1ce13e99da422b6fe91752f5063a85a0430a1b4854038b2d126
+ * source-sha256: eaaa549a95b1182e7d89647ca9438c34f7a83f84231ebdd4dea04f099e27b811
  */
 static const unsigned char dxil_world_vert[] = {
  0x44, 0x58, 0x42, 0x43, 0x24, 0x29, 0x77, 0xf7, 0xed, 0x3e, 0xd4, 0xb7, 0x3e, 0x50, 0x43, 0x66,

@@ -1,6 +1,6 @@
 /* light.frag - made by tools/hw_shaders/compile.sh, do not edit
  * built by: libdxcompiler.so: 1.9(dev;4946-9efbb6c3); libdxil.so: 1.9
- * source-sha256: eb06cbe03ab54a88b4176a012a4cf73413990cbadad9715b1862fc61ef1c72b7
+ * source-sha256: 12dff328e4f673026d30af5a2c8901119705f568b99cdaa5642966c405b814cd
  */
 static const unsigned char dxil_light_frag[] = {
  0x44, 0x58, 0x42, 0x43, 0x34, 0x8c, 0xba, 0xdf, 0x48, 0x80, 0x10, 0x4a, 0xb9, 0x47, 0xf8, 0x7c,

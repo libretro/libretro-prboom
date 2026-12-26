@@ -1,6 +1,6 @@
 /* light.vert - made by tools/hw_shaders/compile.sh, do not edit
  * built by: tools/hw_shaders/gen_air.py, opt of LLVM version 3.5.2
- * source-sha256: 62713a06aeff509bcafc19ee237f05db38452d8230f6cf1c5d9c5ba703a1c6c5
+ * source-sha256: 811e3a7174f230f59c09d627b7bd00df5948d7fa1ad170d7107a7f0dc6fa1684
  */
 #if TARGET_OS_IPHONE
 static const unsigned char air_light_vert[] = {

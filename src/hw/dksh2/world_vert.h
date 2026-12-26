@@ -1,6 +1,6 @@
 /* world.vert - made by tools/hw_shaders/compile.sh, do not edit
  * built by: uam2 0.1.0 (Mesa 26.3.0 NAK).
- * source-sha256: 1349423bfb06a1ce13e99da422b6fe91752f5063a85a0430a1b4854038b2d126
+ * source-sha256: eaaa549a95b1182e7d89647ca9438c34f7a83f84231ebdd4dea04f099e27b811
  */
 static const unsigned char dksh_world_vert[] = {
  0x44, 0x4b, 0x53, 0x48, 0x18, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x03, 0x00, 0x00,

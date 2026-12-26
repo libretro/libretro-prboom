@@ -1,6 +1,6 @@
 /* world.vert - made by tools/hw_shaders/compile.sh, do not edit
  * built by: Glslang Version: 11:15.1.0
- * source-sha256: 1349423bfb06a1ce13e99da422b6fe91752f5063a85a0430a1b4854038b2d126
+ * source-sha256: eaaa549a95b1182e7d89647ca9438c34f7a83f84231ebdd4dea04f099e27b811
  */
 static const unsigned char spirv_world_vert[] = {
  0x03, 0x02, 0x23, 0x07, 0x00, 0x00, 0x01, 0x00, 0x0b, 0x00, 0x08, 0x00, 0x49, 0x00, 0x00, 0x00,

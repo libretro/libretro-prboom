@@ -1,6 +1,6 @@
 /* light.vert - made by tools/hw_shaders/compile.sh, do not edit
  * built by: vkd3d shader compiler version 1.17 using vkd3d-shader 1.17
- * source-sha256: 62713a06aeff509bcafc19ee237f05db38452d8230f6cf1c5d9c5ba703a1c6c5
+ * source-sha256: 811e3a7174f230f59c09d627b7bd00df5948d7fa1ad170d7107a7f0dc6fa1684
  */
 static const unsigned char dxbc_light_vert[] = {
  0x44, 0x58, 0x42, 0x43, 0x02, 0xd6, 0xf1, 0x39, 0x45, 0x97, 0x2b, 0x5b, 0x34, 0x7c, 0xd4, 0x70,

@@ -1,6 +1,6 @@
 /* light.frag - made by tools/hw_shaders/compile.sh, do not edit
  * built by: uam2 0.1.0 (Mesa 26.3.0 NAK).
- * source-sha256: eb06cbe03ab54a88b4176a012a4cf73413990cbadad9715b1862fc61ef1c72b7
+ * source-sha256: 12dff328e4f673026d30af5a2c8901119705f568b99cdaa5642966c405b814cd
  */
 static const unsigned char dksh_light_frag[] = {
  0x44, 0x4b, 0x53, 0x48, 0x18, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x19, 0x00, 0x00,

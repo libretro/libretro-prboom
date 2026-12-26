@@ -1,6 +1,6 @@
 /* light.vert - made by tools/hw_shaders/compile.sh, do not edit
  * built by: libdxcompiler.so: 1.9(dev;4946-9efbb6c3); libdxil.so: 1.9
- * source-sha256: 62713a06aeff509bcafc19ee237f05db38452d8230f6cf1c5d9c5ba703a1c6c5
+ * source-sha256: 811e3a7174f230f59c09d627b7bd00df5948d7fa1ad170d7107a7f0dc6fa1684
  */
 static const unsigned char dxil_light_vert[] = {
  0x44, 0x58, 0x42, 0x43, 0x3b, 0xb0, 0xa5, 0x23, 0x72, 0x90, 0x67, 0x11, 0x6d, 0xce, 0x86, 0x34,

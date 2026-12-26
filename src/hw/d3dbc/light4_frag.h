@@ -1,6 +1,6 @@
 /* light.frag - made by tools/hw_shaders/compile.sh, do not edit
  * built by: vkd3d shader compiler version 1.17 using vkd3d-shader 1.17
- * source-sha256: eb06cbe03ab54a88b4176a012a4cf73413990cbadad9715b1862fc61ef1c72b7
+ * source-sha256: 12dff328e4f673026d30af5a2c8901119705f568b99cdaa5642966c405b814cd
  */
 static const unsigned char d3dbc_light4_frag[] = {
  0x00, 0x03, 0xff, 0xff, 0xfe, 0xff, 0x36, 0x00, 0x43, 0x54, 0x41, 0x42, 0x1c, 0x00, 0x00, 0x00,

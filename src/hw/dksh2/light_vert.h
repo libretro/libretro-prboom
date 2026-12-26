@@ -1,6 +1,6 @@
 /* light.vert - made by tools/hw_shaders/compile.sh, do not edit
  * built by: uam2 0.1.0 (Mesa 26.3.0 NAK).
- * source-sha256: 62713a06aeff509bcafc19ee237f05db38452d8230f6cf1c5d9c5ba703a1c6c5
+ * source-sha256: 811e3a7174f230f59c09d627b7bd00df5948d7fa1ad170d7107a7f0dc6fa1684
  */
 static const unsigned char dksh_light_vert[] = {
  0x44, 0x4b, 0x53, 0x48, 0x18, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x03, 0x00, 0x00,

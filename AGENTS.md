@@ -124,11 +124,19 @@ and nothing of Doom.
 - **The 2D layer costs what changed.** The software screen is the 2D
   layer's texture; only rows written since the last frame are converted,
   and only those whose pixels differ are uploaded. The `V_` functions mark
-  the rows they write (`V_MarkRows`); a frame `D_Display` does not flag as
-  plain play (`hw_plain_frame`: no menu, pause or automap) is taken to
-  have changed every row. Anything that writes `screens[0]` directly
-  during plain play must call `V_MarkAll`, or its pixels never reach the
-  screen. The status bar is drawn by its delta path on plain frames,
+  the rows they write (`V_MarkRows`); a frame that is neither
+  plain play (`hw_plain_frame`: no menu, pause or automap) nor on a list
+  (`v_listed`) is taken to have changed every row. Anything that writes
+  `screens[0]` directly during plain play must call `V_MarkAll`, or its
+  pixels never reach the screen. Any other frame is written down first: between `V_ListBegin` and
+  `V_ListEnd` the `V_` functions put what they are asked for on a list, and
+  it is drawn only when it is not the last frame's. So a new function there
+  that draws goes on the list (`V_ListAdd`, `V_ListPlay`); one outside that
+  writes to `screens[0]` calls `V_MarkAll` before it does, which draws what
+  is on the list and the rest of the frame as it comes; and a picture kept
+  in memory of its own is drawn inside `V_ListAside` and shown with
+  `V_DrawKept`, with a new number when it is made again. `held=` in the
+  lane counts. The status bar is drawn by its delta path on plain frames,
   and Heretic's and Hexen's are left as they are when the calls they would
   draw with add up to what they did (`ST_HeldFrom`, `V_TallyStart`): a
   drawer that can be asked that way changes nothing but the screen.

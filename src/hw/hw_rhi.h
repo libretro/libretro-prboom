@@ -275,6 +275,7 @@ extern int hw_plain_frame;
 /* the first row of the software screen that the next view leaves alone:
  * what is over it there is what was */
 extern int hw_held_from;
+void HW_KeyView(void);           /* the view's part of the software screen shows the scene */
 enum hw_renderer HW_Renderer(void);
 const hw_backend_t *HW_Select(enum hw_renderer r);
 void HW_ContextReset(void);

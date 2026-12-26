@@ -203,6 +203,34 @@ void V_TallyStart(void);
 void V_TallyAdd(int a, int b, int c, int d);
 uint64_t V_TallyEnd(void);
 
+/* With a hardware renderer on, a frame that is not plain play - a menu,
+ * the automap, a title - writes down what it asks of the V_ functions, and
+ * V_ListEnd draws it if that is not what the screen was last drawn from.
+ * One that writes to screens[0] itself calls V_MarkAll first: what is on
+ * the list is then drawn, and the rest of the frame as it comes.  Pictures
+ * drawn into memory of their own are drawn between V_ListAside(TRUE) and
+ * (FALSE), and come to the screen with V_DrawKept, with a new number each
+ * time they are made. */
+#ifdef HAVE_HW_RENDER
+enum { V_LIST_OFF, V_LIST_ON, V_LIST_ASIDE, V_LIST_PLAY };
+extern int v_list_mode;
+extern int v_listed;          /* the frame was: the rows it wrote are marked */
+extern unsigned v_list_frames, v_list_held;
+void V_ListBegin(void);
+void V_ListEnd(void);
+void V_ListFlush(void);
+void V_ListForget(void);
+void V_ListAside(dbool on);
+int  V_ListKey(void);
+#else
+#define V_ListBegin() ((void)0)
+#define V_ListEnd() ((void)0)
+#define V_ListFlush() ((void)0)
+#define V_ListForget() ((void)0)
+#define V_ListAside(on) ((void)0)
+#endif
+void V_DrawKept(const void *picture, unsigned serial);
+
 typedef struct
 {
   int x, y;

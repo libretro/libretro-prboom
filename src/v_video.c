@@ -301,10 +301,126 @@ uint64_t V_TallyEnd(void)
   return v_tally;
 }
 
+#ifdef HAVE_HW_RENDER
+/* What a frame asks of the V_ functions, in words: what is asked for and
+ * how many words go with it, and those. */
+enum
+{
+  V_OP_NONE,          /* the list is filled up with noughts to a round number */
+  V_OP_KEY, V_OP_COPY, V_OP_BACK, V_OP_RAW, V_OP_RAWPART, V_OP_PATCH, V_OP_PATCHFS,
+  V_OP_IMAGE, V_OP_FULL, V_OP_FILL, V_OP_LINE, V_OP_BOX, V_OP_KEPT
+};
+#define V_LIST_WORDS 65536
+static int      v_list[V_LIST_WORDS];
+static int      v_list_n;
+static uint64_t v_list_sum;    /* what the screen was last drawn from; 0: something else */
+int v_list_mode, v_listed;
+unsigned v_list_frames, v_list_held;
+
+static void V_ListPlay(void);
+
+void V_ListForget(void)
+{
+  v_list_sum = 0;
+}
+
+void V_ListBegin(void)
+{
+  v_listed    = 0;
+  v_list_n    = 0;
+  v_list_mode = hw_active ? V_LIST_ON : V_LIST_OFF;
+  if (!hw_active)
+    v_list_sum = 0;
+}
+
+void V_ListFlush(void)
+{
+  if (v_list_mode != V_LIST_ON)
+    return;
+  V_ListPlay();
+  v_list_mode = V_LIST_OFF;
+  v_list_sum  = 0;
+}
+
+void V_ListAside(dbool on)
+{
+  if (v_list_mode == (on ? V_LIST_ON : V_LIST_ASIDE))
+    v_list_mode = on ? V_LIST_ASIDE : V_LIST_ON;
+}
+
+void V_ListEnd(void)
+{
+  uint64_t sum;
+  int i;
+  if (v_list_mode != V_LIST_ON)
+    return;
+  V_TallyStart();
+  v_tallying = FALSE;
+  V_TallyAdd(SCREENWIDTH, SCREENHEIGHT, SURFACE_BYTE_PITCH, vid_pixelbytes);
+  V_TallyAdd((int)V_PaletteSerial, drawvars.filterpatch, drawvars.patch_edges, v_list_n);
+  while (v_list_n & 3)
+    v_list[v_list_n++] = 0;
+  for (i = 0; i < v_list_n; i += 4)
+    V_TallyAdd(v_list[i], v_list[i + 1], v_list[i + 2], v_list[i + 3]);
+  sum = V_TallyEnd();
+  v_list_frames++;
+  if (sum == v_list_sum)
+    v_list_held++;
+  else
+    V_ListPlay();
+  v_list_sum  = sum;
+  v_list_mode = V_LIST_OFF;
+  v_listed    = 1;
+}
+
+/* 1 when it is on the list: the one who asks is done.  With no room left
+ * the frame is drawn as it comes from here on. */
+static int V_ListAdd(int op, int words, int a, int b, int c, int d, int e, int f)
+{
+  int *w;
+  if (v_list_mode != V_LIST_ON)
+    return 0;
+  if (v_list_n + 8 > V_LIST_WORDS)
+  {
+    V_ListFlush();
+    return 0;
+  }
+  w = v_list + v_list_n;
+  w[0] = op << 8 | words;
+  w[1] = a; w[2] = b; w[3] = c; w[4] = d; w[5] = e; w[6] = f;
+  v_list_n += words + 1;
+  return 1;
+}
+
+/* two numbers of 16 bits in a word */
+#define V_TWO(a, b)  ((int)((unsigned)(a) << 16 | ((unsigned)(b) & 0xffffu)))
+#define V_HIGH(w)    ((int)(w) >> 16)
+#define V_LOW(w)     ((int)(short)((w) & 0xffff))
+
+int V_ListKey(void)
+{
+  return V_ListAdd(V_OP_KEY, 1, V_TWO(viewwidth, viewheight), 0, 0, 0, 0, 0);
+}
+#else
+#define V_ListAdd(op, words, a, b, c, d, e, f) 0
+#define V_TWO(a, b) 0
+#endif
+
 void V_MarkRows(int y0, int y1)
 {
   if (!hw_active)
     return;
+#ifdef HAVE_HW_RENDER
+  if (v_list_mode != V_LIST_PLAY)
+  {
+    /* what is drawn aside is not on the screen; anyone else writes to it
+     * now, over what is on the list so far */
+    if (v_list_mode == V_LIST_ASIDE)
+      return;
+    V_ListFlush();
+    v_list_sum = 0;
+  }
+#endif
   if (y0 < v_rows_from)
     v_rows_from = y0;
   if (y1 > v_rows_to)
@@ -337,6 +453,9 @@ void V_CopyRect(int srcx, int srcy, int srcscrn, int width,
     V_TallyAdd(height, destx, desty, (destscrn << 8) | (int)flags);
     return;
   }
+  if (V_ListAdd(V_OP_COPY, 5, V_TWO(srcx, srcy), V_TWO(width, height), V_TWO(destx, desty),
+        V_TWO(srcscrn, destscrn), (int)flags, 0))
+    return;
   if (flags & VPT_STRETCH)
   {
     srcx=srcx*SCREENWIDTH/320;
@@ -394,14 +513,13 @@ void V_CopyRect(int srcx, int srcy, int srcscrn, int width,
   } \
 }
 
-void V_DrawBackground(const char* flatname, int scrn)
+static void V_DrawBackgroundNum(int flatnum, int scrn)
 {
   /* erase the entire screen to a tiled background */
   int         x,y;
   int         lump;
   const int   w = (64*SCREENWIDTH/320), h = (64*SCREENHEIGHT/200);
   const uint8_t *src;
-  int         flatnum = R_FlatNumForName(flatname);
 
   /* The tiled background is identical every frame for a given flat,
    * palette and resolution, but the finale (and the menu drawn over it)
@@ -422,6 +540,8 @@ void V_DrawBackground(const char* flatname, int scrn)
   /* A missing flat (e.g. a Doom-only menu flat requested under another
    * game) yields flatnum -1; firstflat-1 then caches a bogus lump and the
    * tiling loop dereferences a NULL source. Skip drawing instead. */
+  if (V_ListAdd(V_OP_BACK, 2, flatnum, scrn, 0, 0, 0, 0))
+    return;
   V_MarkAll();
   if (flatnum < 0)
     return;
@@ -492,6 +612,11 @@ void V_DrawBackground(const char* flatname, int scrn)
   }
 }
 
+void V_DrawBackground(const char* flatname, int scrn)
+{
+  V_DrawBackgroundNum(R_FlatNumForName(flatname), scrn);
+}
+
 /*
  * V_DrawRawScreenSection
  *
@@ -504,11 +629,9 @@ void V_DrawBackground(const char* flatname, int scrn)
  * background as needed (the finale draws two adjoining sections that cover
  * the image area between them).
  */
-void V_DrawRawScreenSection(const char *lump_name, int src_row,
-                            int dst_row, int num_rows)
+static void V_DrawRawPart(int lump_num, int src_row, int dst_row, int num_rows)
 {
   int          i, j;
-  int          lump_num   = W_CheckNumForName(lump_name);
   int          lump_len;
   int          lump_width;
   int          x_offset;
@@ -516,6 +639,8 @@ void V_DrawRawScreenSection(const char *lump_name, int src_row,
   const uint8_t *raw;
 
   if (lump_num < 0 || num_rows <= 0)
+    return;
+  if (V_ListAdd(V_OP_RAWPART, 4, lump_num, src_row, dst_row, num_rows, 0, 0))
     return;
 
   lump_len   = W_LumpLength(lump_num);
@@ -563,6 +688,12 @@ void V_DrawRawScreenSection(const char *lump_name, int src_row,
   W_UnlockLumpNum(lump_num);
 }
 
+void V_DrawRawScreenSection(const char *lump_name, int src_row,
+                            int dst_row, int num_rows)
+{
+  V_DrawRawPart(W_CheckNumForName(lump_name), src_row, dst_row, num_rows);
+}
+
 /*
  * V_DrawRawScreen
  *
@@ -575,10 +706,9 @@ void V_DrawRawScreenSection(const char *lump_name, int src_row,
  * widescreen / aspect-ratio modes or GL path -- those are not present
  * in this core.
  */
-void V_DrawRawScreen(const char *lump_name)
+static void V_DrawRawLump(int lump_num)
 {
   int          i, j;
-  int          lump_num   = W_CheckNumForName(lump_name);
   int          lump_len;
   int          lump_width;
   int          x_offset;
@@ -586,6 +716,8 @@ void V_DrawRawScreen(const char *lump_name)
   const uint8_t *raw;
 
   if (lump_num < 0)
+    return;
+  if (V_ListAdd(V_OP_RAW, 1, lump_num, 0, 0, 0, 0, 0))
     return;
 
   lump_len   = W_LumpLength(lump_num);
@@ -636,6 +768,11 @@ void V_DrawRawScreen(const char *lump_name)
   W_UnlockLumpNum(lump_num);
 }
 
+void V_DrawRawScreen(const char *lump_name)
+{
+  V_DrawRawLump(W_CheckNumForName(lump_name));
+}
+
 //
 // V_Init
 //
@@ -647,6 +784,7 @@ void V_Init (void)
 {
   int  i;
 
+  V_ListForget();
   // reset the all
   for (i = 0; i<NUM_SCREENS; i++) {
     screens[i].data = NULL;
@@ -865,7 +1003,9 @@ void V_DrawNumPatch(int x, int y, int scrn, int lump,
     V_TallyAdd(x, y, lump, (scrn << 24) | (cm << 12) | (int)flags);
     return;
   }
-    
+  if (V_ListAdd(V_OP_PATCH, 6, x, y, scrn, lump, cm, (int)flags))
+    return;
+
   V_DrawMemPatch(x, y, scrn, R_CachePatchNum(lump), cm, flags);
   R_UnlockPatchNum(lump);
 }
@@ -893,6 +1033,8 @@ void V_DrawNumPatchFS(int x, int y, int scrn, int lump,
     I_Error("V_DrawNumPatchFS: missing lump won't be drawn");
     return;
   }
+  if (V_ListAdd(V_OP_PATCHFS, 6, x, y, scrn, lump, cm, (int)flags))
+    return;
 
   patch = R_CachePatchNum(lump);
   /* A full-screen page taller than the vanilla 200 is ZDoom-style hi-res
@@ -1064,12 +1206,15 @@ int V_DrawRGBAFullScreen(int scrn, int lump)
   argb = U_PNGCacheRGBA(lump, &aw, &ah);
   if (!argb || aw <= 0 || ah <= 0)
     return 0;
+  if (V_ListAdd(V_OP_IMAGE, 2, scrn, lump, 0, 0, 0, 0))
+    return 1;
 
   if (VID_TRUECOLOR)
   {
     V_DrawRGBAFullScreenTC(scrn, argb, aw, ah);
     return 1;
   }
+  V_MarkAll();
 
   surf    = (uint16_t *)screens[scrn].data;
   sx_step = (aw << 16) / SCREENWIDTH;
@@ -1174,6 +1319,8 @@ void V_DrawNumPatchFullScreenCached(int scrn, int lump, int cm)
   static int             fs_h      = -1;
   const  size_t          surf_bytes = (size_t)SURFACE_BYTE_PITCH * SCREENHEIGHT;
 
+  if (V_ListAdd(V_OP_FULL, 3, scrn, lump, cm, 0, 0, 0))
+    return;
   V_MarkAll();
   if (lump < 0)
     return;
@@ -1369,6 +1516,9 @@ void V_UpdateTrueColorPalette(void) {
   static int   gamutOnLastPaletteGeneration      = -1;
   static int   hwOnLastPaletteGeneration         = -1;
 
+  if (!Palettes16 || usegammaOnLastPaletteGeneration != usegamma
+      || V_Palette16 != Palettes16 + paletteNum*256*VID_NUMCOLORWEIGHTS)
+    V_ListFlush();
   if (usegammaOnLastPaletteGeneration != usegamma
       || hwOnLastPaletteGeneration != (hw_active != 0)
       || (VID_HDR && (paperWhiteOnLastPaletteGeneration != vid_paper_white_nits
@@ -1492,6 +1642,7 @@ void V_DestroyTrueColorPalette(void)
 // V_UpdateTrueColorPalette's per-colour, per-weight expansion.
 //
 static uint16_t *RawPalette16 = NULL;
+static int raw_lump = -1, raw_gamma, raw_hw, raw_mode;
 
 void V_SetRawPalette(const char *lump_name)
 {
@@ -1503,6 +1654,11 @@ void V_SetRawPalette(const char *lump_name)
 
   if (lump < 0 || W_LumpLength(lump) < 768)
     return;
+  /* the finale asks for it each frame */
+  if (RawPalette16 && V_Palette16 == RawPalette16 && raw_lump == lump && raw_gamma == usegamma
+      && raw_hw == (hw_active != 0) && raw_mode == vid_mode && !VID_HDR)
+    return;
+  V_ListFlush();
 
   if (!RawPalette16)
   {
@@ -1550,8 +1706,19 @@ void V_SetRawPalette(const char *lump_name)
       nb = (int)((b>>3)*t+roundUpB);
       RawPalette16[i*VID_NUMCOLORWEIGHTS + w] = (uint16_t)((nr<<11)|(ng<<5)|nb);
 #endif
+      if (hw_active)
+      {
+        const int at = i*VID_NUMCOLORWEIGHTS + w;
+        RawPalette16[at] = V_NotKey16(RawPalette16[at]);
+        if (RawPaletteTC && (RawPaletteTC[at] & 0xffffffu) == V_KEY32)
+          RawPaletteTC[at] ^= 1;
+      }
     }
   }
+  raw_lump  = lump;
+  raw_gamma = usegamma;
+  raw_hw    = hw_active != 0;
+  raw_mode  = vid_mode;
 
   if (gtlump != -1)
     W_UnlockLumpNum(gtlump);
@@ -1603,6 +1770,7 @@ void V_SetPaletteBlend(int pal1, int pal2, fixed_t t)
   {
     if (V_Palette16 != Palettes16)
     {
+      V_ListFlush();
       V_Palette16 = Palettes16;
       V_PaletteChanged();
       if (PalettesTC)
@@ -1701,8 +1869,12 @@ void V_SetPaletteBlend(int pal1, int pal2, fixed_t t)
 void V_RestorePalette(void)
 {
   int shown = hw_active ? 0 : currentPaletteIndex;
-  if (Palettes16)
+  if (Palettes16 && V_Palette16 != Palettes16 + shown*256*VID_NUMCOLORWEIGHTS)
+  {
+    V_ListFlush();
     V_Palette16 = Palettes16 + shown*256*VID_NUMCOLORWEIGHTS;
+    V_PaletteChanged();
+  }
   if (PalettesTC)
     V_PaletteTC = PalettesTC + shown*256*VID_NUMCOLORWEIGHTS;
 }
@@ -1730,15 +1902,8 @@ void V_SetPalette(int pal)
 //
 // CPhipps - New function to fill a rectangle with a given colour
 //
-// memset() interprets its second argument as unsigned char, which
-// silently truncates the 16-bit pixel value down to its low byte
-// and then replicates that byte across both bytes of every pixel.
-// Any pixel value whose high and low bytes differ comes out wrong
-// (for example, palette index 0 at weight 63 = 0x10a2 becomes
-// 0xa2a2, a pinkish red instead of dark gray-green).  Use a
-// per-pixel store loop instead -- correct for every value, and
-// V_FillRect isn't on a hot path so the lost vectorisation
-// doesn't matter in practice.
+// The first row is made a pixel at a time, as a pixel is two bytes or
+// four, and the others are copies of it.
 void V_FillRect(int x, int y, int width, int height, uint8_t colour)
 {
   int i;
@@ -1748,6 +1913,10 @@ void V_FillRect(int x, int y, int width, int height, uint8_t colour)
     V_TallyAdd(colour, 0, 0, 0);
     return;
   }
+  if (width <= 0 || height <= 0)
+    return;
+  if (V_ListAdd(V_OP_FILL, 5, x, y, width, height, colour, 0))
+    return;
   V_MarkRows(y, y + height - 1);
   if (VID_TRUECOLOR)
   {
@@ -1756,23 +1925,19 @@ void V_FillRect(int x, int y, int width, int height, uint8_t colour)
      * so it is a real image path, not just a background fill. */
     uint32_t *dest = (uint32_t*)screens[0].data + x + y * SURFACE_SHORT_PITCH;
     uint32_t  c    = VID_PALTC(colour, VID_COLORWEIGHTMASK);
-    while (height--)
-    {
-      for (i = 0; i < width; i++)
-        dest[i] = c;
-      dest += SURFACE_SHORT_PITCH;
-    }
+    for (i = 0; i < width; i++)
+      dest[i] = c;
+    while (--height > 0)
+      memcpy(dest + (size_t)height * SURFACE_SHORT_PITCH, dest, (size_t)width * sizeof(*dest));
     return;
   }
   {
     uint16_t *dest = (uint16_t*)screens[0].data + x + y * SURFACE_SHORT_PITCH;
     uint16_t  c    = VID_PAL16(colour, VID_COLORWEIGHTMASK);
-    while (height--)
-    {
-      for (i = 0; i < width; i++)
-        dest[i] = c;
-      dest += SURFACE_SHORT_PITCH;
-    }
+    for (i = 0; i < width; i++)
+      dest[i] = c;
+    while (--height > 0)
+      memcpy(dest + (size_t)height * SURFACE_SHORT_PITCH, dest, (size_t)width * sizeof(*dest));
   }
 }
 
@@ -1814,20 +1979,27 @@ void V_FreeScreen(screeninfo_t *scrn) {
 void V_FreeScreens(void) {
   int i;
 
+  V_ListForget();
   for (i=0; i<NUM_SCREENS; i++)
     V_FreeScreen(&screens[i]);
 }
 
-void V_PlotPixel(int scrn, int x, int y, uint8_t color)
+/* the row is marked by whoever draws more than one */
+static INLINE void V_SetPixel(int scrn, int x, int y, uint8_t color)
 {
-   if (scrn == 0)
-      V_MarkRows(y, y);
    if (VID_TRUECOLOR)
    {
       ((uint32_t*)screens[scrn].data)[x + SURFACE_SHORT_PITCH *y] = VID_PALTC(color, VID_COLORWEIGHTMASK);
       return;
    }
    ((uint16_t*)screens[scrn].data)[x + SURFACE_SHORT_PITCH *y] = VID_PAL16(color, VID_COLORWEIGHTMASK);
+}
+
+void V_PlotPixel(int scrn, int x, int y, uint8_t color)
+{
+   if (scrn == 0)
+      V_MarkRows(y, y);
+   V_SetPixel(scrn, x, y, color);
 }
 
 //
@@ -1852,6 +2024,8 @@ void V_DrawLine(fline_t* fl, int color)
   int x  = fl->a.x;
   int y  = fl->a.y;
 
+  if (V_ListAdd(V_OP_LINE, 3, V_TWO(fl->a.x, fl->a.y), V_TWO(fl->b.x, fl->b.y), color, 0, 0, 0))
+    return;
   V_MarkRows(fl->a.y < fl->b.y ? fl->a.y : fl->b.y, fl->a.y < fl->b.y ? fl->b.y : fl->a.y);
 
   if (ax > ay)
@@ -1859,7 +2033,7 @@ void V_DrawLine(fline_t* fl, int color)
     int d = ay - ax/2;
     while (1)
     {
-      V_PlotPixel(0, x,y, (uint8_t)color);
+      V_SetPixel(0, x, y, (uint8_t)color);
       if (x == fl->b.x) return;
       if (d>=0)
       {
@@ -1875,7 +2049,7 @@ void V_DrawLine(fline_t* fl, int color)
     int d = ax - ay/2;
     while (1)
     {
-      V_PlotPixel(0, x, y, (uint8_t)color);
+      V_SetPixel(0, x, y, (uint8_t)color);
       if (y == fl->b.y) return;
       if (d >= 0)
       {
@@ -1899,7 +2073,8 @@ void V_DrawBox(fline_t* fl, int color)
 {
   int x, y, ax, ay, bx, by;
 
-  V_MarkAll();
+  if (V_ListAdd(V_OP_BOX, 3, V_TWO(fl->a.x, fl->a.y), V_TWO(fl->b.x, fl->b.y), color, 0, 0, 0))
+    return;
   if (fl->a.x > fl->b.x) {
     ax = fl->b.x;
     bx = fl->a.x;
@@ -1918,11 +2093,90 @@ void V_DrawBox(fline_t* fl, int color)
   bx = bx * SCREENWIDTH / 320;
   ay = ay * SCREENHEIGHT / 200;
   by = by * SCREENHEIGHT / 200;
+  V_MarkRows(ay, by - 1);
 
   for (x = ax; x < bx; x++)
     for (y = ay; y < by; y++)
-      V_PlotPixel(0, x,y, (uint8_t)color);
+      V_SetPixel(0, x, y, (uint8_t)color);
 }
+
+void V_DrawKept(const void *picture, unsigned serial)
+{
+  union { const void *p; int w[2]; } at;
+  at.w[0] = at.w[1] = 0;
+  at.p    = picture;
+  if (V_ListAdd(V_OP_KEPT, 3, at.w[0], at.w[1], (int)serial, 0, 0, 0))
+    return;
+  V_MarkAll();
+  memcpy(screens[0].data, picture, (size_t)SURFACE_BYTE_PITCH * SCREENHEIGHT);
+}
+
+#ifdef HAVE_HW_RENDER
+static void V_ListPlay(void)
+{
+  int i;
+  v_list_mode = V_LIST_PLAY;
+  for (i = 0; i < v_list_n; i += (v_list[i] & 255) + 1)
+  {
+    const int *w = v_list + i + 1;
+    union { const void *p; int w[2]; } at;
+    fline_t fl;
+    switch (v_list[i] >> 8)
+    {
+      case V_OP_KEY:
+        HW_KeyView();
+        break;
+      case V_OP_COPY:
+        V_CopyRect(V_HIGH(w[0]), V_LOW(w[0]), V_HIGH(w[3]), V_HIGH(w[1]), V_LOW(w[1]),
+            V_HIGH(w[2]), V_LOW(w[2]), V_LOW(w[3]), (enum patch_translation_e)w[4]);
+        break;
+      case V_OP_BACK:
+        V_DrawBackgroundNum(w[0], w[1]);
+        break;
+      case V_OP_RAW:
+        V_DrawRawLump(w[0]);
+        break;
+      case V_OP_RAWPART:
+        V_DrawRawPart(w[0], w[1], w[2], w[3]);
+        break;
+      case V_OP_PATCH:
+        V_DrawNumPatch(w[0], w[1], w[2], w[3], w[4], (enum patch_translation_e)w[5]);
+        break;
+      case V_OP_PATCHFS:
+        V_DrawNumPatchFS(w[0], w[1], w[2], w[3], w[4], (enum patch_translation_e)w[5]);
+        break;
+      case V_OP_IMAGE:
+        V_DrawRGBAFullScreen(w[0], w[1]);
+        break;
+      case V_OP_FULL:
+        V_DrawNumPatchFullScreenCached(w[0], w[1], w[2]);
+        break;
+      case V_OP_FILL:
+        V_FillRect(w[0], w[1], w[2], w[3], (uint8_t)w[4]);
+        break;
+      case V_OP_LINE:
+      case V_OP_BOX:
+        fl.a.x = V_HIGH(w[0]);
+        fl.a.y = V_LOW(w[0]);
+        fl.b.x = V_HIGH(w[1]);
+        fl.b.y = V_LOW(w[1]);
+        if (v_list[i] >> 8 == V_OP_LINE)
+          V_DrawLine(&fl, w[2]);
+        else
+          V_DrawBox(&fl, w[2]);
+        break;
+      case V_OP_KEPT:
+        at.w[0] = w[0];
+        at.w[1] = w[1];
+        V_DrawKept(at.p, (unsigned)w[2]);
+        break;
+      default:
+        break;
+    }
+  }
+  v_list_n = 0;
+}
+#endif
 
 /* the palette the screen is drawn through, for the hardware renderers'
  * tint over the 3D view */

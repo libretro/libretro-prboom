@@ -308,6 +308,7 @@ void D_Display (void)
     return;
   hw_plain_last  = hw_plain_frame;
   hw_plain_frame = 0;
+  V_ListBegin();
 
   if (gamestate != GS_LEVEL) { // Not a level
     switch (oldgamestate) {
@@ -395,6 +396,8 @@ void D_Display (void)
            * through the V_ functions, which mark the rows they write */
           hw_plain_frame = hw_active && !menuactive && !paused
             && !(automapmode & am_active) && viewwidth == SCREENWIDTH;
+          if (hw_plain_frame)
+            V_ListFlush();
           if (hw_active)
           {
             hw_held_from = hw_plain_frame && hw_plain_last
@@ -454,6 +457,7 @@ void D_Display (void)
 
   // menus go directly to the screen
   M_Drawer();          // menu is drawn even on top of everything
+  V_ListEnd();
 
   /* Input collection lives entirely in TryRunTics, which runs
    * once per retro_run.  The upstream code polled input again
@@ -605,6 +609,7 @@ static const char *page_cache_name  = NULL;
 static int         page_cache_w     = -1;
 static int         page_cache_h     = -1;
 static unsigned  page_cache_pal = 0;
+static unsigned  page_cache_num;
 
 void D_InvalidateFrozenView(void)
 {
@@ -642,9 +647,6 @@ static void D_PageDrawer(void)
    * differs. */
   if (pagename)
   {
-    const size_t fb_bytes = (size_t)SCREENWIDTH * SCREENHEIGHT
-                            * SURFACE_PIXEL_DEPTH;
-
     if (!page_cache
         || page_cache_name != pagename
         || page_cache_w    != SCREENWIDTH
@@ -671,12 +673,15 @@ static void D_PageDrawer(void)
         screens[0].data        = (unsigned char *)page_cache;
         drawvars.short_topleft = page_cache;
         drawvars.int_topleft   = (unsigned int *)page_cache;
+        V_ListAside(TRUE);
 
         if (raven)
           V_DrawRawScreen(pagename);
         else if (!V_DrawRGBAFullScreen(0, W_CheckNumForName(pagename)))
           V_DrawNamePatchFS(0, 0, 0, pagename, CR_DEFAULT, VPT_STRETCH);
 
+        V_ListAside(FALSE);
+        page_cache_num++;
         screens[0].data        = saved_data;
         drawvars.short_topleft = saved_short_tl;
         drawvars.int_topleft   = saved_int_tl;
@@ -698,7 +703,7 @@ static void D_PageDrawer(void)
       }
     }
 
-    memcpy(screens[0].data, page_cache, fb_bytes);
+    V_DrawKept(page_cache, page_cache_num);
   }
   else if (!heretic)
     M_DrawCredits();

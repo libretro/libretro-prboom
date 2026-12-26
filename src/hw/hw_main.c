@@ -414,6 +414,9 @@ void HW_Shutdown(void)
    if (hw_be)
       hw_log("prboom: 2D layer: %u rows sent in %u frames, %u rows drawn\n",
             overlay_rows_sent, overlay_frames, overlay_rows_drawn);
+   if (hw_be && v_list_frames)
+      hw_log("prboom: 2D lists: %u frames, %u of them held\n", v_list_frames, v_list_held);
+   v_list_frames = v_list_held = 0;
    HW_ContextDestroy();
    HW_SceneFree();
    level_built = 0;
@@ -677,20 +680,31 @@ static void hw_job_run(void *arg)
 /* a row of the software screen, or the start of it, to "see the scene" */
 static void hw_key_row(int y, int w)
 {
-   int x;
+   static uint32_t key[MAX_SCREENWIDTH];
+   static int key_bytes;
+   if (key_bytes != vid_pixelbytes)
+   {
+      int x;
+      key_bytes = vid_pixelbytes;
+      for (x = 0; x < MAX_SCREENWIDTH; x++)
+         key[x] = key_bytes == 2 ? HW_KEY16 << 16 | HW_KEY16 : HW_KEY32;
+   }
    overlay_unkeyed[y] = 0;
    v_row_marks[y]     = 1;
-   if (vid_pixelbytes == 2)
+   memcpy(screens[0].data + (size_t)y * SCREENPITCH, key, (size_t)w * key_bytes);
+}
+
+/* the view's pixels belong to the scene: rows something was drawn on
+ * since they were last cleared go back to the key.  A frame that was
+ * not drawn had its rows marked and never looked at. */
+void HW_KeyView(void)
+{
+   int y;
+   for (y = 0; y < viewheight && y < hw_held_from && y < MAX_SCREENHEIGHT; y++)
    {
-      unsigned short *row = (unsigned short *)(screens[0].data + (size_t)y * SCREENPITCH);
-      for (x = 0; x < w; x++)
-         row[x] = HW_KEY16;
-   }
-   else
-   {
-      unsigned int *row = (unsigned int *)(screens[0].data + (size_t)y * SCREENPITCH);
-      for (x = 0; x < w; x++)
-         row[x] = HW_KEY32;
+      if (!overlay_unkeyed[y] && !v_row_marks[y])
+         continue;
+      hw_key_row(y, viewwidth);
    }
 }
 
@@ -704,20 +718,13 @@ void HW_RenderPlayerView(player_t *player)
    static int portals_was;
    hw_portal_cam_t portal_cam[HW_PORTAL_VIEWS];
    static int sky_was;
-   int y, slices, threads, i;
+   int slices, threads, i;
    hw_job_t jobs[HW_MAX_SLICES];
 
    R_HWSetupFrame(player);
 
-   /* the view's pixels belong to the scene: rows something was drawn on
-    * since they were last cleared go back to the key.  A frame that was
-    * not drawn had its rows marked and never looked at. */
-   for (y = 0; y < viewheight && y < hw_held_from && y < MAX_SCREENHEIGHT; y++)
-   {
-      if (!overlay_unkeyed[y] && !v_row_marks[y])
-         continue;
-      hw_key_row(y, viewwidth);
-   }
+   if (!V_ListKey())
+      HW_KeyView();
 
    hw_frame_start();
    if (!frame_ok || level_pending)
@@ -1102,7 +1109,7 @@ static void hw_overlay_update(const void *screen, unsigned w, unsigned h, unsign
    }
    if (!overlay_tex)
       return;
-   if (!hw_plain_frame)
+   if (!hw_plain_frame && !v_listed)
       V_MarkAll();
    for (y = 0; y < h && y < MAX_SCREENHEIGHT; y++)
    {
@@ -1470,6 +1477,8 @@ void HW_WipeStep(const int *y, int n, int layer, int last)
       for (r = 0; r < SCREENHEIGHT && r < MAX_SCREENHEIGHT; r++)
          hw_key_row(r, SCREENWIDTH);
       hw_plain_frame = 0;
+      v_listed       = 0;
+      V_ListForget();
    }
 }
 
@@ -1613,7 +1622,7 @@ int HW_FinishFrame(const void *screen, unsigned width, unsigned height,
    if (!frame_ok)
    {
       /* the next frame has this one's rows to look at as well */
-      if (!hw_plain_frame)
+      if (!hw_plain_frame && !v_listed)
          V_MarkAll();
       /* the melt goes on from its next step; what was shown last is not
        * what was to be kept */

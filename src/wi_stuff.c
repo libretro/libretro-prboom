@@ -447,6 +447,7 @@ static char            wi_bg_cache_name[9] = {0};
 static int             wi_bg_cache_w    = -1;
 static int             wi_bg_cache_h    = -1;
 static unsigned  wi_bg_cache_pal  = 0;
+static unsigned  wi_bg_cache_num;
 
 void WI_FreeBackgroundCache(void)
 {
@@ -483,9 +484,6 @@ static void WI_slamBackground(void)
   // pure function of name + dimensions + palette, none of which change
   // between frames of a given intermission screen.
   {
-    const size_t fb_bytes = (size_t)SCREENWIDTH * SCREENHEIGHT
-                            * SURFACE_PIXEL_DEPTH;
-
     if (!wi_bg_cache
         || strcmp(wi_bg_cache_name, name)
         || wi_bg_cache_w   != SCREENWIDTH
@@ -506,10 +504,13 @@ static void WI_slamBackground(void)
         screens[FB].data       = (unsigned char *)wi_bg_cache;
         drawvars.short_topleft = wi_bg_cache;
         drawvars.int_topleft   = (unsigned int *)wi_bg_cache;
+        V_ListAside(TRUE);
 
         if (!V_DrawRGBAFullScreen(FB, W_CheckNumForName(name)))
           V_DrawNamePatchFS(0, 0, FB, name, CR_DEFAULT, VPT_STRETCH);
 
+        V_ListAside(FALSE);
+        wi_bg_cache_num++;
         screens[FB].data       = saved_data;
         drawvars.short_topleft = saved_short_tl;
         drawvars.int_topleft   = saved_int_tl;
@@ -528,7 +529,7 @@ static void WI_slamBackground(void)
       }
     }
 
-    memcpy(screens[FB].data, wi_bg_cache, fb_bytes);
+    V_DrawKept(wi_bg_cache, wi_bg_cache_num);
   }
 }
 

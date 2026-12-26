@@ -11,7 +11,7 @@
  *   hw_host <core> <content> [frames=N] [dump=a,b,c] [out=prefix]
  *           [misses=N] [upscale=WxH] [press=id@frame[+held],...]
  *           [against=prefix] [bar=N] [far=N] [holes=N] [driver=vulkan]
- *           [rows=N] [drawn=N] [kept=N] [made=N] [without=function]
+ *           [rows=N] [drawn=N] [kept=N] [held=N] [made=N] [without=function]
  *           [busy=first-last] [again=1] [load=file@frame] [save=file@frame]
  *           [driver=deko3d] [lose=frame]     hw_host_dk, deko3d alone:
  *                               the context goes there and comes again
@@ -144,6 +144,9 @@ static unsigned rows_drawn = ~0u, drawn_allowed = ~0u;
 /* kept=N: the fewest subsectors the core must draw from the renderer's
  * store per frame, on average */
 static unsigned kept_drawn, kept_wanted;
+/* held=N: of a hundred frames that are not plain play, the fewest the core
+ * must find to be the last one's 2D layer again */
+static unsigned lists, lists_held, held_wanted;
 /* made=N: the most times the core may make a level for the renderer: a
  * state that is loaded finds the one it is of as it is */
 static unsigned levels_made, made_allowed = ~0u;
@@ -192,6 +195,8 @@ static void core_log(enum retro_log_level level, const char *fmt, ...)
    }
    if ((p = strstr(buf, "store: ")) != NULL)
       sscanf(p, "store: %u subsectors drawn", &kept_drawn);
+   if ((p = strstr(buf, "2D lists: ")) != NULL)
+      sscanf(p, "2D lists: %u frames, %u of", &lists, &lists_held);
    if ((p = strstr(buf, "levels: ")) != NULL)
       sscanf(p, "levels: %u made", &levels_made);
    if (strstr(buf, "floor mesh: "))
@@ -1666,6 +1671,8 @@ int main(int argc, char **argv)
          made_allowed = (unsigned)strtoul(argv[i] + 5, NULL, 10);
       else if (!strncmp(argv[i], "kept=", 5))
          kept_wanted = (unsigned)strtoul(argv[i] + 5, NULL, 10);
+      else if (!strncmp(argv[i], "held=", 5))
+         held_wanted = (unsigned)strtoul(argv[i] + 5, NULL, 10);
 #ifndef HOST_NO_GL
       else if (!strncmp(argv[i], "without=", 8))
          without = argv[i] + 8;
@@ -1938,6 +1945,12 @@ int main(int argc, char **argv)
    {
       fprintf(stderr, "hw_host: a level was made %u times, more than the %u it may\n",
             levels_made, made_allowed);
+      rc = 3;
+   }
+   if (held_wanted && (!lists || lists_held * 100u / lists < held_wanted))
+   {
+      fprintf(stderr, "hw_host: the 2D layer was held in %u of %u frames (wanted %u of 100)\n",
+            lists_held, lists, held_wanted);
       rc = 3;
    }
    if (kept_drawn / (frames ? frames : 1) < kept_wanted)

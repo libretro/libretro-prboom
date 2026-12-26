@@ -118,8 +118,11 @@ SLAB_PRESS ?= $(PORTAL_PRESS),8@400
 SLAB_DUMP  ?= 390,412,420,480
 # a new game, then the menu opened and shut and the automap opened and
 # shut: the 2D layer must follow, and the automap must have the lines the
-# view saw
+# view saw.  Nine in ten of the frames of a title, a menu and a map stood
+# still on are the one before again, and their 2D layer is left as it is:
+# each was drawn, converted and compared whole, 2 to 4 ms at 2560x1600.
 UI_FRAMES ?= 610
+UI_HELD   ?= 80
 # a stretch of the demo with pickups and hits in it: the flashes are a
 # tint the renderer draws, so the status bar is not drawn and sent again
 # for each frame of one.  Sent again it was 4 rows a frame over the run.
@@ -542,7 +545,7 @@ check: all
 	   || { cat check.log; echo "FAILED: software reference for the menu and automap"; exit 1; }; \
 	for r in gl1 es3 vulkan; do \
 	   VK_ICD_FILENAMES=$(LVP) ./hw_host $(CORE) $(IWAD) frames=$(UI_FRAMES) dump=$(UI_DUMP) out=check_ui \
-	      $(SAME) press=$(UI_PRESS) prboom-renderer=$$r misses=0 against=check_uisw far=4 2>check.log >check_ui.txt \
+	      $(SAME) press=$(UI_PRESS) prboom-renderer=$$r misses=0 held=$(UI_HELD) against=check_uisw far=4 2>check.log >check_ui.txt \
 	      || { grep '^against' check_ui.txt; cat check.log; echo "FAILED: $$r with the menu and the automap"; exit 1; }; \
 	done; \
 	./hw_host $(CORE) $(IWAD) $(HDR_ARGS) out=check_hsw $(HDR) \

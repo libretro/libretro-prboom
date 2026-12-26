@@ -3760,6 +3760,7 @@ void P_Deinit(void)
    P_DeinitThinkers();
 
    P_DropMap();
+   P_FreeTIDList();
    last_setup_whole = FALSE;
    p_loading_state  = FALSE;
 

@@ -107,14 +107,14 @@ static void zpng_grab(const unsigned char *d, int len,
   *topoffset = 0;
   while (p + 12 <= len)
   {
-    int clen = (d[p] << 24) | (d[p+1] << 16) | (d[p+2] << 8) | d[p+3];
+    int clen = (int)((uint32_t)d[p] << 24) | (d[p+1] << 16) | (d[p+2] << 8) | d[p+3];
     if (clen < 0 || p + 12 + clen > len)
       return;
     if (!memcmp(d + p + 4, "grAb", 4) && clen >= 8)
     {
-      *leftoffset = (int)((d[p+8] << 24) | (d[p+9] << 16) |
+      *leftoffset = (int)(((uint32_t)d[p+8] << 24) | (d[p+9] << 16) |
                           (d[p+10] << 8) | d[p+11]);
-      *topoffset = (int)((d[p+12] << 24) | (d[p+13] << 16) |
+      *topoffset = (int)(((uint32_t)d[p+12] << 24) | (d[p+13] << 16) |
                          (d[p+14] << 8) | d[p+15]);
       return;
     }
@@ -230,6 +230,20 @@ static void u_argb_keep_src(int lump)
   u_argb_cache[u_argb_count].src_pos = lumpinfo[lump].position;
   u_argb_cache[u_argb_count].src_len = W_LumpLength(lump);
   u_argb_count++;
+}
+
+/* The wads are closed: the pictures go by their lumps' numbers, and what
+ * colours there were by the palette. */
+void U_PNGForget(void)
+{
+  int i;
+  for (i = 0; i < u_argb_count; i++)
+    free(u_argb_cache[i].argb);
+  free(u_argb_cache);
+  u_argb_cache   = NULL;
+  u_argb_count   = 0;
+  u_argb_cap     = 0;
+  zpng_lut_built = false;
 }
 
 const unsigned *U_PNGCacheRGBA(int lump, int *w, int *h)

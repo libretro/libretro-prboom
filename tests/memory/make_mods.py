@@ -113,6 +113,104 @@ def room(fill, sides=70000, nodes=None):
     return lumps + [(b'FILL', fill * 4096)]
 
 
+def png(w, h):
+    """A truecolour picture, which is kept as it was decoded."""
+    def chunk(kind, data):
+        return (struct.pack('>I', len(data)) + kind + data
+                + struct.pack('>I', zlib.crc32(kind + data)))
+    rows = b''.join(b'\0' + bytes(v for x in range(w) for v in (x & 255, y & 255, 128))
+                    for y in range(h))
+    return (b'\x89PNG\r\n\x1a\n'
+            + chunk(b'IHDR', struct.pack('>IIBBBBB', w, h, 8, 2, 0, 0, 0))
+            + chunk(b'IDAT', zlib.compress(rows)) + chunk(b'IEND', b''))
+
+
+# All that a mod can name: none of it is the next game's.
+NAMES = (
+    (b'UMAPINFO', """MAP E1M1 { levelname = "Mine" episode = "", "My episode", "m"
+intertext = "First,", "then second." intertextsecret = "Hush." }
+MAP E1M1 { levelname = "Mine again" episode = "", "My other one", "o"
+intertext = "First." intertext = "No, this." }
+"""),
+    (b'MAPINFO', """skill baby { Name = "Mild" }
+skill easy { Name = "Medium" }
+skill normal { Name = "Hot" }
+"""),
+    (b'ANIMDEFS', """flat FLOOR4_8
+pic 1 tics 8
+pic 2 tics 8
+texture STARTAN3
+pic STARTAN3 tics 8
+pic SW1BRN1 tics 8
+"""),
+    (b'SNDINFO', """mine/sight dspistol
+mine/hurt dsitemup
+$random mine/any { mine/sight mine/hurt }
+"""),
+    (b'DECORATE', """ACTOR MyMan : ZombieMan replaces ZombieMan
+{
+  SeeSound "mine/first"
+  PainSound "mine/second"
+  DeathSound "mine/any"
+  ActiveSound "mine/fourth"
+  States
+  {
+  Spawn:
+    QQQQ AB 10 A_Look
+    Loop
+  }
+}
+ACTOR MyThing 9900
+{
+  States
+  {
+  Spawn:
+    WWWW A -1
+    Stop
+  }
+}
+"""),
+    (b'DEHACKED', """Patch File for DeHackEd v3.0
+Doom version = 21
+Patch format = 6
+
+Ammo 0 (Bullets)
+Max ammo = 77
+Per ammo = 3
+
+Weapon 1 (Pistol)
+Shooting frame = 30
+
+Misc 0
+Initial Health = 55
+Initial Bullets = 33
+
+Text 4 4
+PUNGPISG
+[PARS]
+par 1 1 5
+
+[STRINGS]
+GOTSTIM = One
+GOTSTIM = Two\\nlines
+
+[SPRITES]
+TROO = POSS
+TROO = SPOS
+150 = NEWS
+
+[SOUNDS]
+PISTOL = SHOTGN
+PISTOL = PUNCH
+600 = PISTOL
+
+[MUSIC]
+E1M1 = E1M2
+E1M1 = E1M3
+"""),
+)
+
+
 def main():
     iwad, out = sys.argv[1:]
     os.makedirs(out, exist_ok=True)
@@ -146,6 +244,8 @@ def main():
     song = next(d for n, d in lumps if n.rstrip(b'\0') == b'D_E1M1')
     save('song.wad', wad(b'PWAD', level + [(b'D_ITSOWN', song), (b'UMAPINFO',
         b'MAP E1M1 { music = "D_ITSOWN" }')]))
+    save('names.wad', wad(b'PWAD', level + [(n, t.encode()) for n, t in NAMES]
+                          + [(b'TITLEPIC', png(640, 400))]))
     save('room.wad', wad(b'PWAD', room(b'\0')))
     save('room_fill.wad', wad(b'PWAD', room(b'\xff')))
     save('room_bad.wad', wad(b'PWAD', room(b'\0', 8, b'XGL9' + bytes(64))))

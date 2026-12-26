@@ -696,7 +696,17 @@ static struct synth_flat_s
   uint8_t data[4096];
 } *synth_flats;
 static int num_synth_flats, cap_synth_flats;
-static int num_synth_flats;
+static int fallback_flat = -2;
+
+/* They come after the flats there are, and those are another wad's next. */
+void R_FreeSyntheticFlats(void)
+{
+  if (synth_flats)
+    Z_Free(synth_flats);
+  synth_flats     = NULL;
+  num_synth_flats = cap_synth_flats = 0;
+  fallback_flat   = -2;
+}
 
 dbool R_IsSyntheticFlat(int picnum)
 {
@@ -716,7 +726,10 @@ static int R_SynthGrow(void)
     struct synth_flat_s *ns =
       Z_Malloc(nc * sizeof(*ns), PU_STATIC, 0);
     if (synth_flats)
+    {
       memcpy(ns, synth_flats, num_synth_flats * sizeof(*ns));
+      Z_Free(synth_flats);
+    }
     synth_flats = ns;
     cap_synth_flats = nc;
   }
@@ -848,25 +861,23 @@ int R_FlatNumForName(const char *name)    // killough -- const added
      * pointing a span at a zero-byte lump reads out of bounds (chex3.wad
      * E1M2, whose sectors name flats that only exist in ZDoom's textures
      * namespace). */
-    static int fallback = -2;
-
     if (synth >= 0)
       return synth;
 
     I_Error("R_FlatNumForName: %.8s not found", name);
 
-    if (fallback == -2)
+    if (fallback_flat == -2)
     {
       int k;
-      fallback = 0;
+      fallback_flat = 0;
       for (k = firstflat; k <= lastflat; k++)
         if (W_LumpLength(k) >= 4096)
         {
-          fallback = k - firstflat;
+          fallback_flat = k - firstflat;
           break;
         }
     }
-    return fallback;
+    return fallback_flat;
   }
   return i - firstflat;
 }

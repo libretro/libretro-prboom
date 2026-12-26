@@ -996,9 +996,10 @@ void SV_MapTeleport(int map, int position)
     G_InitNew(gameskill, gameepisode, gamemap);
     P_MapStart();
 
-    /* destroy the freshly spawned player mobjs; the real ones follow */
+    /* destroy the freshly spawned player mobjs; the real ones follow.  A map
+     * without the start asked for has none. */
     for (i = 0; i < MAXPLAYERS; i++)
-      if (playeringame[i])
+      if (playeringame[i] && players[i].mo)
         P_RemoveMobj(players[i].mo);
   }
 

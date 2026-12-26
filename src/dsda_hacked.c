@@ -335,6 +335,23 @@ musicinfo_t *dsda_GetMusic(int index)
   return &S_music[index];
 }
 
+/* --- strings ---------------------------------------------------------- */
+
+/* each behind a link to the one before it */
+static void *kept_strings;
+
+char *dsda_KeepString(const char *s)
+{
+  size_t len  = strlen(s) + 1;
+  char  *kept = (char *)malloc(sizeof(void *) + len);
+
+  if (!kept)
+    return NULL;
+  memcpy(kept, &kept_strings, sizeof(void *));
+  kept_strings = kept;
+  return (char *)memcpy(kept + sizeof(void *), s, len);
+}
+
 /* --- init ------------------------------------------------------------- */
 
 /* Free the growable copies and point the globals back at the static seeds.
@@ -350,6 +367,13 @@ void dsda_FreeTables(void)
   if (deh_codeptr)                              free(deh_codeptr);
   free(state_made);
   state_made  = NULL;
+  while (kept_strings)
+  {
+    void *before;
+    memcpy(&before, kept_strings, sizeof(before));
+    free(kept_strings);
+    kept_strings = before;
+  }
 
   states      = state_seed;
   mobjinfo    = mobjinfo_seed;

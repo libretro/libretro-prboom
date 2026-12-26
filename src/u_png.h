@@ -35,5 +35,6 @@ void U_PNGMaterializeLumps(void);
  * lump retained at materialization time, for the full-colour overlay blit.
  * Returns NULL if the lump has no cached native image. */
 const unsigned *U_PNGCacheRGBA(int lump, int *w, int *h);
+void U_PNGForget(void);
 
 #endif

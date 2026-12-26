@@ -134,10 +134,8 @@ static int resolve_sfx(const char *lump, int orig_num_sfx, int *cursor,
     /* dsda_GetSfx can move S_sfx; read the template through the new
      * base after the growth, never through a pre-growth pointer */
     sfxinfo_t *sfx = dsda_GetSfx(idx);
-    char *name = malloc(strlen(stem) + 1);
 
-    strcpy(name, stem);
-    sfx->name = name;
+    sfx->name = dsda_KeepString(stem);
     if (template_idx > 0)
     {
       sfx->singularity = S_sfx[template_idx].singularity;

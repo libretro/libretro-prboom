@@ -69,7 +69,7 @@ void U_LoadAnimDefs(void)
   int          building = 0;     /* inside a texture/flat frame list */
   int          tok;
 
-  U_ZAnimPresent = false;
+  U_FreeZAnims();
   if (hexen || heretic)
     return;
   lump = (W_CheckNumForName)("ANIMDEFS", ns_global);

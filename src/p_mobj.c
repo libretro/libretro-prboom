@@ -2096,6 +2096,19 @@ static void P_GrowTIDList(int need)
   tid_capacity = nc;
 }
 
+/* The next game grows its own: this one is gone with the zone. */
+void P_FreeTIDList(void)
+{
+  if (TIDList)
+  {
+    Z_Free(TIDList);
+    Z_Free(TIDMobj);
+  }
+  TIDList      = NULL;
+  TIDMobj      = NULL;
+  tid_capacity = 0;
+}
+
 short hexen_thing_tid = 0;
 short hexen_thing_height = 0;
 int   hexen_thing_args[5] = {0, 0, 0, 0, 0};

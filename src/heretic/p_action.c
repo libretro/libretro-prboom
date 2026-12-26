@@ -27,6 +27,7 @@
 
 extern int bodyqueslot, bodyquesize;
 extern mobj_t **bodyque;
+void G_BodyQueueRoom(void);
 
 /* Heretic ammo types (separate space from this core's Doom AM_* enum). */
 
@@ -312,16 +313,8 @@ void A_AddPlayerCorpse(mobj_t * actor)
 {
   if (bodyquesize > 0)
   {
-    static int queuesize;
-
-    if (queuesize < bodyquesize)
-  	{
-  	  bodyque = realloc(bodyque, bodyquesize * sizeof(*bodyque));
-  	  memset(bodyque + queuesize, 0, (bodyquesize - queuesize) * sizeof(*bodyque));
-  	  queuesize = bodyquesize;
-  	}
-
-    if (bodyqueslot >= bodyquesize)
+    G_BodyQueueRoom();
+    if (bodyqueslot >= bodyquesize && bodyque[bodyqueslot % bodyquesize])
   	  P_RemoveMobj(bodyque[bodyqueslot % bodyquesize]);
 
     bodyque[bodyqueslot++ % bodyquesize] = actor;

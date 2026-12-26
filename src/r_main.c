@@ -680,6 +680,7 @@ void R_Deinit(void)
       sprites = NULL;
    }
    numsprites = 0;
+   R_FreeSyntheticFlats();
 
    /* numbers into this game's textures: the next one sizes its sky
     * before a level has set them */

@@ -3273,6 +3273,9 @@ static const char *sndinfo_lump_for(const char *logical)
   return sndinfo_lump_for_pick(logical, 0);
 }
 
+/* where decorate_resolve_sfx puts the next sound; -1 as a game starts */
+static int sfx_cursor = -1;
+
 /* Resolve a DECORATE A_PlaySound("name") logical name to a sfx index for
  * state->misc1.  ZDoom binds the logical name through SNDINFO to a lump;
  * translate the logical name to its lump first, then match an existing sfx by
@@ -3291,7 +3294,6 @@ static int decorate_resolve_sfx(const char *name)
    * as the next slot would leap past the just-created entry on every new
    * sound.  Seed the cursor from num_sfx the first time and advance it
    * ourselves; -1 means "not yet seeded". */
-  static int sfx_cursor = -1;
 
   if (!name || !name[0])
     return 0;
@@ -3319,10 +3321,9 @@ static int decorate_resolve_sfx(const char *name)
 
     i   = sfx_cursor++;            /* grow one slot */
     sfx = dsda_GetSfx(i);          /* may move S_sfx; use the returned ptr */
-    copy = malloc(strlen(stem) + 1);
+    copy = dsda_KeepString(stem);
     if (!copy)
       return 0;
-    strcpy(copy, stem);
     sfx->name        = copy;
     sfx->singularity = false;
     sfx->priority    = 98;
@@ -3339,10 +3340,9 @@ static int decorate_resolve_sfx(const char *name)
   /* logical entry first (no sample) */
   logical_id = sfx_cursor++;
   sfx = dsda_GetSfx(logical_id);
-  copy = malloc(strlen(name) + 1);
+  copy = dsda_KeepString(name);
   if (!copy)
     return 0;
-  strcpy(copy, name);
   sfx->name        = copy;
   sfx->singularity = false;
   sfx->priority    = 98;
@@ -3367,12 +3367,11 @@ static int decorate_resolve_sfx(const char *name)
         { mid = j; break; }
       if (mid < 0)
       {
-        char *mc2 = malloc(strlen(ms) + 1);
+        char *mc2 = dsda_KeepString(ms);
         if (!mc2)
           continue;
         mid = sfx_cursor++;
         sfx = dsda_GetSfx(mid);
-        strcpy(mc2, ms);
         sfx->name        = mc2;
         sfx->singularity = false;
         sfx->priority    = 98;
@@ -3755,7 +3754,7 @@ void U_RegisterDecorateThings(void)
     if (sp < 0)
     {
       sp = sp_next++;
-      *dsda_GetSprite(sp) = strdup(spr);
+      *dsda_GetSprite(sp) = dsda_KeepString(spr);
     }
 
     /* one state per frame; nextstate chains forward, the last frame loops
@@ -4392,7 +4391,7 @@ static int decorate_sprite_index(const char *name, int *sp_next)
     if (sprnames[k] && !strncasecmp(sprnames[k], name, 4))
       return k;
   k = (*sp_next)++;
-  *dsda_GetSprite(k) = strdup(name);
+  *dsda_GetSprite(k) = dsda_KeepString(name);
   return k;
 }
 
@@ -4678,6 +4677,7 @@ void U_FreeDecorate(void)
   num_sprite_names      = 0;
   num_decorate_repls    = 0;
   num_sfxrandom         = 0;
+  sfx_cursor            = -1;
   num_parsed_lumps      = 0;
 
   decorate_bulletpuff_type = -1;

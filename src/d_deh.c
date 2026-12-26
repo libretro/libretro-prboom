@@ -1509,9 +1509,71 @@ char *deh_spritenames[NUMSPRITES + 1];
 char *deh_musicnames[NUMMUSIC + 1];
 char *deh_soundnames[NUMSFX + 1];
 
+/* old-style Text blocks that have named a sprite, a sound or a song */
+static dbool   sprnames_state[NUMSPRITES+1];
+static dbool   S_sfx_state[NUMSFX];
+static dbool   S_music_state[NUMMUSIC];
+
+/* The numbers a patch or DECORATE may set, outside the tables that are made
+ * anew: kept as they are before the first game, and put back for each. */
+static void deh_Numbers(void)
+{
+  static const struct { void *at; size_t size; } number[] =
+  {
+    { doom_weaponinfo,    sizeof(doom_weaponinfo) },
+    { heretic_weaponinfo, sizeof(heretic_weaponinfo) },
+    { hexen_weaponinfo,   sizeof(hexen_weaponinfo) },
+    { maxammo,            NUMAMMO * sizeof(int) },
+    { clipammo,           NUMAMMO * sizeof(int) },
+    { pars,               sizeof(pars) },
+    { cpars,              sizeof(cpars) },
+    { &deh_pars,          sizeof(deh_pars) },
+    { &initial_health,    sizeof(int) },
+    { &initial_bullets,   sizeof(int) },
+    { &maxhealth,         sizeof(int) },
+    { &max_armor,         sizeof(int) },
+    { &green_armor_class, sizeof(int) },
+    { &blue_armor_class,  sizeof(int) },
+    { &max_soul,          sizeof(int) },
+    { &soul_health,       sizeof(int) },
+    { &mega_health,       sizeof(int) },
+    { &god_health,        sizeof(int) },
+    { &idfa_armor,        sizeof(int) },
+    { &idfa_armor_class,  sizeof(int) },
+    { &idkfa_armor,       sizeof(int) },
+    { &idkfa_armor_class, sizeof(int) },
+    { &bfgcells,          sizeof(int) },
+    { &monsters_infight,  sizeof(int) }
+  };
+  static unsigned char stock[sizeof(doom_weaponinfo) + sizeof(heretic_weaponinfo)
+    + sizeof(hexen_weaponinfo) + 2 * NUMAMMO * sizeof(int) + sizeof(pars)
+    + sizeof(cpars) + 17 * sizeof(int)];
+  static int have;
+  size_t     i, at = 0;
+
+  for (i = 0; i < sizeof(number) / sizeof(number[0]); i++)
+  {
+    if (have)
+      memcpy(number[i].at, stock + at, number[i].size);
+    else
+      memcpy(stock + at, number[i].at, number[i].size);
+    at += number[i].size;
+  }
+  have = 1;
+  memset(sprnames_state, 0, sizeof(sprnames_state));
+  memset(S_sfx_state, 0, sizeof(S_sfx_state));
+  memset(S_music_state, 0, sizeof(S_music_state));
+}
+
+void D_FreeBEXTables(void);
+
 void D_BuildBEXTables(void)
 {
    int i;
+
+   /* what the last wads put in the engine's strings goes with the tables */
+   D_FreeBEXTables();
+   deh_Numbers();
 
    /* DSDHacked: copy the static seed tables into growable allocations
     * before anything reads or edits them. */
@@ -1603,8 +1665,6 @@ void D_FreeBEXTables(void)
    {
       if (!deh_strlookup[i].orig)
          continue;
-      if (*deh_strlookup[i].ppstr != deh_strlookup[i].orig)
-         free((void *)*deh_strlookup[i].ppstr);
       *deh_strlookup[i].ppstr = deh_strlookup[i].orig;
       deh_strlookup[i].orig   = NULL;
    }
@@ -1613,8 +1673,6 @@ void D_FreeBEXTables(void)
    {
       if (!deh_cheat_orig[i])
          continue;
-      if (cheat[i].cheat != deh_cheat_orig[i])
-         free((void *)cheat[i].cheat);
       cheat[i].cheat = deh_cheat_orig[i];
    }
    free(deh_cheat_orig);
@@ -2930,7 +2988,7 @@ static void deh_procCheat(DEHFILE *fpin, FILE* fpout, char *line) // done
                 }
 #endif
                 deh_SaveCheatOrig(iy);
-                cheat[iy].cheat = strdup(p);
+                cheat[iy].cheat = dsda_KeepString(p);
                 deh_log(
                                    "Assigned new cheat '%s' to cheat '%s'at index %d\n",
                                    p, cheat[ix].deh_cheat, iy); // killough 4/18/98
@@ -3062,10 +3120,6 @@ static void deh_procText(DEHFILE *fpin, FILE* fpout, char *line)
   // BOSSBOS2  BOS2BOSS;   RUNNINSTALKS  STALKSRUNNIN
   // It corrects buggy behaviour on "All Hell is Breaking Loose" TC
   // http://www.doomworld.com/idgames/index.php?id=6480
-  static dbool   sprnames_state[NUMSPRITES+1];
-  static dbool   S_sfx_state[NUMSFX];
-  static dbool   S_music_state[NUMMUSIC];
-
   // Ty 04/11/98 - Included file may have NOTEXT skip flag set
   if (includenotext) // flag to skip included deh-style text
     {
@@ -3122,7 +3176,7 @@ static void deh_procText(DEHFILE *fpin, FILE* fpout, char *line)
         {
     // CPhipps - fix constness problem
     char *s;
-    sprnames[i] = s = strdup(sprnames[i]);
+    sprnames[i] = s = dsda_KeepString(sprnames[i]);
 
     //e6y: flag the sprite as changed
     sprnames_state[i] = TRUE;
@@ -3154,7 +3208,7 @@ static void deh_procText(DEHFILE *fpin, FILE* fpout, char *line)
                                    "Changing name of sfx from %s to %*s\n",
                                    S_sfx[i].name,usedlen,&inbuffer[fromlen]);
 
-                S_sfx[i].name = strdup(&inbuffer[fromlen]);
+                S_sfx[i].name = dsda_KeepString(&inbuffer[fromlen]);
 
                 //e6y: flag the SFX as changed
                 S_sfx_state[i] = TRUE;
@@ -3176,7 +3230,7 @@ static void deh_procText(DEHFILE *fpin, FILE* fpout, char *line)
                                        "Changing name of music from %s to %*s\n",
                                        S_music[i].name,usedlen,&inbuffer[fromlen]);
 
-                    S_music[i].name = strdup(&inbuffer[fromlen]);
+                    S_music[i].name = dsda_KeepString(&inbuffer[fromlen]);
 
                     //e6y: flag the music as changed
                     S_music_state[i] = TRUE;
@@ -3306,7 +3360,7 @@ dbool deh_SetStringByMnemonic(const char *key, const char *value)
     if (deh_strlookup[i].orig == NULL)
       deh_strlookup[i].orig = *deh_strlookup[i].ppstr;
 
-    *deh_strlookup[i].ppstr = t2 = strdup(value);
+    *deh_strlookup[i].ppstr = t2 = dsda_KeepString(value);
     for (s = value; *s; ++s, ++t2)
     {
       if (*s == '\\' && (s[1] == 'n' || s[1] == 'N'))
@@ -3347,7 +3401,7 @@ dbool   deh_procStringSub(char *key, char *lookfor, char *newstring, FILE *fpout
       if (found)
         {
     char *t;
-          *deh_strlookup[i].ppstr = t = strdup(newstring); // orphan originalstring
+          *deh_strlookup[i].ppstr = t = dsda_KeepString(newstring);
           found = TRUE;
           // Handle embedded \n's in the incoming string, convert to 0x0a's
           {
@@ -3476,7 +3530,7 @@ static void deh_procBexSprites(DEHFILE *fpin, FILE *fpout, char *line)
 	    deh_log( "Substituting '%s' for sprite '%s'\n",
 	               candidate, deh_spritenames[rover]);
 
-	    sprnames[rover] = strdup(candidate);
+	    sprnames[rover] = dsda_KeepString(candidate);
 	    break;
 	 }
 	 rover++;
@@ -3506,7 +3560,7 @@ static void deh_procBexSprites(DEHFILE *fpin, FILE *fpout, char *line)
 	    {
 	       const char **slot = dsda_GetSprite(idx);
 	       deh_log("Naming sprite %d '%s'\n", idx, candidate);
-	       *slot = strdup(candidate);
+	       *slot = dsda_KeepString(candidate);
 	    }
 	 }
       }
@@ -3560,7 +3614,7 @@ static void deh_procBexSounds(DEHFILE *fpin, FILE *fpout, char *line)
 	    deh_log( "Substituting '%s' for sound '%s'\n",
 	               candidate, deh_soundnames[rover]);
 
-	    S_sfx[rover].name = strdup(candidate);
+	    S_sfx[rover].name = dsda_KeepString(candidate);
 	    break;
 	 }
 	 rover++;
@@ -3589,7 +3643,7 @@ static void deh_procBexSounds(DEHFILE *fpin, FILE *fpout, char *line)
 	    {
 	       sfxinfo_t *sfx = dsda_GetSfx(idx);
 	       deh_log("Naming sound %d '%s'\n", idx, candidate);
-	       sfx->name = strdup(candidate);
+	       sfx->name = dsda_KeepString(candidate);
 	    }
 	 }
       }
@@ -3643,7 +3697,7 @@ static void deh_procBexMusic(DEHFILE *fpin, FILE *fpout, char *line)
 	    deh_log( "Substituting '%s' for music '%s'\n",
 	               candidate, deh_musicnames[rover]);
 
-	    S_music[rover].name = strdup(candidate);
+	    S_music[rover].name = dsda_KeepString(candidate);
 	    break;
 	 }
 	 rover++;

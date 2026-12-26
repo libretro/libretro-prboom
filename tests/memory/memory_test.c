@@ -10,8 +10,13 @@
  *
  *   memory_test <core.so> again <file>
  * Of a state's level only what the game changes is made again by the second
- * load of it: that takes a quarter of the memory of the first at most, and what is
- * saved after it is what was loaded.
+ * load of it: that takes a quarter of the memory of the first at most, and
+ * what is saved after it is what was loaded.  A hundred more leave the core
+ * with the memory it had.
+ *
+ *   memory_test <core.so> after <file> <file>...
+ * All are played one after another, and the last then plays as it does in a
+ * process of its own.  Under a sanitizer none leaves anything.
  *
  *   memory_test <core.so> fails <file>
  * A map that cannot be loaded is not tried again each tic. */
@@ -23,6 +28,7 @@
 #include <stdarg.h>
 #include <dirent.h>
 #include <dlfcn.h>
+#include <malloc.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -176,7 +182,7 @@ int main(int argc, char **argv)
    bool (*retro_unserialize)(const void *, size_t);
    const char *mode;
    uint32_t want = 0;
-   int i, first, frames = 500, bad = 0;
+   int i, first, frames = 500, bad = 0, alone = 0, told = -1;
    void *h;
 
    if (argc < 4)
@@ -193,6 +199,20 @@ int main(int argc, char **argv)
    SYM(retro_init); SYM(retro_deinit);
    SYM(retro_load_game); SYM(retro_unload_game); SYM(retro_run);
    SYM(retro_serialize_size); SYM(retro_serialize); SYM(retro_unserialize);
+   if (!strcmp(mode, "after"))
+   {
+      /* the last alone, by a child */
+      int   out[2];
+      pid_t child;
+      if (pipe(out) || (child = fork()) < 0)
+         return 2;
+      alone = !child;
+      if (alone)
+         first = argc - 1;
+      else if (read(out[0], &want, sizeof(want)) != sizeof(want))
+         return 2;
+      told = out[1];
+   }
    for (i = first * 2; i < argc * 2; i++)
    {
       const char *file = argv[i / 2];
@@ -246,6 +266,9 @@ int main(int argc, char **argv)
          const size_t size = retro_serialize_size();
          char  *state = (char *)calloc(1, size), *now = (char *)calloc(1, size);
          size_t took[4];
+#ifdef COUNTS_MEMORY
+         size_t grown = 0;
+#endif
          int    k, ok = state && now && retro_serialize(state, size);
 
          for (k = 0; ok && k < 4; k++)
@@ -259,6 +282,15 @@ int main(int argc, char **argv)
             for (frame = 500; ok && frame < 520; frame++)
                retro_run();
          }
+#ifdef COUNTS_MEMORY
+         if (ok)
+         {
+            size_t held = mallinfo2().uordblks;
+            for (k = 0; k < 100; k++)
+               retro_unserialize(state, size);
+            grown = mallinfo2().uordblks - held;
+         }
+#endif
          free(state);
          free(now);
          printf("%s: ", file);
@@ -269,6 +301,11 @@ int main(int argc, char **argv)
                    (unsigned long)(took[0] / 1024), (unsigned long)(took[1] / 1024),
                    (unsigned long)(took[2] / 1024), (unsigned long)(took[3] / 1024));
 #ifdef COUNTS_MEMORY
+         if (ok && (long)grown > 0)
+         {
+            printf("FAIL: a hundred loads kept %ld bytes\n", (long)grown);
+            ok = 0;
+         }
          if (ok && took[3] > took[0] / 4)
          {
             printf("FAIL: the level is made again each time\n");
@@ -284,6 +321,23 @@ int main(int argc, char **argv)
          {
             printf("FAIL: once is enough, and each start of a game is one\n");
             bad++;
+         }
+      }
+      else if (!strcmp(mode, "after"))
+      {
+         if (alone)
+         {
+            retro_unload_game();
+            retro_deinit();
+            return write(told, &hash, sizeof(hash)) != sizeof(hash);
+         }
+         if (i / 2 != argc - 1)
+            printf("%s: played\n", file);
+         else
+         {
+            printf("%s: %s\n", file, hash == want ? "the same"
+                   : "FAIL: plays differently after the others");
+            bad += hash != want;
          }
       }
       else

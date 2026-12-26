@@ -9,6 +9,7 @@
 #include "u_mapinfo.h"
 
 int U_ParseZMapInfo(const char *buffer, size_t length);
+void U_FreeZMapInfo(void);
 
 /* LANGUAGE lump string lookup (NULL when absent). */
 const char *U_ZLanguageLookup(const char *key);

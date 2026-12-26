@@ -327,8 +327,8 @@ static int z_skill_slot(const char *cls)
 }
 
 /* Close the pending episode block and feed it to the menu.  M_AddEpisode
- * keeps the title pointer (second line of def) alive as the menu item's
- * alttext, so the composed buffer is deliberately never freed. */
+ * keeps the title (second line of def) as the menu item's alttext, so what
+ * it gets is a copy that stays. */
 static void Z_FlushEpisode(void)
 {
   char  *def;
@@ -370,7 +370,13 @@ static void Z_FlushEpisode(void)
   }
   free(zepi_name);
   zepi_name = NULL;
-  M_AddEpisode(zepi_map, def);
+  {
+    char *kept = dsda_KeepString(def);
+    free(def);
+    if (!kept)
+      return;
+    M_AddEpisode(zepi_map, kept);
+  }
   zepi_added++;
 }
 
@@ -395,6 +401,25 @@ static void Z_AddBossActions(mapentry_t *e, int special, int tag)
         e->bossactions[e->numbossactions - 1].tag     = tag;
         break;
       }
+}
+
+/* with the map entries that U_mapinfo has */
+void U_FreeZMapInfo(void)
+{
+  int i;
+  for (i = 0; i < num_zclusters; i++)
+    free(zclusters[i].exittext);
+  memset(zclusters, 0, sizeof(zclusters));
+  num_zclusters = 0;
+  free(map_cluster);
+  free(map_noinfight);
+  free(map_sucktime);
+  map_cluster = map_noinfight = map_sucktime = NULL;
+  free(zepi_name);
+  zepi_name   = NULL;
+  zepi_open   = 0;
+  zepi_added  = 0;
+  zskill_open = 0;
 }
 
 int U_ParseZMapInfo(const char *buffer, size_t length)

@@ -382,6 +382,16 @@ static void pk3_path_bind(const unsigned char *image)
   pk3_paths_base = pk3_paths_len;
 }
 
+/* The archives are closed. */
+void W_PK3Forget(void)
+{
+  free(pk3_paths);
+  pk3_paths      = NULL;
+  pk3_paths_len  = 0;
+  pk3_paths_cap  = 0;
+  pk3_paths_base = 0;
+}
+
 /* Public: the global lump number whose data matches the given full archive
  * path, or -1.  Matches by exact normalized path first, then by trailing
  * path (so a leading "./" or namespace prefix on either side still hits). */

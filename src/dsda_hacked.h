@@ -32,6 +32,10 @@ sfxinfo_t   *dsda_GetSfx(int index);
 musicinfo_t *dsda_GetMusic(int index);
 const char **dsda_GetSprite(int index);
 
+/* A copy of a string that lasts as long as the tables do: the names a wad
+ * gives sprites, sounds and episodes, and the texts it replaces. */
+char *dsda_KeepString(const char *s);
+
 /* (Re)build the growable tables from the static seed arrays.  Safe to call
  * on every load: it frees any prior allocation and starts fresh, so the
  * tables never dangle after a Z_Close between content loads. */

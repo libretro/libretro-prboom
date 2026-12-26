@@ -425,6 +425,10 @@ menu_t MainDef =
 // M_DrawMainMenu
 //
 
+/* the first lumps of the bulls, the skulls and the big font: -2 is not
+ * looked up in this game's wads, -1 is not there */
+static int maulobase = -2, skullbase = -2, fontb_base = -2;
+
 void M_DrawMainMenu(void)
 {
   // CPhipps - patch drawing updated
@@ -438,7 +442,6 @@ void M_DrawMainMenu(void)
      * FBUL* live in the sprite namespace, so they must be looked up with
      * ns_sprites -- W_CheckNumForName()'s ns_global default never finds
      * them. */
-    static int maulobase = -2;   /* -2 = unlooked-up, -1 = absent */
     if (maulobase == -2)
       maulobase = (W_CheckNumForName)("FBULA0", ns_sprites);
     if (W_CheckNumForName("M_HTIC") >= 0)
@@ -457,7 +460,6 @@ void M_DrawMainMenu(void)
      * that spin in opposite directions.  The skull frames are M_SKL00..17
      * (18 frames, in the global namespace); vanilla advances at
      * frame = (gametic/3) % 18 and mirrors the left skull (17 - frame). */
-    static int skullbase = -2;   /* -2 = unlooked-up, -1 = absent */
     if (skullbase == -2)
       skullbase = W_CheckNumForName("M_SKL00");
     if (W_CheckNumForName("M_HTIC") >= 0)
@@ -5884,8 +5886,6 @@ void M_StartControlPanel (void)
  * lump index of the first glyph ('!').  Cached after the first call. */
 static int M_FontBBase(void)
 {
-  static int fontb_base = -2;   /* -2 = not looked up, -1 = absent */
-
   if (fontb_base == -2)
   {
     int s = W_CheckNumForName("FONTB_S");
@@ -6388,15 +6388,30 @@ void M_Init(void)
   static int  ravendef_y_saved       = -1;
   static char resetbutton_saved[2][8];
   static int  resetbutton_savedflag  = 0;
+  /* a mod's episodes and skills are not the next game's */
+  static menuitem_t episodes_saved[sizeof(EpisodeMenu) / sizeof(EpisodeMenu[0])];
+  static menuitem_t skills_saved[newg_end];
+  static menu_t     read_saved[2];
+  static menuitem_t readitem_saved;
 
   if (maindef_numitems_saved < 0) {
     maindef_numitems_saved = MainDef.numitems;
     maindef_y_saved        = MainDef.y;
     ravendef_y_saved       = RavenMainDef.y;
+    memcpy(episodes_saved, EpisodeMenu, sizeof(episodes_saved));
+    memcpy(skills_saved, NewGameMenu, sizeof(skills_saved));
+    read_saved[0]  = ReadDef1;
+    read_saved[1]  = ReadDef2;
+    readitem_saved = ReadMenu1[0];
   } else {
     MainDef.numitems = maindef_numitems_saved;
     MainDef.y        = maindef_y_saved;
     RavenMainDef.y   = ravendef_y_saved;
+    memcpy(EpisodeMenu, episodes_saved, sizeof(episodes_saved));
+    memcpy(NewGameMenu, skills_saved, sizeof(skills_saved));
+    ReadDef1     = read_saved[0];
+    ReadDef2     = read_saved[1];
+    ReadMenu1[0] = readitem_saved;
   }
   RavenMainDef.numitems = rv_main_end;
   memcpy(MainMenu, MainMenuStock, sizeof(MainMenu));
@@ -6409,6 +6424,22 @@ void M_Init(void)
   } else {
     memcpy(ResetButtonName[0], resetbutton_saved[0], 8);
     memcpy(ResetButtonName[1], resetbutton_saved[1], 8);
+  }
+
+  maulobase = skullbase = fontb_base = -2;
+  EpiCustom = FALSE;
+  EpiDef.y  = 63;
+  epi       = 0;
+  memset(EpiMenuName, 0, sizeof(EpiMenuName));
+  memset(EpiMenuEpi, 0, sizeof(EpiMenuEpi));
+  memset(EpiMenuMap, 0, sizeof(EpiMenuMap));
+  {
+    int i;
+    for (i = 0; i < MAX_SKILL_NAMES; i++)
+    {
+      free(custom_skill_names[i]);
+      custom_skill_names[i] = NULL;
+    }
   }
 
   M_InitDefaults();                // killough 11/98

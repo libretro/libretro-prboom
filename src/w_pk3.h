@@ -31,5 +31,6 @@ unsigned char *W_TranslatePK3(RFILE *file, int64_t zip_length,
  * imp.txt"), disambiguating same-basename lumps that collide in the 8-char
  * lump namespace.  Returns -1 if no archive member with that path is loaded. */
 int W_PK3LumpForPath(const char *path);
+void W_PK3Forget(void);
 
 #endif

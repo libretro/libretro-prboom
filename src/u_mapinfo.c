@@ -26,6 +26,7 @@
 #include "doomdef.h"
 #include "info.h"
 #include "dsda_hacked.h"
+#include "u_zmapinfo.h"
 #include "m_misc.h"
 #include "g_game.h"
 #include "u_scanner.h"
@@ -149,7 +150,13 @@ static int ParseStandardProperty(u_scanner_t* s, mapentry_t *mape)
   {
     char *lname = ParseMultiString(s, 1);
     if (lname)
-      M_AddEpisode(mape->mapname, lname);
+    {
+      /* the menu has its text from there */
+      char *kept = dsda_KeepString(lname);
+      free(lname);
+      if (kept)
+        M_AddEpisode(mape->mapname, kept);
+    }
   }
   else if (!strcasecmp(pname, "next"))
   {
@@ -224,16 +231,24 @@ static int ParseStandardProperty(u_scanner_t* s, mapentry_t *mape)
   else if (!strcasecmp(pname, "intertext"))
   {
     char *lname = ParseMultiString(s, 1);
-    if (!lname) return 0;
-    if (mape->intertext != NULL) free(mape->intertext);
-    mape->intertext = lname;
+    if (lname)
+    {
+      free(mape->intertext);
+      mape->intertext = lname;
+    }
+    else
+      status = 0;
   }
   else if (!strcasecmp(pname, "intertextsecret"))
   {
     char *lname = ParseMultiString(s, 1);
-    if (!lname) return 0;
-    if (mape->intertextsecret != NULL) free(mape->intertextsecret);
-    mape->intertextsecret = lname;
+    if (lname)
+    {
+      free(mape->intertextsecret);
+      mape->intertextsecret = lname;
+    }
+    else
+      status = 0;
   }
   else if (!strcasecmp(pname, "interbackdrop"))
   {
@@ -383,4 +398,5 @@ void U_FreeMapInfo()
   U_mapinfo.maps = NULL;
   U_mapinfo.mapcount = 0;
   U_mapinfo.translated = 0;
+  U_FreeZMapInfo();
 }

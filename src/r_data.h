@@ -96,6 +96,7 @@ int R_FlatNumForName (const char* name);   // killough -- const added
  * from a side table at flat numbers >= numflats. */
 dbool R_IsSyntheticFlat(int picnum);
 const uint8_t *R_GetSyntheticFlat(int picnum);
+void R_FreeSyntheticFlats(void);
 
 
 // R_*TextureNumForName returns the texture number for the texture name, or NO_TEXTURE if 

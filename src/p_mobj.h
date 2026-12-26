@@ -552,6 +552,7 @@ void    P_RemoveMobj(mobj_t *th);
 
 /* Hexen thing-id (TID) list. */
 void    P_CreateTIDList(void);
+void    P_FreeTIDList(void);
 void    P_InsertMobjIntoTIDList(mobj_t *mobj, short tid);
 void    P_RemoveMobjFromTIDList(mobj_t *mobj);
 void    P_RipperBlood(mobj_t *mo, mobj_t *bleeder);

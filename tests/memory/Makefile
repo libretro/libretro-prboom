@@ -3,7 +3,9 @@
 # at any offset, never written to, and never past the end of the file.  A
 # PK3 larger than its archive loads, a UDMF map uses only its own lumps, and
 # the nodes of DeePBSP and ZDBSP's compressed ones are read.  A state of the
-# level that is loaded does not have its lumps read again, but for UDMF.
+# level that is loaded does not have its lumps read again, but for UDMF.  What
+# a mod names (sounds, sprites, episodes, skills, texts) or sets goes when it
+# does, and all of it is there again the next time.
 #
 #   make -C tests/memory check IWAD=/abs/path/to/freedoom1.wad
 #
@@ -37,7 +39,10 @@ check: memory_test
 	./memory_test $(CORE) same $(FRAMES) $(O)/xnod.wad $(O)/znod.wad
 	./memory_test $(CORE) same $(FRAMES) $(O)/room.wad $(O)/room_fill.wad
 	./memory_test $(CORE) fails $(O)/room_bad.wad
-	./memory_test $(CORE) again $(O)/mod.wad $(O)/song.wad $(O)/iwad/straight.wad
+	./memory_test $(CORE) again $(O)/names.wad $(O)/mod.wad $(O)/song.wad $(O)/iwad/straight.wad
+	./memory_test $(CORE) after $(O)/names.wad $(O)/names.wad $(O)/freedoom1.wad
+	./memory_test $(CORE) after $(O)/freedoom1.wad $(O)/names.wad
+	./memory_test $(CORE) after $(O)/names.wad $(O)/names.wad
 ifeq ($(SAN),)
 	./memory_test $(CORE) cost $(O)/iwad/straight.wad
 	./memory_test $(CORE) cost $(O)/iwad/askew.wad

@@ -52,6 +52,7 @@
 #include "w_wad.h"
 #include "w_pk3.h"
 #include "w_disc.h"
+#include "u_png.h"
 #include "lprintf.h"
 
 #ifdef HAVE_MMAP
@@ -767,6 +768,8 @@ void W_ReleaseAllWads(void)
    }
 
    W_CloseDiscs();
+   W_PK3Forget();
+   U_PNGForget();
 
    numwadfiles = 0;
    free(wadfiles);

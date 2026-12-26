@@ -106,6 +106,7 @@ static int hw_plain_last;
 #include "u_decorate.h"
 #include "u_zmapinfo.h"
 #include "u_ztextures.h"
+#include "u_zanimdefs.h"
 #include "u_brightmap.h"
 #include "u_dynlight.h"
 #include "u_voxel.h"
@@ -2175,6 +2176,7 @@ void D_DoomDeinit(void)
   U_FreeMapInfo();
   U_FreeLanguage();
   U_ZTexturesFree();
+  U_FreeZAnims();
   U_FreeBrightmaps();
   U_FreeDynLights();
   U_FreeVoxels();

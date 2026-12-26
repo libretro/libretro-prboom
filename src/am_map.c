@@ -48,6 +48,7 @@
 #include "lprintf.h"  // jff 08/03/98 - declaration of lprintf
 #include "g_game.h"
 #include "v_video.h"
+#include "hw/hw_rhi.h"
 
 //jff 1/7/98 default automap colors added
 int mapcolor_back;    // map background
@@ -997,6 +998,17 @@ static dbool   AM_clipMline
 }
 #undef DOOUTCODE
 
+/* the map is the renderer's to draw, under the 2D layer */
+static dbool am_hw;
+
+static void AM_drawFline(fline_t *fl, int color)
+{
+  if (am_hw)
+    HW_MapLine(fl->a.x, fl->a.y, fl->b.x, fl->b.y, color);
+  else
+    V_DrawLine(fl, color);
+}
+
 //
 // AM_drawMline()
 //
@@ -1020,7 +1032,7 @@ static void AM_drawMline
     color=0;
 
   if (AM_clipMline(ml, &fl))
-    V_DrawLine(&fl, color); // draws it on frame buffer using fb coords
+    AM_drawFline(&fl, color); // draws it on frame buffer using fb coords
 }
 
 //
@@ -1587,13 +1599,13 @@ static INLINE void AM_drawCrosshair(int color)
    line.a.y = (f_h/2);
    line.b.x = (f_w/2)+1;
    line.b.y = (f_h/2);
-   V_DrawLine(&line, color);
+   AM_drawFline(&line, color);
 
    line.a.x = (f_w/2);
    line.a.y = (f_h/2)-1;
    line.b.x = (f_w/2);
    line.b.y = (f_h/2)+1;
-   V_DrawLine(&line, color);
+   AM_drawFline(&line, color);
 }
 
 //
@@ -1608,6 +1620,8 @@ void AM_Drawer (void)
   if (!(automapmode & am_active))
      return;
 
+  am_hw = hw_active && V_ListKey(f_w, f_h);
+
   if (!(automapmode & am_overlay)) // cph - If not overlay mode, clear background for the automap
     {
       /* mapcolor_back defaults to 247, which jff chose as a symbolic
@@ -1620,7 +1634,10 @@ void AM_Drawer (void)
       int back = mapcolor_back;
       if (back == 247) // jff 4/3/98 247 is the symbolic black token
         back = 0;
-      V_FillRect(f_x, f_y, f_w, f_h, (uint8_t)back); //jff 1/5/98 background default color
+      if (am_hw)
+        HW_MapGround(f_h, back);
+      else
+        V_FillRect(f_x, f_y, f_w, f_h, (uint8_t)back); //jff 1/5/98 background default color
     }
   if (automapmode & am_grid)
     AM_drawGrid(mapcolor_grid);      //jff 1/7/98 grid default color

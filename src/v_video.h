@@ -221,13 +221,14 @@ void V_ListEnd(void);
 void V_ListFlush(void);
 void V_ListForget(void);
 void V_ListAside(dbool on);
-int  V_ListKey(void);
+int  V_ListKey(int w, int h);  /* the upper left of the screen shows the scene */
 #else
 #define V_ListBegin() ((void)0)
 #define V_ListEnd() ((void)0)
 #define V_ListFlush() ((void)0)
 #define V_ListForget() ((void)0)
 #define V_ListAside(on) ((void)0)
+#define V_ListKey(w, h) 0
 #endif
 void V_DrawKept(const void *picture, unsigned serial);
 

@@ -4,8 +4,8 @@
  * The game draws as it always has, except that the 3D view is left to
  * this file: HW_RenderPlayerView marks the view's pixels in the software
  * screen as untouched and builds the scene as triangles, and
- * HW_FinishFrame lays the software screen - status bar, HUD, menus,
- * automap - over it as one texture.  Vertices and indices are written
+ * HW_FinishFrame lays the software screen - status bar, HUD, menus -
+ * over it as one texture.  Vertices and indices are written
  * straight into the memory the renderer lends for the frame.
  */
 #include <stdlib.h>
@@ -694,17 +694,17 @@ static void hw_key_row(int y, int w)
    memcpy(screens[0].data + (size_t)y * SCREENPITCH, key, (size_t)w * key_bytes);
 }
 
-/* the view's pixels belong to the scene: rows something was drawn on
+/* the pixels there belong to the scene: rows something was drawn on
  * since they were last cleared go back to the key.  A frame that was
  * not drawn had its rows marked and never looked at. */
-void HW_KeyView(void)
+void HW_KeyArea(int w, int h)
 {
    int y;
-   for (y = 0; y < viewheight && y < hw_held_from && y < MAX_SCREENHEIGHT; y++)
+   for (y = 0; y < h && y < hw_held_from && y < MAX_SCREENHEIGHT; y++)
    {
       if (!overlay_unkeyed[y] && !v_row_marks[y])
          continue;
-      hw_key_row(y, viewwidth);
+      hw_key_row(y, w);
    }
 }
 
@@ -723,8 +723,8 @@ void HW_RenderPlayerView(player_t *player)
 
    R_HWSetupFrame(player);
 
-   if (!V_ListKey())
-      HW_KeyView();
+   if (!V_ListKey(viewwidth, viewheight))
+      HW_KeyArea(viewwidth, viewheight);
 
    hw_frame_start();
    if (!frame_ok || level_pending)
@@ -968,6 +968,7 @@ void HW_RenderPlayerView(player_t *player)
    R_HWFinishFrame();
 }
 
+#define HW_MAP_ORDER 2000.0f      /* over the view, under the 2D layer's 3000 */
 static void hw_quad2d(unsigned texref, float x0, float y0, float x1, float y1,
       const float *rgba)
 {
@@ -991,6 +992,99 @@ static void hw_quad2d(unsigned texref, float x0, float y0, float x1, float y1,
       v[i].a = (unsigned char)(rgba[3] * 255.0f);
       v[i].light = 255; v[i].bright = 255; v[i].further = v[i].mapped = 0;
    }
+}
+
+/* The automap's quads, all of one prim as long as they follow one another. */
+static void hw_map_quad(const float (*at)[2], int color)
+{
+   hw_ctx_t *c = &ctx[0];
+   hw_prim_t *p = c->nprims ? &c->prims[c->nprims - 1] : NULL;
+   float sx = (float)frame.width / (float)SCREENWIDTH, sy = (float)frame.height / (float)SCREENHEIGHT;
+   unsigned char r, g, b;
+   hw_vertex_t *v;
+   int i;
+   if (p && p->order == HW_MAP_ORDER && p->texref == HW_TEX_WHITE && p->state == HW_ST_2D
+         && c->vcount + 4 <= c->vcap && (p->count & ~HW_QUADS) + 4u < HW_QUADS)
+   {
+      v = c->v + c->vcount;
+      c->vcount += 4;
+      p->count   = (unsigned short)(p->count + 4u);
+   }
+   else
+   {
+      if (!(v = HW_Alloc(c, HW_TEX_WHITE, HW_ST_2D, HW_VIEW_2D, 4, HW_MAP_ORDER)))
+         return;
+      c->prims[c->nprims - 1].count = (unsigned short)(4u | HW_QUADS);
+   }
+   color &= 255;
+   if (vid_pixelbytes == 2)
+   {
+      unsigned t = VID_PAL16(color, VID_COLORWEIGHTMASK);
+      r = (unsigned char)((t >> 11 & 31) * 255 / 31);
+      g = (unsigned char)((t >> 5 & 63) * 255 / 63);
+      b = (unsigned char)((t & 31) * 255 / 31);
+   }
+   else
+   {
+      unsigned t = VID_PALTC(color, VID_COLORWEIGHTMASK);
+      r = (unsigned char)(t >> 16);
+      g = (unsigned char)(t >> 8);
+      b = (unsigned char)t;
+   }
+   for (i = 0; i < 4; i++)
+   {
+      v[i].x = at[i][0] * sx;
+      v[i].y = at[i][1] * sy;
+      v[i].z = 0.0f;
+      v[i].u = v[i].v = 0.5f;
+      v[i].r = r; v[i].g = g; v[i].b = b; v[i].a = 255;
+      v[i].light = 255; v[i].bright = 255; v[i].further = v[i].mapped = 0;
+   }
+}
+
+void HW_MapGround(int h, int color)
+{
+   float at[4][2];
+   hw_frame_start();
+   if (!frame_ok)
+      return;
+   at[0][0] = at[1][0] = 0.0f;
+   at[2][0] = at[3][0] = (float)SCREENWIDTH;
+   at[0][1] = at[3][1] = 0.0f;
+   at[1][1] = at[2][1] = (float)h;
+   hw_map_quad((const float (*)[2])at, color);
+}
+
+/* As wide as a pixel of the software screen, or as one of the frame's if
+ * those are larger, across the way it runs least; a pixel whose middle is
+ * in it is one that V_DrawLine sets. */
+void HW_MapLine(int x0, int y0, int x1, int y1, int color)
+{
+   float at[4][2];
+   int down = abs(x1 - x0) <= abs(y1 - y0);     /* it runs down more than across */
+   int a0 = down ? y0 : x0, a1 = down ? y1 : x1, b0 = down ? x0 : y0, b1 = down ? x1 : y1;
+   float lo, hi, mid, slope, half;
+   int i;
+   hw_frame_start();
+   if (!frame_ok)
+      return;
+   half  = 0.5f * (down ? (float)SCREENWIDTH / (float)frame.width : (float)SCREENHEIGHT / (float)frame.height);
+   half  = half > 0.5f ? half : 0.5f;
+   slope = a1 != a0 ? (float)(b1 - b0) / (float)(a1 - a0) : 0.0f;
+   lo    = (float)(a0 < a1 ? a0 : a1);
+   hi    = (float)(a0 < a1 ? a1 : a0) + 1.0f;
+   /* half way between two pixels V_DrawLine takes the one further on */
+   mid   = (float)b0 + 0.5f + (b1 > b0 ? 1.0f / 128.0f : 0.0f);
+   for (i = 0; i < 4; i++)
+   {
+      /* round the way hw_quad2d goes: down on the left, up on the right */
+      int right = i >= 2, low = i == 1 || i == 2;
+      float along  = (down ? low : right) ? hi : lo;
+      float across = mid + slope * (along - ((float)a0 + 0.5f)) + ((down ? right : low) ? half : -half);
+      at[i][0] = down ? across : along;
+      at[i][1] = down ? along : across;
+   }
+   hw_map_quad((const float (*)[2])at, color);
 }
 
 /* a texel from its bytes, whichever way round the machine keeps a word */

@@ -35,7 +35,7 @@ Read the section that covers the code you touch before touching it.
 ## Hardware renderers (src/hw)
 
 The Renderer option's hardware entries draw the 3D view on the GPU; the
-software screen (status bar, HUD, menus, automap) is laid over it as one
+software screen (status bar, HUD, menus) is laid over it as one
 texture. `hw_rhi.h` is the line: the builder (`hw_main.c`, `hw_scene.c`,
 `hw_tex.c`) knows Doom and writes a vertex stream, an index stream and a
 list of batches; a renderer (`hw_gl.c`, `hw_vk.c`, `hw_d3d9.c`,
@@ -136,7 +136,12 @@ and nothing of Doom.
   is on the list and the rest of the frame as it comes; and a picture kept
   in memory of its own is drawn inside `V_ListAside` and shown with
   `V_DrawKept`, with a new number when it is made again. `held=` in the
-  lane counts. The status bar is drawn by its delta path on plain frames,
+  lane counts.
+  The automap's ground and lines are not on it: they are the renderer's,
+  drawn anew each frame as quads under the 2D layer (`HW_MapGround`,
+  `HW_MapLine`), whose rows there show the scene (`V_ListKey`). A line
+  covers the pixels `V_DrawLine` sets, bar one it passes just between two
+  of, and is as fine as the frame at a higher internal resolution. The status bar is drawn by its delta path on plain frames,
   and Heretic's and Hexen's are left as they are when the calls they would
   draw with add up to what they did (`ST_HeldFrom`, `V_TallyStart`): a
   drawer that can be asked that way changes nothing but the screen.

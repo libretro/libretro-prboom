@@ -257,6 +257,8 @@ struct player_s;
 #define HW_Reset() ((void)0)
 #define HW_GrabStart(on) ((void)0)
 #define HW_WipeReady() 0
+#define HW_MapGround(h, color) ((void)0)
+#define HW_MapLine(x0, y0, x1, y1, color) ((void)0)
 #define HW_WipeHeld() 0
 #define HW_WipeEnd(s, w, h, p) ((void)0)
 #define HW_WipeStep(y, n, layer, last) ((void)0)
@@ -275,7 +277,11 @@ extern int hw_plain_frame;
 /* the first row of the software screen that the next view leaves alone:
  * what is over it there is what was */
 extern int hw_held_from;
-void HW_KeyView(void);           /* the view's part of the software screen shows the scene */
+void HW_KeyArea(int w, int h);   /* the upper left of the software screen shows the scene */
+/* The automap, under the 2D layer: its ground, of the first h rows, and
+ * its lines, from pixel to pixel of the software screen. */
+void HW_MapGround(int h, int color);
+void HW_MapLine(int x0, int y0, int x1, int y1, int color);
 enum hw_renderer HW_Renderer(void);
 const hw_backend_t *HW_Select(enum hw_renderer r);
 void HW_ContextReset(void);

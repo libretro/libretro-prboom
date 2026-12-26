@@ -123,6 +123,14 @@ SLAB_DUMP  ?= 390,412,420,480
 # each was drawn, converted and compared whole, 2 to 4 ms at 2560x1600.
 UI_FRAMES ?= 610
 UI_HELD   ?= 80
+# and a map that never stands still: its lines are the renderer's to draw,
+# where software has them, and the 2D layer over them is left as it is.
+# Drawn on that, 72 of a hundred frames were held and 25 rows sent for each,
+# where it is 95 and 4.
+MAP_ARGS  ?= frames=500 dump=315,345,375,405,455,495 \
+	press=3@100,8@140,8@180,8@220,2@300,4@310+20,5@332+40,4@374+20,6@396+20,7@418+40,6@460+20,4@482+8,5@492+8
+MAP_HELD  ?= 90
+MAP_ROWS  ?= 20
 # a stretch of the demo with pickups and hits in it: the flashes are a
 # tint the renderer draws, so the status bar is not drawn and sent again
 # for each frame of one.  Sent again it was 4 rows a frame over the run.
@@ -547,6 +555,14 @@ check: all
 	   VK_ICD_FILENAMES=$(LVP) ./hw_host $(CORE) $(IWAD) frames=$(UI_FRAMES) dump=$(UI_DUMP) out=check_ui \
 	      $(SAME) press=$(UI_PRESS) prboom-renderer=$$r misses=0 held=$(UI_HELD) against=check_uisw far=4 2>check.log >check_ui.txt \
 	      || { grep '^against' check_ui.txt; cat check.log; echo "FAILED: $$r with the menu and the automap"; exit 1; }; \
+	done; \
+	./hw_host $(CORE) $(IWAD) $(MAP_ARGS) out=check_uisw $(SAME) \
+	   prboom-renderer=software >/dev/null 2>check.log \
+	   || { cat check.log; echo "FAILED: software reference for a moving automap"; exit 1; }; \
+	for r in gl1 arb2 es2 es3 es31 vulkan; do \
+	   VK_ICD_FILENAMES=$(LVP) ./hw_host $(CORE) $(IWAD) $(MAP_ARGS) out=check_ui $(SAME) \
+	      prboom-renderer=$$r misses=0 held=$(MAP_HELD) rows=$(MAP_ROWS) against=check_uisw bar=0 far=1 2>check.log >check_ui.txt \
+	      || { grep '^against' check_ui.txt; cat check.log; echo "FAILED: $$r with a moving automap"; exit 1; }; \
 	done; \
 	./hw_host $(CORE) $(IWAD) $(HDR_ARGS) out=check_hsw $(HDR) \
 	   prboom-renderer=software >check_hsw.txt 2>check.log \

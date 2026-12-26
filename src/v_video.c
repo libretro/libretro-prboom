@@ -397,9 +397,9 @@ static int V_ListAdd(int op, int words, int a, int b, int c, int d, int e, int f
 #define V_HIGH(w)    ((int)(w) >> 16)
 #define V_LOW(w)     ((int)(short)((w) & 0xffff))
 
-int V_ListKey(void)
+int V_ListKey(int w, int h)
 {
-  return V_ListAdd(V_OP_KEY, 1, V_TWO(viewwidth, viewheight), 0, 0, 0, 0, 0);
+  return V_ListAdd(V_OP_KEY, 1, V_TWO(w, h), 0, 0, 0, 0, 0);
 }
 #else
 #define V_ListAdd(op, words, a, b, c, d, e, f) 0
@@ -2124,7 +2124,7 @@ static void V_ListPlay(void)
     switch (v_list[i] >> 8)
     {
       case V_OP_KEY:
-        HW_KeyView();
+        HW_KeyArea(V_HIGH(w[0]), V_LOW(w[0]));
         break;
       case V_OP_COPY:
         V_CopyRect(V_HIGH(w[0]), V_LOW(w[0]), V_HIGH(w[3]), V_HIGH(w[1]), V_LOW(w[1]),

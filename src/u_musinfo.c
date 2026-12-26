@@ -50,19 +50,9 @@
 
 #include "u_musinfo.h"
 
-#define MAX_MUS_ENTRIES 64
-
 //
 //MUSINFO lump
 //
-
-typedef struct musinfo_s
-{
-  mobj_t *mapthing;
-  mobj_t *lastmapthing;
-  int tics;
-  int items[MAX_MUS_ENTRIES];
-} musinfo_t;
 
 musinfo_t musinfo;
 

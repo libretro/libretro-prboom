@@ -38,6 +38,7 @@
 
 #include "d_player.h"
 
+void P_TorchState(int *words, int load);
 void P_PlayerThink(player_t *player);
 void P_CheckPitch(angle_t *pitch);
 

@@ -3190,9 +3190,9 @@ dbool PIT_ChangeSector (mobj_t* thing)
 
     /* killough 8/10/98: remove dependence on order of evaluation */
     t = P_Random(pr_crush);
-    mo->momx = (t - P_Random (pr_crush))<<12;
+    mo->momx = (t - P_Random (pr_crush))*(1<<12);
     t = P_Random(pr_crush);
-    mo->momy = (t - P_Random (pr_crush))<<12;
+    mo->momy = (t - P_Random (pr_crush))*(1<<12);
   }
 
   // keep checking (crush other things)

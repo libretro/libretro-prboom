@@ -1805,8 +1805,8 @@ static void R_DrawPSprite (pspdef_t *psp, int lightlevel)
 
       if (old->state && old->state->sprite == psp->state->sprite)
       {
-         sx = old->sx + FixedMul (tic_vars.frac, psp->sx - old->sx);
-         sy = old->sy + FixedMul (tic_vars.frac, psp->sy - old->sy);
+         sx = old->sx + FixedMul (R_PictureFrac(), psp->sx - old->sx);
+         sy = old->sy + FixedMul (R_PictureFrac(), psp->sy - old->sy);
       }
    }
 

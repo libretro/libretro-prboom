@@ -68,6 +68,11 @@ void P_UnArchiveRNG(void);
 void P_ArchiveMap(void);
 void P_UnArchiveMap(void);
 
+/* what is in a save state and in no savegame */
+int  P_RestCount(void);
+int  P_RestSave(unsigned char *out);
+void P_RestLoad(const unsigned char *in, int count);
+
 extern uint8_t *save_p;
 void P_SetSaveBufferEnd(const uint8_t *end);
 void CheckSaveGame(size_t,const char*, int);              /* killough */

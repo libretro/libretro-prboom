@@ -62,6 +62,7 @@
 #include "i_sound.h"
 #include "r_demo.h"
 #include "r_fps.h"
+#include "st_stuff.h"
 
 #include <libretro.h>
 #include <streams/file_stream.h>
@@ -5033,6 +5034,7 @@ dbool M_Responder (event_t* ev) {
   usegamma == 3 ? s_GAMMALVL3 :
   s_GAMMALVL4;
       V_SetPalette(0);
+      ST_PaletteAgain();
       return TRUE;
       }
 
@@ -6071,6 +6073,7 @@ void M_ClearMenus (void)
   // Have to call this here to ensure that any changes to the
   // gamma correction level are applied immediately...
   V_SetPalette(0);
+  ST_PaletteAgain();
 
   // if (!netgame && usergame && paused)
   //     sendpause = TRUE;

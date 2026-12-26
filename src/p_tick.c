@@ -122,7 +122,6 @@ void P_UnlinkThinkerClass(thinker_t *thinker)
 
 void P_UpdateThinker(thinker_t *thinker)
 {
-  thinker_t *th = NULL;
   // find the class the thinker belongs to
 
   int class =
@@ -133,12 +132,16 @@ void P_UpdateThinker(thinker_t *thinker)
     ((mobj_t *) thinker)->flags & MF_FRIEND ?
     th_friends : th_enemies : th_misc;
 
-  /* Remove from current thread, if in one */
+  P_LinkThinkerClass(thinker, class);
+}
+
+/* To the end of that list, from the one it is in, if any. */
+void P_LinkThinkerClass(thinker_t *thinker, int class)
+{
+  thinker_t *th = &thinkerclasscap[class];
+
   if (thinker->cnext)
     P_UnlinkThinkerClass(thinker);
-
-  // Add to appropriate thread
-  th = &thinkerclasscap[class];
   th->cprev->cnext = thinker;
   thinker->cnext = th;
   thinker->cprev = th->cprev;

@@ -77,6 +77,7 @@ void ST_Init(void);
  * reallocated, since the cache describes buffer contents. */
 void ST_InvalidateBackground(void);
 void ST_Redraw(void);
+void ST_PaletteAgain(void);
 
 /* Clear the face animation state for the next session. */
 void ST_ResetFace(void);

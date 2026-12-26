@@ -218,6 +218,9 @@ extern int FinaleCount; // made static
 extern int  defaultskill;      //jff 3/24/98 default skill
 extern dbool   haswolflevels;  //jff 4/18/98 wolf levels present
 
+extern struct mobj_s **bodyque;
+extern dbool secretexit;
+void G_BodyQueueRoom(void);
 extern int  bodyquesize;       // killough 2/8/98: adustable corpse limit
 
 // killough 5/2/98: moved from d_deh.c:

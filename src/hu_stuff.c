@@ -773,7 +773,6 @@ void HU_Drawer(void)
   char ammostr[80];  //jff 3/8/98 allow plenty room for dehacked mods
   char healthstr[80];//jff
   char armorstr[80]; //jff
-  int doit;
 
   // don't draw anything if there's a fullscreen menu up
   if (menuactive == mnact_full)
@@ -828,8 +827,6 @@ void HU_Drawer(void)
     !(automapmode & am_active)       // automap is not active
   )
   {
-    doit = !(gametic&1); //jff 3/4/98 speed update up for slow systems
-    if (doit)            //jff 8/7/98 update every time, avoid lag in update
     {
       HU_MoveHud();                  // insure HUD display coords are correct
 
@@ -898,7 +895,6 @@ void HU_Drawer(void)
     HUlib_drawTextLine(&w_ammo, FALSE);
 
     // do the hud health display
-    if (doit)
     {
       int health = plr->health;
       int healthbars = health>100? 25 : health/4;
@@ -953,7 +949,6 @@ void HU_Drawer(void)
     HUlib_drawTextLine(&w_health, FALSE);
 
     // do the hud armor display
-    if (doit)
     {
       int armor = plr->armorpoints;
       int armorbars = armor>100? 25 : armor/4;
@@ -1009,7 +1004,6 @@ void HU_Drawer(void)
     // do the hud weapon display
     if(hud_showweapons)
     {
-      if (doit)
       {
         int i, w, ammolevel;
 
@@ -1168,7 +1162,6 @@ void HU_Drawer(void)
     } //jff 3/17/98 end of deathmatch clause
     else if (hud_showkeys)
     {
-      if (doit)
       {
         int k;
         dbool haskeys = FALSE;
@@ -1282,7 +1275,6 @@ void HU_Drawer(void)
     // display the hud kills/items/secret display if optioned
     if (hud_showstats)
     {
-      if (doit)
       {
         // clear the internal widget text buffer
         HUlib_clearTextLine(&w_monsec);

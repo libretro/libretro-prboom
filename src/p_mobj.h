@@ -528,6 +528,7 @@ typedef struct mobj_s
 
 // Time interval for item respawning.
 #define ITEMQUESIZE     128
+int P_ItemQueue(int i, int *words, int count);
 
 #define FLOATSPEED      (FRACUNIT*4)
 #define STOPSPEED       (FRACUNIT/16)

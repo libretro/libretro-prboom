@@ -177,6 +177,13 @@ void R_ResetViewInterpolation ()
 }
 
 
+/* How far the picture is from the last tic to the next: all of the way while
+ * nothing moves, behind a menu or in a pause. */
+fixed_t R_PictureFrac(void)
+{
+  return paused || (menuactive && !demoplayback) ? FRACUNIT : tic_vars.frac;
+}
+
 static void R_CopyInterpToOld (int i)
 {
   switch (curipos[i].type)

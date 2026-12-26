@@ -1427,6 +1427,18 @@ void G_PlayerReborn (int player)
     p->maxammo[i] = heretic ? heretic_maxammo[i] : maxammo[i];
 }
 
+/* The queue is as long as the setting says, which may change. */
+void G_BodyQueueRoom(void)
+{
+  static int queuesize;
+  if (queuesize < bodyquesize)
+  {
+    bodyque = realloc(bodyque, bodyquesize*sizeof*bodyque);
+    memset(bodyque+queuesize, 0, (bodyquesize-queuesize)*sizeof*bodyque);
+    queuesize = bodyquesize;
+  }
+}
+
 /*
 ====================
 =
@@ -1475,15 +1487,8 @@ static dbool   G_CheckSpot(int playernum, mapthing_t *mthing)
 
   if (bodyquesize > 0)
     {
-      static int queuesize;
-      if (queuesize < bodyquesize)
-	{
-	  bodyque = realloc(bodyque, bodyquesize*sizeof*bodyque);
-	  memset(bodyque+queuesize, 0,
-		 (bodyquesize-queuesize)*sizeof*bodyque);
-	  queuesize = bodyquesize;
-	}
-      if (bodyqueslot >= bodyquesize)
+      G_BodyQueueRoom();
+      if (bodyqueslot >= bodyquesize && bodyque[bodyqueslot % bodyquesize])
 	P_RemoveMobj(bodyque[bodyqueslot % bodyquesize]);
       bodyque[bodyqueslot++ % bodyquesize] = players[playernum].mo;
     }

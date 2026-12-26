@@ -6418,8 +6418,8 @@ void HW_ScenePSprites(hw_ctx_t *c, float vx, float vy, float vw, float vh)
          const psp_inter_t *old = &psp_oldpos[pl - players][i];
          if (old->state && old->state->sprite == psp->state->sprite)
          {
-            psx = old->sx + FixedMul(tic_vars.frac, psp->sx - old->sx);
-            psy = old->sy + FixedMul(tic_vars.frac, psp->sy - old->sy);
+            psx = old->sx + FixedMul(R_PictureFrac(), psp->sx - old->sx);
+            psy = old->sy + FixedMul(R_PictureFrac(), psp->sy - old->sy);
          }
       }
       x0 = vx + vw * 0.5f + (HW_F(psx) - 160.0f - (float)ti->left) * sxs;

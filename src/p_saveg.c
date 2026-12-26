@@ -37,6 +37,12 @@
 #include "p_spec.h"
 #include "p_tick.h"
 #include "p_saveg.h"
+#include "p_user.h"
+#include "p_map.h"
+#include "hu_stuff.h"
+#include "g_game.h"
+#include "s_sound.h"
+#include "u_musinfo.h"
 #include "map_format.h"
 #include "m_random.h"
 #include "am_map.h"
@@ -2070,4 +2076,208 @@ void P_UnArchiveSounds(void)
       SN_ChangeNodeData(0, seqOffset, delayTics, volume, soundID);
     i++;
   }
+}
+
+/* ---- what a savegame has no place for ------------------------------------
+ *
+ * and a save state does: words, after its other tables.  A thing is named
+ * by its archiveNum, -1 for none.  The scroll of a floor or ceiling, the
+ * stairs being built, the MUSINFO thing whose song is about to start, the
+ * players' bodies and the items that are to come back are all begun anew by
+ * the level a load sets up.  A message said since the last tic is shown at
+ * the next one, and what the last move bumped into is asked for by Raven's
+ * things. */
+
+#define REST_SAID   128             /* bytes of it */
+#define REST_SAY    (13 + SAVEDESCLEN / 4)
+#define REST_HEAD   (REST_SAY + REST_SAID / 4)
+#define REST_SECTOR 8
+
+/* room for as many words as there may ever be */
+int P_RestCount(void)
+{
+  return REST_HEAD + ITEMQUESIZE * 4
+       + (bodyquesize > 0 ? bodyquesize : 0)
+       + (gamestate == GS_LEVEL ? numsectors * REST_SECTOR : 0);
+}
+
+static int P_RestThing(const mobj_t *mo)
+{
+  return mo && mo->thinker.function.arg1 == (void (*)(void *))P_MobjThinker
+       ? mo->archiveNum : -1;
+}
+
+/* the words may be at any address */
+static int32_t P_RestGet(const unsigned char *in, int i)
+{
+  int32_t v;
+  memcpy(&v, in + (size_t)i * sizeof(v), sizeof(v));
+  return v;
+}
+
+static void P_RestPut(unsigned char *out, int i, int32_t v)
+{
+  memcpy(out + (size_t)i * sizeof(v), &v, sizeof(v));
+}
+
+int P_RestSave(unsigned char *out)
+{
+  int i, k, words[4], bodies = 0, n = REST_HEAD, at;
+  const char *said;
+
+  memset(out, 0, REST_HEAD * sizeof(int32_t));
+  P_RestPut(out, 0, paused);
+  P_RestPut(out, 1, secretexit);
+  P_TorchState(words, 0);
+  P_RestPut(out, 2, words[0]);
+  P_RestPut(out, 3, words[0] ? words[1] : 0);
+  for (i = 0; i < SAVEDESCLEN && savedescription[i]; i++)
+    out[13 * sizeof(int32_t) + i] = (unsigned char)savedescription[i];
+  P_RestPut(out, 11, message_dontfuckwithme);
+  P_RestPut(out, 12, -1);
+  said = players[displayplayer].message;
+  for (i = 0; said && said[i] && i < REST_SAID - 1; i++)
+    out[REST_SAY * sizeof(int32_t) + i] = (unsigned char)said[i];
+  if (gamestate != GS_LEVEL)
+    return n;
+
+  P_RestPut(out, 4, P_RestThing(musinfo.mapthing));
+  P_RestPut(out, 5, P_RestThing(musinfo.lastmapthing));
+  P_RestPut(out, 6, musinfo.tics);
+  if (deathmatch == 2)              /* nor is the queue looked at else */
+  {
+    k = P_ItemQueue(0, words, -1);
+    P_RestPut(out, 7, k);
+    for (i = 0; i < k; i++)
+    {
+      P_ItemQueue(i, words, -1);
+      for (at = 0; at < 4; at++)
+        P_RestPut(out, n++, words[at]);
+    }
+  }
+  P_RestPut(out, 8, bodyqueslot);
+  for (; bodies < bodyquesize && bodies < bodyqueslot; bodies++)
+    P_RestPut(out, n + bodies, -1);
+  P_RestPut(out, 9, bodies);
+  if (bodies || BlockingMobj)
+  {
+    /* one that is gone may be memory of something else */
+    const thinker_t *th;
+    for (th = thinkercap.next; th != &thinkercap; th = th->next)
+    {
+      if (th == (const thinker_t *)BlockingMobj)
+        P_RestPut(out, 12, P_RestThing(BlockingMobj));
+      for (i = 0; i < bodies; i++)
+        if (th == (const thinker_t *)bodyque[i])
+          P_RestPut(out, n + i, P_RestThing(bodyque[i]));
+    }
+  }
+  n += bodies;
+  at = n;
+  for (i = 0; i < numsectors; i++)
+  {
+    const sector_t *sec = &sectors[i];
+    if (!(sec->floor_xoffs | sec->floor_yoffs | sec->ceiling_xoffs
+          | sec->ceiling_yoffs | sec->stairlock)
+        && sec->prevsec == -1 && sec->nextsec == -1)
+      continue;
+    P_RestPut(out, n++, i);
+    P_RestPut(out, n++, sec->floor_xoffs);
+    P_RestPut(out, n++, sec->floor_yoffs);
+    P_RestPut(out, n++, sec->ceiling_xoffs);
+    P_RestPut(out, n++, sec->ceiling_yoffs);
+    P_RestPut(out, n++, sec->stairlock);
+    P_RestPut(out, n++, sec->prevsec);
+    P_RestPut(out, n++, sec->nextsec);
+  }
+  P_RestPut(out, 10, (n - at) / REST_SECTOR);
+  return n;
+}
+
+/* The things have their archiveNum from the state by now. */
+void P_RestLoad(const unsigned char *in, int count)
+{
+  int i, k, words[4], bodies, n = REST_HEAD, was = paused;
+
+  if (count < REST_HEAD || P_RestGet(in, 7) < 0 || P_RestGet(in, 7) >= ITEMQUESIZE
+      || P_RestGet(in, 9) < 0 || P_RestGet(in, 9) > count || P_RestGet(in, 10) < 0 || P_RestGet(in, 10) > numsectors
+      || count != REST_HEAD + P_RestGet(in, 7) * 4 + P_RestGet(in, 9) + P_RestGet(in, 10) * REST_SECTOR)
+    return;
+  paused     = P_RestGet(in, 0);
+  secretexit = P_RestGet(in, 1);
+  words[0]   = P_RestGet(in, 2);
+  words[1]   = P_RestGet(in, 3);
+  P_TorchState(words, 1);
+  memcpy(savedescription, in + 13 * sizeof(int32_t), SAVEDESCLEN);
+  savedescription[SAVEDESCLEN - 1] = 0;
+  {
+    static char said[REST_SAID];
+    memcpy(said, in + REST_SAY * sizeof(int32_t), sizeof(said));
+    said[REST_SAID - 1] = 0;
+    players[displayplayer].message = said[0] ? said : NULL;
+    message_dontfuckwithme         = P_RestGet(in, 11);
+  }
+  if (paused && !was)
+    S_PauseSound();
+  else if (was && !paused)
+    S_ResumeSound();
+  if (gamestate != GS_LEVEL)
+    return;
+
+  musinfo.mapthing = musinfo.lastmapthing = BlockingMobj = NULL;
+  musinfo.tics     = P_RestGet(in, 6);
+  P_ItemQueue(0, words, 0);
+  for (i = 0; i < P_RestGet(in, 7); i++)
+  {
+    for (k = 0; k < 4; k++)
+      words[k] = P_RestGet(in, n++);
+    P_ItemQueue(i, words, i + 1);
+  }
+  bodies = P_RestGet(in, 9) <= bodyquesize ? P_RestGet(in, 9) : 0;
+  if (bodies)
+    G_BodyQueueRoom();
+  bodyqueslot = bodies ? P_RestGet(in, 8) : 0;
+  for (i = 0; i < bodies; i++)
+    bodyque[i] = NULL;
+  if (bodies || P_RestGet(in, 4) >= 0 || P_RestGet(in, 5) >= 0
+      || P_RestGet(in, 12) >= 0)
+  {
+    thinker_t *th;
+    for (th = thinkercap.next; th != &thinkercap; th = th->next)
+      if (th->function.arg1 == (void (*)(void *))P_MobjThinker)
+      {
+        mobj_t *mo = (mobj_t *)th;
+        if (mo->archiveNum < 0)
+          continue;
+        if (mo->archiveNum == P_RestGet(in, 4)) musinfo.mapthing     = mo;
+        if (mo->archiveNum == P_RestGet(in, 5)) musinfo.lastmapthing = mo;
+        if (mo->archiveNum == P_RestGet(in, 12)) BlockingMobj        = mo;
+        for (i = 0; i < bodies; i++)
+          if (mo->archiveNum == P_RestGet(in, n + i))
+            bodyque[i] = mo;
+      }
+  }
+  n += P_RestGet(in, 9);
+
+  for (i = 0; i < numsectors; i++)
+  {
+    sector_t *sec = &sectors[i];
+    sec->floor_xoffs = sec->floor_yoffs = sec->ceiling_xoffs = sec->ceiling_yoffs = 0;
+    sec->stairlock   = 0;
+    sec->prevsec     = sec->nextsec = -1;
+  }
+  for (i = 0; i < P_RestGet(in, 10); i++, n += REST_SECTOR)
+    if (P_RestGet(in, n) >= 0 && P_RestGet(in, n) < numsectors
+        && P_RestGet(in, n + 6) >= -1 && P_RestGet(in, n + 6) < numsectors
+        && P_RestGet(in, n + 7) >= -1 && P_RestGet(in, n + 7) < numsectors)
+    {
+      sector_t *sec = &sectors[P_RestGet(in, n)];
+      sec->floor_xoffs   = P_RestGet(in, n + 1);
+      sec->floor_yoffs   = P_RestGet(in, n + 2);
+      sec->ceiling_xoffs = P_RestGet(in, n + 3);
+      sec->ceiling_yoffs = P_RestGet(in, n + 4);
+      sec->stairlock     = P_RestGet(in, n + 5);
+      sec->prevsec       = P_RestGet(in, n + 6);
+      sec->nextsec       = P_RestGet(in, n + 7);
+    }
 }

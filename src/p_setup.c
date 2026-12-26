@@ -56,6 +56,7 @@
 #include "p_map.h"
 #include "hw/hw_rhi.h"
 #include "p_setup.h"
+#include "p_user.h"
 #include "r_decal.h"
 #include "u_zanimdefs.h"
 #include "u_voxel.h"
@@ -3242,6 +3243,7 @@ void P_SetupLevel(int episode, int map, int playermask, skill_t skill)
    }
 
    P_InitThinkers();
+   BlockingMobj = NULL;
    U_ZSecActClear();    /* forget the previous level's sector actions */
    P_ConversationEnd();   /* close any conversation left open */
    P_ConversationClear(); /* drop the previous level's Strife dialogue */
@@ -3760,6 +3762,12 @@ void P_Deinit(void)
    P_DropMap();
    last_setup_whole = FALSE;
    p_loading_state  = FALSE;
+
+   secretexit = FALSE;
+   {
+      int none[2] = { 0, 0 };
+      P_TorchState(none, 1);
+   }
 
    /* rejectlump is a lump index into the wad set this session opened.
     * A session that ends with a level still loaded leaves it set, and

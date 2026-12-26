@@ -56,6 +56,7 @@ static int hw_scale_option = 1;
 #include "../src/f_wipe.h"
 #include "../src/p_setup.h"
 #include "../src/m_random.h"
+#include "../src/p_saveg.h"
 #include "../src/w_wad.h"
 #include "../src/w_disc.h"
 #include "../src/r_draw.h"
@@ -3640,6 +3641,9 @@ extern menu_t CompatDef;
 extern menu_t MessageDef;
 extern menu_t ChatStrDef;
 extern menu_t SetupDef;
+extern menu_t RavenMainDef;
+extern menu_t RavenFilesDef;
+extern menu_t ClassDef;
 
 static menu_t *menus[] = {
 		   &MainDef,
@@ -3664,7 +3668,10 @@ static menu_t *menus[] = {
 		   &MessageDef,
 		   &ChatStrDef,
 		   &SetupDef,
-		   &LinkDef
+		   &LinkDef,
+		   &RavenMainDef,
+		   &RavenFilesDef,
+		   &ClassDef
 };
 
 #define NUMKEYS 512
@@ -3744,7 +3751,8 @@ struct extra_serialize {
   } psp_old[MAXPLAYERS][NUMPSPRITES];
   /* For each map object, in thinker order: where it was a tic ago, and
    * its place in its sector's list and in its blockmap cell's (-1 when
-   * in none).  Five words apiece, between the link state and the
+   * in none), and in the friends' (even) or the enemies' (odd), which a
+   * monster looking for another goes through.  Six words apiece, between the link state and the
    * savegame.  A load links the objects in afresh, and those lists'
    * order decides which of two sprites is drawn in front and which of
    * two things is struck first. */
@@ -3802,9 +3810,13 @@ struct extra_serialize {
   int32_t  buttons[STATE_BUTTON_WORDS];
   /* asked for between tics, for the next one's command: G_StagedSave */
   int32_t  staged[2];
+  /* what the next game's random numbers start from */
+  uint32_t rngseed;
+  /* P_RestSave's words, after the light of the sectors */
+  uint32_t rest_count;
 };
 
-#define STATE_MOBJ_WORDS 5
+#define STATE_MOBJ_WORDS 6
 /* a channel's five words, then what its sound comes from: 0 nothing,
  * 1 an object (its table entry), 2 a sector, 3 a polyobject, 4 a line
  * (a switch pressed), 5 a switch coming back out */
@@ -3981,7 +3993,7 @@ static void *state_find_origin(int32_t kind, int32_t idx, int level)
  * icon of sin). */
 #define STATE_PER_THING  ((sizeof(mobj_t) + 64) * 3 / 2)
 #define STATE_PER_LINE   64
-#define STATE_PER_SECTOR 96
+#define STATE_PER_SECTOR 128
 
 /* Of the largest map there is; worked out when the game is loaded. */
 static size_t state_need;
@@ -4020,7 +4032,7 @@ size_t retro_serialize_size(void)
   }
 
   return sizeof(struct extra_serialize) + D_LinkStateSize()
-     + I_SoundStateSize() + 32 * STATE_CHAN_WORDS * sizeof(int32_t)
+     + I_SoundStateSize() + 8192 + 32 * STATE_CHAN_WORDS * sizeof(int32_t)
      + STATE_MUSIC_MAX + MAX_SCREENWIDTH * sizeof(int32_t)
      + state_need;
 }
@@ -4127,6 +4139,45 @@ static void state_restore_lists(const void *table, size_t n)
    }
 }
 
+/* The friends and the enemies go back to the lists they were in, in the
+ * order of then.  What a thing is now does not say which it was in: one just
+ * killed is still in it.  The scratch has room for every thinker. */
+static void state_restore_classes(const void *table, size_t n)
+{
+   thinker_t *th;
+   int        k;
+
+   for (k = 0; k < 2; k++)
+   {
+      size_t count = 0, i;
+
+      for (i = 0; i < state_order_cap; i++)
+         state_order_scratch[i] = NULL;
+      for (th = thinkercap.next; th != &thinkercap; th = th->next)
+      {
+         int32_t rank;
+         if (!state_is_mobj(th) || (size_t)((mobj_t *)th)->archiveNum >= n)
+            continue;
+         rank = state_get(table, (size_t)((mobj_t *)th)->archiveNum, 5);
+         if (rank < 0)
+         {
+            if (!k)
+               P_LinkThinkerClass(th, th_misc);
+         }
+         else if ((rank & 1) == k && (size_t)(rank >> 1) < state_order_cap)
+         {
+            state_order_scratch[rank >> 1] = th;
+            if (count <= (size_t)(rank >> 1))
+               count = (size_t)(rank >> 1) + 1;
+         }
+      }
+      for (i = 0; i < count; i++)
+         if (state_order_scratch[i])
+            P_LinkThinkerClass(state_order_scratch[i], k ? th_enemies : th_friends);
+   }
+   P_ForgetHurtRun();
+}
+
 bool retro_serialize(void *data_, size_t size)
 {
   unsigned i;
@@ -4162,6 +4213,7 @@ bool retro_serialize(void *data_, size_t size)
            state_put(out, entry, 2, mo->PrevZ);
            state_put(out, entry, 3, -1);
            state_put(out, entry, 4, -1);
+           state_put(out, entry, 5, -1);
            entry++;
         }
      {
@@ -4195,6 +4247,17 @@ bool retro_serialize(void *data_, size_t size)
                  if (state_is_mobj(&mo->thinker))
                     state_put(out, (size_t)mo->archiveNum, 4, rank++);
            }
+        for (k = 0; k < 2; k++)
+        {
+           thinker_t *cap = &thinkerclasscap[k ? th_enemies : th_friends];
+           int32_t rank = k;
+           for (th = cap->cnext; th != cap; th = th->cnext)
+              if (state_is_mobj(th))
+              {
+                 state_put(out, (size_t)((mobj_t *)th)->archiveNum, 5, rank);
+                 rank += 2;
+              }
+        }
      }
      head += (size_t)prevs * STATE_MOBJ_WORDS * sizeof(fixed_t);
      {
@@ -4244,6 +4307,11 @@ bool retro_serialize(void *data_, size_t size)
      }
   }
   extra->prev_count = prevs;
+
+  if (size - head < (size_t)P_RestCount() * sizeof(int32_t))
+     return false;
+  extra->rest_count = (uint32_t)P_RestSave((unsigned char *) data_ + head);
+  head += (size_t)extra->rest_count * sizeof(int32_t);
 
   {
      /* before the savegame is written: Hexen's uses archiveNum too */
@@ -4300,13 +4368,13 @@ bool retro_serialize(void *data_, size_t size)
         return false;
      head = size;               /* it clears what it leaves */
 
-     if (viewplayer && viewplayer->mo)
+     if (players[displayplayer].mo)
      {
-        extra->prevx = viewplayer->mo->PrevX;
-        extra->prevy = viewplayer->mo->PrevY;
-        extra->prevz = viewplayer->prev_viewz;
-        extra->prevangle = viewplayer->prev_viewangle;
-        extra->prevpitch = viewplayer->prev_viewpitch;
+        extra->prevx = players[displayplayer].mo->PrevX;
+        extra->prevy = players[displayplayer].mo->PrevY;
+        extra->prevz = players[displayplayer].prev_viewz;
+        extra->prevangle = players[displayplayer].prev_viewangle;
+        extra->prevpitch = players[displayplayer].prev_viewpitch;
      }
   }
 
@@ -4319,7 +4387,8 @@ bool retro_serialize(void *data_, size_t size)
   HU_MessageSave(extra->hu_message);
   extra->melting = D_MeltRunning();
   extra->shown_state = D_ShownState(0, 0);
-  if (hexen && gamestate == GS_LEVEL)
+  /* the animations go on from one level into the next */
+  if (hexen)
   {
      int words[STATE_HEXEN_WORDS], n, k;
      n = P_HexenAnimStateSave(words, STATE_HEXEN_WORDS);
@@ -4340,6 +4409,7 @@ bool retro_serialize(void *data_, size_t size)
      extra->staged[0] = words[0];
      extra->staged[1] = words[1];
   }
+  extra->rngseed = (uint32_t)rngseed;
   memcpy(extra->rng, &rng, sizeof(rng));
   extra->fuzz[0] = R_FuzzPos(-1);
   extra->fuzz[1] = R_FuzzPosTC(-1);
@@ -4395,7 +4465,7 @@ bool retro_unserialize(const void *data_, size_t size)
   struct extra_serialize header;
   const struct extra_serialize *extra = &header;
   int gameless = 0;
-  size_t head, prev_at = 0, order_at = 0, interp_at = 0, flash_at = 0, chan_at = 0, sound_at = 0, music_at = 0, melt_at = 0;
+  size_t head, prev_at = 0, order_at = 0, interp_at = 0, flash_at = 0, rest_at = 0, chan_at = 0, sound_at = 0, music_at = 0, melt_at = 0;
   if (size < sizeof(header))
     return false;
   memcpy(&header, data_, sizeof(header));
@@ -4422,6 +4492,10 @@ bool retro_unserialize(const void *data_, size_t size)
       return false;
     flash_at = head;
     head    += (size_t)extra->flash_count * sizeof(int32_t);
+    if (extra->rest_count > (size - head) / sizeof(int32_t))
+      return false;
+    rest_at = head;
+    head   += (size_t)extra->rest_count * sizeof(int32_t);
     if (extra->chan_count > (size - head) / (STATE_CHAN_WORDS * sizeof(int32_t)))
       return false;
     chan_at = head;
@@ -4510,16 +4584,19 @@ bool retro_unserialize(const void *data_, size_t size)
                  entry++;
               }
         if (n == extra->prev_count)
+        {
            state_restore_lists(in, n);
+           state_restore_classes(in, n);
+        }
      }
 
-     if (viewplayer && viewplayer->mo)
+     if (players[displayplayer].mo)
      {
-        viewplayer->mo->PrevX = extra->prevx;
-        viewplayer->mo->PrevY = extra->prevy;
-        viewplayer->prev_viewz = extra->prevz;
-        viewplayer->prev_viewangle = extra->prevangle;
-        viewplayer->prev_viewpitch = extra->prevpitch;
+        players[displayplayer].mo->PrevX = extra->prevx;
+        players[displayplayer].mo->PrevY = extra->prevy;
+        players[displayplayer].prev_viewz = extra->prevz;
+        players[displayplayer].prev_viewangle = extra->prevangle;
+        players[displayplayer].prev_viewpitch = extra->prevpitch;
      }
   }
 
@@ -4559,14 +4636,14 @@ bool retro_unserialize(const void *data_, size_t size)
            R_InterpolationPut(e);
         }
      }
-     if (hexen && !gameless && extra->hexen_count > 0
+     if (hexen && extra->hexen_count > 0
            && extra->hexen_count <= STATE_HEXEN_WORDS)
      {
         int words[STATE_HEXEN_WORDS], k;
         for (k = 0; k < extra->hexen_count; k++)
            words[k] = extra->hexen_anim[k];
         P_HexenAnimStateLoad(words, extra->hexen_count);
-        if (flash_at)
+        if (flash_at && !gameless)
         {
            const unsigned char *in = (const unsigned char *) data_ + flash_at;
            uint32_t n;
@@ -4577,7 +4654,8 @@ bool retro_unserialize(const void *data_, size_t size)
               P_LightningStatePut((int)n, level);
            }
         }
-        P_LightningStateSky();
+        if (!gameless)
+           P_LightningStateSky();
      }
      if (gameless)
         memcpy(&rng, extra->rng, sizeof(rng));
@@ -4594,6 +4672,12 @@ bool retro_unserialize(const void *data_, size_t size)
         words[1] = extra->staged[1];
         G_StagedLoad(words);
      }
+     if (extra->extra_size == sizeof(*extra))
+        rngseed = extra->rngseed;
+     D_InvalidateFrozenView();   /* the picture behind a menu is another's */
+     if (rest_at)
+        P_RestLoad((const unsigned char *) data_ + rest_at,
+              (int)extra->rest_count);
      if (extra->fuzz[0] >= 0) R_FuzzPos(extra->fuzz[0]);
      if (extra->fuzz[1] >= 0) R_FuzzPosTC(extra->fuzz[1]);
      D_PageLoad(extra->page_seq, extra->page_tic, extra->page_advance, extra->page_name);

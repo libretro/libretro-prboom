@@ -94,6 +94,7 @@ extern dbool   hud_showweapons; /* show weapons HUD line */
 
 /* the message on show, in a save state */
 #define HU_MESSAGE_STATE (4 * sizeof(int) + 4 * (sizeof(int) + 80))
+extern dbool message_dontfuckwithme;
 void HU_MessageSave(unsigned char *out);
 void HU_MessageLoad(const unsigned char *in);
 

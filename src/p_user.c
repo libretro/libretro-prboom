@@ -76,6 +76,20 @@ dbool   onground; // whether player is on ground or in air
 static int newtorch;      /* hexen torch flicker */
 static int newtorchdelta;
 
+void P_TorchState(int *words, int load)
+{
+  if (load)
+  {
+    newtorch      = words[0];
+    newtorchdelta = words[1];
+  }
+  else
+  {
+    words[0] = newtorch;
+    words[1] = newtorchdelta;
+  }
+}
+
 // max/min values for pitch angle
 angle_t viewpitch_min;
 angle_t viewpitch_max;

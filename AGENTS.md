@@ -429,6 +429,14 @@ ever edited in this core.
   the thinkers ran in, each object's place in its sector's and blockmap
   cell's lists, and Hexen's animated flats, sky scroll and lightning.
   A static that outlives a load is a bug waiting for one.
+- **So are the menus, a pause and what was asked for between tics.** What
+  a savegame has no place for goes into `P_RestSave` (p_saveg.c), a menu
+  into `menus[]` (libretro.c). Under run-ahead what is left out there is
+  undone by the load, or happens twice. A counter, flag or list that
+  outlives a tic belongs there; what the next picture shows is made from
+  what is in the state, never only every other tic. `make -C
+  tests/run_ahead check IWAD=...` plays the same keys plainly and a frame
+  ahead, and every state, sound and picture has to be the same.
 - **The same world is the same bytes,** in any process, after any
   history, and saved again after a load. Netplay compares states by
   their checksum. No address, no padding (`PADSAVEOUT`, a struct cleared

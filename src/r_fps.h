@@ -53,6 +53,7 @@ void R_InitInterpolation(void);
 void R_InterpolateView(player_t *player);
 
 void R_ResetViewInterpolation (void);
+fixed_t R_PictureFrac(void);
 void R_UpdateInterpolations(void);
 void R_StopAllInterpolations(void);
 int  R_InterpolationsCount(void);

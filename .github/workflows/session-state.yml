@@ -46,6 +46,9 @@ jobs:
       - name: A loaded state plays on as the saved run did
         run: make -C tests/state_replay check IWAD=$PWD/tests/load_no_frame/freedoom1.wad
 
+      - name: A game run ahead is the game run plainly
+        run: make -C tests/run_ahead check IWAD=$PWD/tests/load_no_frame/freedoom1.wad
+
       - name: A CD image or an archive plays as its IWAD does
         run: make -C tests/disc check IWAD=$PWD/tests/load_no_frame/freedoom1.wad
 
@@ -107,6 +110,14 @@ jobs:
         run: |
           make -C tests/state_replay clean
           make -C tests/state_replay check SAN=address,undefined IWAD=$PWD/tests/load_no_frame/freedoom1.wad
+
+      - name: Run-ahead under ASan/UBSan
+        env:
+          ASAN_OPTIONS: detect_leaks=1:abort_on_error=1
+          UBSAN_OPTIONS: print_stacktrace=1:halt_on_error=1
+        run: |
+          make -C tests/run_ahead clean
+          make -C tests/run_ahead check SAN=address,undefined SEEDS="5 24" FRAMES=700 IWAD=$PWD/tests/load_no_frame/freedoom1.wad
 
       - name: Lumps where they lie under ASan/UBSan
         env:

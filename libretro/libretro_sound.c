@@ -1098,9 +1098,35 @@ void I_PlaySong(int handle, int looping)
   }
 }
 
+/* The player goes back to where the music is: from the state it was
+ * loaded with, over the same frames again. */
+static void I_MusicCatchUp(void)
+{
+   if (music_samples_played >= mus_made || !mus_back_size
+         || !current_player->render_float)
+      return;
+   if (current_player->unserialize(mus_back, mus_back_size) == 2)
+   {
+      mus_made = mus_back_at;
+      while (mus_made < music_samples_played)
+      {
+         size_t at = (size_t)(mus_made & (MUS_RING - 1));
+         size_t n  = (size_t)(music_samples_played - mus_made);
+         if (n > MUS_RING - at)
+            n = MUS_RING - at;
+         if (n > SND_MAX_FRAMES)
+            n = SND_MAX_FRAMES;
+         current_player->render_float(mus_ring + at * 2, (unsigned)n);
+         mus_made += n;
+      }
+   }
+   mus_back_size = 0;
+}
+
 void I_PauseSong (int handle)
 {
    (void)handle;
+   I_MusicCatchUp();
    if (current_player)
       current_player->pause();
    I_MusicBreak();
@@ -1122,6 +1148,8 @@ void I_StopSong(int handle)
    looping   = 0;
    musicdies = 0;
 
+   /* the next song starts on the chip as this one leaves it */
+   I_MusicCatchUp();
    if (current_player)
       current_player->stop();
    I_MusicBreak();
@@ -1222,31 +1250,6 @@ size_t I_MusicSerializeMaxSize(void)
          total += n;
    }
    return total;
-}
-
-/* The player goes back to where the music is: from the state it was
- * loaded with, over the same frames again. */
-static void I_MusicCatchUp(void)
-{
-   if (music_samples_played >= mus_made || !mus_back_size
-         || !current_player->render_float)
-      return;
-   if (current_player->unserialize(mus_back, mus_back_size) == 2)
-   {
-      mus_made = mus_back_at;
-      while (mus_made < music_samples_played)
-      {
-         size_t at = (size_t)(mus_made & (MUS_RING - 1));
-         size_t n  = (size_t)(music_samples_played - mus_made);
-         if (n > MUS_RING - at)
-            n = MUS_RING - at;
-         if (n > SND_MAX_FRAMES)
-            n = SND_MAX_FRAMES;
-         current_player->render_float(mus_ring + at * 2, (unsigned)n);
-         mus_made += n;
-      }
-   }
-   mus_back_size = 0;
 }
 
 size_t I_MusicSerialize(void *dest, size_t cap)

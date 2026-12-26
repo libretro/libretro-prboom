@@ -1691,6 +1691,40 @@ static int        itemrespawntime[ITEMQUESIZE];
 int        iquehead;
 int        iquetail;
 
+/* Item `i` of those to come back, the oldest being 0, in four words: read
+ * when `count` is negative, and else written, and there are `count` then.
+ * Gives how many there are. */
+int P_ItemQueue(int i, int *words, int count)
+{
+  int         at;
+  mapthing_t *mt;
+
+  if (count >= 0)
+  {
+    iquetail = 0;
+    iquehead = count & (ITEMQUESIZE - 1);
+  }
+  at = (iquetail + i) & (ITEMQUESIZE - 1);
+  mt = &itemrespawnque[at];
+  if (count > 0)
+  {
+    mt->x               = (short)(words[0] >> 16);
+    mt->y               = (short)words[0];
+    mt->angle           = (short)(words[1] >> 16);
+    mt->type            = (short)words[1];
+    mt->options         = (short)words[2];
+    itemrespawntime[at] = words[3];
+  }
+  else if (count < 0)
+  {
+    words[0] = (int)((unsigned)(unsigned short)mt->x << 16 | (unsigned short)mt->y);
+    words[1] = (int)((unsigned)(unsigned short)mt->angle << 16 | (unsigned short)mt->type);
+    words[2] = mt->options;
+    words[3] = itemrespawntime[at];
+  }
+  return (iquehead - iquetail) & (ITEMQUESIZE - 1);
+}
+
 
 //
 // P_RemoveMobj

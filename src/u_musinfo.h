@@ -34,6 +34,18 @@
 
 #include "p_mobj.h"
 
+#define MAX_MUS_ENTRIES 64
+
+typedef struct musinfo_s
+{
+  mobj_t *mapthing;
+  mobj_t *lastmapthing;
+  int tics;
+  int items[MAX_MUS_ENTRIES];
+} musinfo_t;
+
+extern musinfo_t musinfo;
+
 void U_ParseMusInfo(const char *mapid);
 void P_MusInfoMobjThinker(mobj_t *thing);
 void P_MapMusicThinker(void);

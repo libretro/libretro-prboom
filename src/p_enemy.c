@@ -1310,7 +1310,7 @@ void A_FaceTarget(mobj_t *actor)
   if (actor->target->flags & MF_SHADOW)
     { // killough 5/5/98: remove dependence on order of evaluation:
       int t = P_Random(pr_facetarget);
-      actor->angle += (t-P_Random(pr_facetarget))<<21;
+      actor->angle += (t-P_Random(pr_facetarget))*(1<<21);
     }
 }
 

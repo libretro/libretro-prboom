@@ -430,6 +430,13 @@ void ST_ResetFace(void)
 }
 
 /* the whole bar is drawn again at the next frame */
+/* The palette was set by something else: what the player's state asks for is
+ * set again, though it is what it was. */
+void ST_PaletteAgain(void)
+{
+  st_palette = -1;
+}
+
 void ST_Redraw(void)
 {
   st_firsttime = TRUE;
@@ -888,10 +895,11 @@ static void ST_doPaletteStuff(void)
     {
       fixed_t cont, pos;
       int level_max, start, lo, hi;
+      fixed_t frac = R_PictureFrac();
 
       if (cnt)
         {
-          cont = ((fixed_t) cnt << FRACBITS) + FRACUNIT - tic_vars.frac;
+          cont = ((fixed_t) cnt << FRACBITS) + FRACUNIT - frac;
           if (menuactive)
             cont >>= 1;  /* mirror the discrete path's red reduction */
           level_max = NUMREDPALS;
@@ -900,7 +908,7 @@ static void ST_doPaletteStuff(void)
       else
         {
           cont = ((fixed_t) plyr->bonuscount << FRACBITS)
-               + FRACUNIT - tic_vars.frac;
+               + FRACUNIT - frac;
           level_max = NUMBONUSPALS;
           start = STARTBONUSPALS;
         }

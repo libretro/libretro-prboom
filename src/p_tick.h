@@ -56,6 +56,7 @@ void P_SetTarget(mobj_t **mo, mobj_t *target);   // killough 11/98
 extern thinker_t *hurt_run;
 /* one of the list may have got health back */
 void P_ForgetHurtRun(void);
+void P_LinkThinkerClass(thinker_t *thinker, int class);
 /* a monster changed sides and stayed in the old side's list */
 extern dbool stray_friends;
 

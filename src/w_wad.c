@@ -698,6 +698,22 @@ wadfile_info_t *wadfiles=NULL;
 
 size_t numwadfiles = 0; // CPhipps - size of the wadfiles array (dynamic, no limit)
 
+/* A palette or light table too short to be one is read past its end in
+ * many places.  It is left out by its name, before the names are hashed, so
+ * the one of the wad below it is found. */
+static void W_DropShortLumps(const char *name, int least)
+{
+  int i;
+
+  for (i = 0; i < numlumps; i++)
+    if (lumpinfo[i].size < least && !strncasecmp(lumpinfo[i].name, name, 8))
+    {
+      lprintf(LO_WARN, "W_Init: %s of %i bytes is too short, and not used\n",
+              name, (int)lumpinfo[i].size);
+      lumpinfo[i].name[0] = '-';
+    }
+}
+
 void W_Init(void)
 {
   // CPhipps - start with nothing
@@ -727,6 +743,9 @@ void W_Init(void)
   /* modern-format PK3 members synthesized by W_TranslatePK3 */
   W_CoalesceMarkedResource("PD_START", "PD_END", ns_pk3_deferred);
   W_CoalesceMarkedResource("TX_START", "TX_END", ns_zdoom_tx);
+
+  W_DropShortLumps("PLAYPAL", 256 * 3);
+  W_DropShortLumps("COLORMAP", 256 * 33);
 
   // killough 1/31/98: initialize lump hash table
   W_HashLumps();

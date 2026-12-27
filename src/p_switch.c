@@ -169,12 +169,16 @@ void P_InitSwitchList(void)
   // that do not exist in a Heretic IWAD, so it must not be consulted here.
   // For Doom, prefer a predefined SWITCHES lump and fall back to the table.
   int lump = -1;
+  int room = INT_MAX;   /* entries there are the bytes for */
   if (heretic)
     alphSwitchList = heretic_alphSwitchList;
   else if (hexen)
     alphSwitchList = hexen_alphSwitchList;
   else if ((lump = W_CheckNumForName("SWITCHES")) != -1)
+  {
     alphSwitchList = (const switchlist_t *)W_CacheLumpNum(lump);
+    room           = W_LumpLength(lump) / (int)sizeof(*alphSwitchList);
+  }
   else
     alphSwitchList = doom_alphSwitchList;
 
@@ -183,6 +187,9 @@ void P_InitSwitchList(void)
     if (index+1 >= max_numswitches)
       switchlist = Z_Realloc(switchlist, sizeof *switchlist *
         (max_numswitches = max_numswitches ? max_numswitches*2 : 8), PU_STATIC, 0);
+
+    if (i >= room)
+      break;
 
     if (hexen || SHORT(alphSwitchList[i].episode) <= episode)
     {

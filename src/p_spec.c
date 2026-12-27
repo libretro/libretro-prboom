@@ -210,6 +210,7 @@ void P_InitPicAnims (void)
   int         i;
   const animdef_t *animdefs; //jff 3/23/98 pointer to animation lump
   int         lump = -1;
+  int         room = INT_MAX;  /* entries there are the bytes for */
   //  Init animation
 
   // Heretic uses its own built-in animation table. The ANIMATED lump carried
@@ -219,12 +220,15 @@ void P_InitPicAnims (void)
   if (heretic)
     animdefs = heretic_animdefs;
   else if ((lump = W_CheckNumForName("ANIMATED")) != -1)
+  {
     animdefs = (const animdef_t *)W_CacheLumpNum(lump);
+    room     = W_LumpLength(lump) / (int)sizeof(*animdefs);
+  }
   else
     animdefs = doom_animdefs;
 
   lastanim = anims;
-  for (i=0 ; animdefs[i].istexture != -1 ; i++)
+  for (i=0 ; i < room && animdefs[i].istexture != -1 ; i++)
   {
     // 1/11/98 killough -- removed limit by array-doubling
     if (lastanim >= anims + maxanims)
@@ -256,12 +260,17 @@ void P_InitPicAnims (void)
     lastanim->istexture = animdefs[i].istexture;
     lastanim->numpics = lastanim->picnum - lastanim->basepic + 1;
 
-    if (lastanim->numpics < 2)
-        I_Error ("P_InitPicAnims: bad cycle from %s to %s",
+    lastanim->speed = LONG(animdefs[i].speed); // killough 5/5/98: add LONG()
+
+    /* (an error does not end the core: the entry is not used) */
+    if (lastanim->numpics < 2 || lastanim->speed < 1)
+    {
+        lprintf(LO_WARN, "P_InitPicAnims: bad cycle from %.8s to %.8s\n",
                   animdefs[i].startname,
                   animdefs[i].endname);
+        continue;
+    }
 
-    lastanim->speed = LONG(animdefs[i].speed); // killough 5/5/98: add LONG()
     lastanim++;
   }
 

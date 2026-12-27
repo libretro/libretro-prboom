@@ -558,7 +558,10 @@ static void R_InitColormaps(void)
   colormaps = Z_Malloc(sizeof(*colormaps) * MAX(2, numcolormaps), PU_STATIC, 0);
   colormaps[0] = (const lighttable_t *)W_CacheLumpName("COLORMAP");
   for (i=1; i<numcolormaps; i++)
-    colormaps[i] = (const lighttable_t *)W_CacheLumpNum(i+firstcolormaplump);
+    if (W_LumpLength(i+firstcolormaplump) < 256*33)
+      colormaps[i] = colormaps[0];
+    else
+      colormaps[i] = (const lighttable_t *)W_CacheLumpNum(i+firstcolormaplump);
 
   if(numcolormaps < 2) {
     /* No (or degenerate) C_START..C_END range.  Point the dummy

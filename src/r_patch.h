@@ -54,6 +54,10 @@ typedef struct {
   unsigned char *pixels;
 } rcolumn_t;
 
+/* The longest side of a picture or texture: a place in one is a fixed_t,
+ * which has to have room for a step past its end. */
+#define MAX_PATCH_SIDE 8192
+
 typedef struct {
   int width;
   int height;

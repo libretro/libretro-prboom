@@ -144,6 +144,30 @@ static int zt_resolve_patch(const char *name, int *pw, int *ph)
   return lp;
 }
 
+static texture_t *R_BlankTexture(void)
+{
+  texture_t *texture = Z_Malloc(sizeof(texture_t), PU_STATIC, 0);
+
+  memset(texture, 0, sizeof(*texture));
+  texture->width = texture->height = 8;
+  return texture;
+}
+
+/* How many entries of size bytes, after its count, a lump has: it may be
+ * shorter than it says. */
+static int R_TableCount(const int *table, int len, int size)
+{
+  int count = len < 4 ? 0 : LONG(*table);
+  int room  = len < 4 ? 0 : (len - 4) / size;
+
+  if (count < 0 || count > room)
+  {
+    lprintf(LO_WARN, "R_InitTextures: a table of %d is of %d\n", count, room);
+    count = room;
+  }
+  return count;
+}
+
 static void R_InitTextures (void)
 {
   const maptexture_t *mtexture;
@@ -178,7 +202,7 @@ static void R_InitTextures (void)
     return;
   }
   names = W_CacheLumpNum(names_lump);
-  nummappatches = LONG(*((const int *)names));
+  nummappatches = R_TableCount((const int *)names, W_LumpLength(names_lump), 8);
   name_p = names+4;
   patchlookup = Z_Malloc(nummappatches * sizeof(*patchlookup), PU_STATIC, 0);  // killough
 
@@ -206,15 +230,15 @@ static void R_InitTextures (void)
   //  TEXTURE1 for shareware, plus TEXTURE2 for commercial.
 
   maptex = maptex1 = W_CacheLumpNum(maptex_lump[0] = W_GetNumForName("TEXTURE1"));
-  numtextures1 = LONG(*maptex);
   maxoff = W_LumpLength(maptex_lump[0]);
+  numtextures1 = R_TableCount(maptex, maxoff, 4);
   directory = maptex+1;
 
   if (W_CheckNumForName("TEXTURE2") != -1)
     {
       maptex2 = W_CacheLumpNum(maptex_lump[1] = W_GetNumForName("TEXTURE2"));
-      numtextures2 = LONG(*maptex2);
       maxoff2 = W_LumpLength(maptex_lump[1]);
+      numtextures2 = R_TableCount(maptex2, maxoff2, 4);
     }
   else
     {
@@ -233,8 +257,8 @@ static void R_InitTextures (void)
         || (lumpinfo[i].li_namespace == ns_zdoom_tx && W_LumpLength(i) >= 8))
       numflattex++;
 
-  textures      = Z_Malloc((numtextures + numflattex + num_ztextures) * sizeof(*textures), PU_STATIC, 0);
-  textureheight = Z_Malloc((numtextures + numflattex + num_ztextures) * sizeof(*textureheight), PU_STATIC, 0);
+  textures      = Z_Malloc((numtextures + numflattex + num_ztextures + 1) * sizeof(*textures), PU_STATIC, 0);
+  textureheight = Z_Malloc((numtextures + numflattex + num_ztextures + 1) * sizeof(*textureheight), PU_STATIC, 0);
 
   totalwidth = 0;
 
@@ -248,21 +272,37 @@ static void R_InitTextures (void)
           directory = maptex+1;
         }
 
+      const int head = (int)offsetof(maptexture_t, patches);
+      int       count = 0, w = 0, h = 0;
+
       offset = LONG(*directory);
+      mtexture = NULL;
 
-      if (offset > maxoff)
-        I_Error("R_InitTextures: Bad texture directory");
-
-      mtexture = (const maptexture_t *) ( (const uint8_t *)maptex + offset);
+      if (offset >= 0 && offset <= maxoff - head)
+      {
+        mtexture = (const maptexture_t *) ( (const uint8_t *)maptex + offset);
+        w     = SHORT(mtexture->width);
+        h     = SHORT(mtexture->height);
+        count = SHORT(mtexture->patchcount);
+        if (count > (maxoff - offset - head) / (int)sizeof(mappatch_t))
+          count = (maxoff - offset - head) / (int)sizeof(mappatch_t);
+      }
+      /* The others are found by their number: one that is not there, or has
+       * no size, is a blank of no name. */
+      if (w < 1 || h < 1 || w > MAX_PATCH_SIDE || h > MAX_PATCH_SIDE)
+      {
+        lprintf(LO_WARN, "R_InitTextures: texture %d is broken\n", i);
+        textures[i] = R_BlankTexture();
+        textureheight[i] = textures[i]->height << FRACBITS;
+        continue;
+      }
 
       texture = textures[i] =
-        Z_Malloc(sizeof(texture_t) +
-                 sizeof(texpatch_t)*(SHORT(mtexture->patchcount)-1),
+        Z_Malloc(sizeof(texture_t) + sizeof(texpatch_t) * MAX(0, count - 1),
                  PU_STATIC, 0);
 
-      texture->width = SHORT(mtexture->width);
-      texture->height = SHORT(mtexture->height);
-      texture->patchcount = SHORT(mtexture->patchcount);
+      texture->width = w;
+      texture->height = h;
 
       {
         unsigned j;
@@ -273,19 +313,23 @@ static void R_InitTextures (void)
       mpatch = mtexture->patches;
       patch = texture->patches;
 
-      for (j=0 ; j<texture->patchcount ; j++, mpatch++, patch++)
+      for (j=0 ; j<count ; j++, mpatch++)
         {
+          int which = SHORT(mpatch->patch);
           patch->originx = SHORT(mpatch->originx);
           patch->originy = SHORT(mpatch->originy);
-          patch->patch = patchlookup[SHORT(mpatch->patch)];
+          patch->patch = which < 0 || which >= nummappatches ? -1 : patchlookup[which];
           if (patch->patch == -1)
             {
               //jff 8/3/98 use logical output routine
               lprintf(LO_ERROR,"\nR_InitTextures: Missing patch %d in texture %.8s\n",
-                     SHORT(mpatch->patch), texture->name); // killough 4/17/98
+                     which, texture->name); // killough 4/17/98
               ++errors;
+              continue;     /* the texture is without it */
             }
+          patch++;
         }
+      texture->patchcount = patch - texture->patches;
 
       textureheight[i] = texture->height<<FRACBITS;
 
@@ -481,6 +525,9 @@ static void R_InitTextures (void)
     }
   }
 
+  if (!numtextures)
+    textureheight[0] = (textures[numtextures++] = R_BlankTexture())->height << FRACBITS;
+
   // Create translation table for global animation.
 
   texturetranslation =
@@ -510,6 +557,24 @@ static void R_InitFlats(void)
   firstflat = W_GetNumForName("F_START") + 1;
   lastflat  = W_GetNumForName("F_END") - 1;
   numflats  = lastflat - firstflat + 1;
+
+  /* The drawers take a floor to be 64 by 64: one that is shorter is filled
+   * up. */
+  for (i = 0; i < numflats; i++)
+  {
+    int      lump = firstflat + i, len = W_LumpLength(lump);
+    uint8_t *full;
+
+    if (len >= 64 * 64 || !(full = (uint8_t *)calloc(1, 64 * 64)))
+      continue;
+    if (len)
+    {
+      memcpy(full, W_CacheLumpBytes(lump), len);
+      W_UnlockLumpBytes(lump);
+      lprintf(LO_WARN, "R_InitFlats: %.8s has %d bytes\n", lumpinfo[lump].name, len);
+    }
+    W_ReplaceLumpData(lump, full, 64 * 64);
+  }
 
   /* Create translation table for global animation. */
 

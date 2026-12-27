@@ -503,6 +503,19 @@ void V_CopyRect(int srcx, int srcy, int srcscrn, int width,
     desty=desty*SCREENHEIGHT/200;
   }
 
+  /* What is off either screen is left out: the size and place of a status
+   * bar's picture are the wad's. */
+  {
+    int cut = MAX(0, -MIN(srcx, destx));
+    srcx += cut; destx += cut; width -= cut;
+    cut = MAX(0, -MIN(srcy, desty));
+    srcy += cut; desty += cut; height -= cut;
+    width  = MIN(width,  SCREENWIDTH - MAX(srcx, destx));
+    height = MIN(height, MIN(screens[srcscrn].height - srcy, screens[destscrn].height - desty));
+    if (width <= 0 || height <= 0)
+      return;
+  }
+
   src = screens[srcscrn].data + SURFACE_BYTE_PITCH * srcy + srcx * SURFACE_PIXEL_DEPTH;
   dest = screens[destscrn].data + SURFACE_BYTE_PITCH * desty + destx * SURFACE_PIXEL_DEPTH;
   if (destscrn == 0)
@@ -858,6 +871,7 @@ static void V_DrawMemPatch(int x, int y, int scrn, const rpatch_t *patch,
    unsigned short *old_short_topleft = drawvars.short_topleft;
    unsigned int   *old_int_topleft   = drawvars.int_topleft;
    int col = 0;
+   const int rows = screens[scrn].height;   /* the status bar's has less */
    int w   = (patch->width << 16) - 1; // CPhipps - -1 for faster flipping
    int DX  = (SCREENWIDTH<<16) / 320;
    int DXI = (320<<16) / SCREENWIDTH;
@@ -928,6 +942,22 @@ static void V_DrawMemPatch(int x, int y, int scrn, const rpatch_t *patch,
    top    = ( y * DY ) >> FRACBITS;
    right  = ( (x + patch->width) * DX ) >> FRACBITS;
    bottom = ( (y + patch->height) * DY ) >> FRACBITS;
+   {
+      /* the offsets are the wad's: one that is nowhere near the screen has
+       * places a fixed_t has no room for */
+      int64_t l = ((int64_t)x * DX) >> FRACBITS;
+      int64_t t = ((int64_t)y * DY) >> FRACBITS;
+      int64_t r = ((int64_t)(x + patch->width) * DX) >> FRACBITS;
+      int64_t b = ((int64_t)(y + patch->height) * DY) >> FRACBITS;
+
+      if (   l < -0x7fff || t < -0x7fff || r > 0x7fff || b > 0x7fff
+          || r < 0 || b < 0 || l >= SCREENWIDTH || t >= SCREENHEIGHT)
+      {
+         drawvars.short_topleft = old_short_topleft;
+         drawvars.int_topleft   = old_int_topleft;
+         return;
+      }
+   }
    if (scrn == 0)
       V_MarkRows(top - 1, bottom + 1);
 
@@ -982,15 +1012,15 @@ static void V_DrawMemPatch(int x, int y, int scrn, const rpatch_t *patch,
 
          if ((dcvars.yh < 0) || (dcvars.yh < top))
             continue;
-         if ((dcvars.yl >= SCREENHEIGHT) || (dcvars.yl >= bottom))
+         if ((dcvars.yl >= rows) || (dcvars.yl >= bottom))
             continue;
 
          if (dcvars.yh >= bottom) {
             dcvars.yh = bottom-1;
             dcvars.edgeslope &= ~RDRAW_EDGESLOPE_BOT_MASK;
          }
-         if (dcvars.yh >= SCREENHEIGHT) {
-            dcvars.yh = SCREENHEIGHT-1;
+         if (dcvars.yh >= rows) {
+            dcvars.yh = rows-1;
             dcvars.edgeslope &= ~RDRAW_EDGESLOPE_BOT_MASK;
          }
 

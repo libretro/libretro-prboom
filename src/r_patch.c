@@ -134,6 +134,100 @@ int R_NumPatchHeight(int lump)
   return height;
 }
 
+/* A picture's columns are found by offsets in it and end with a byte of
+ * 255, and nothing else says where they stop: in one that was cut off, or is
+ * no picture, all that reads them would go on past the lump.  Such a one is
+ * made anew of the posts that are whole.  What is none at all is a single
+ * empty pixel.
+ */
+#define PATCH_HEAD(w)  (8 + (size_t)(w) * 4)
+
+static const union { unsigned char byte[16]; int align; } empty_patch =
+  { { 1, 0, 1, 0, 0, 0, 0, 0, 12, 0, 0, 0, 0xff, 0xff, 0xff, 0xff } };
+
+/* The bytes of whole posts at the offset, without the end byte; ended says
+ * whether that is there. */
+static size_t postBytes(const uint8_t *data, size_t len, int ofs, int *ended)
+{
+  size_t at = (size_t)ofs;
+
+  *ended = 0;
+  if (ofs < 0 || at >= len)
+    return 0;
+  while (at < len && data[at] != 0xff)
+  {
+    if (at + 3 > len || at + 3 + data[at + 1] > len)
+      return at - ofs;
+    at += (size_t)data[at + 1] + 4;
+  }
+  *ended = at < len;
+  return at - ofs;
+}
+
+static const patch_t *getPatch(int lump, patch_t **made)
+{
+  const patch_t *patch = (const patch_t *)W_CacheLumpNum(lump);
+  const uint8_t *data  = (const uint8_t *)patch;
+  size_t         len   = W_LumpLength(lump);
+  size_t         need, at;
+  int            x, w, h, whole = 1, ended;
+
+  *made = NULL;
+  w = len < 8 ? 0 : SHORT(patch->width);
+  h = len < 8 ? 0 : SHORT(patch->height);
+  if (w < 1 || h < 1 || w > MAX_PATCH_SIDE || h > MAX_PATCH_SIDE)
+  {
+    lprintf(LO_WARN, "getPatch: %.8s is not a picture\n", lumpinfo[lump].name);
+    return (const patch_t *)empty_patch.byte;
+  }
+
+  need = PATCH_HEAD(w);
+  for (x = 0; x < w; x++)
+  {
+    size_t bytes = 0;
+    ended = 0;
+    if (PATCH_HEAD(x + 1) <= len)
+      bytes = postBytes(data, len, LONG(patch->columnofs[x]), &ended);
+    whole &= ended;
+    need  += bytes + 2;     /* the end byte, and the pad of a last post */
+  }
+  if (whole)
+    return patch;
+
+  lprintf(LO_WARN, "getPatch: %.8s is not whole\n", lumpinfo[lump].name);
+  *made = (patch_t *)malloc(need);
+  if (!*made)
+    return (const patch_t *)empty_patch.byte;
+  memcpy(*made, patch, 8);
+  at = PATCH_HEAD(w);
+  for (x = 0; x < w; x++)
+  {
+    size_t bytes = 0;
+    int    ofs   = 0;
+    if (PATCH_HEAD(x + 1) <= len)
+    {
+      ofs   = LONG(patch->columnofs[x]);
+      bytes = postBytes(data, len, ofs, &ended);
+    }
+    (*made)->columnofs[x] = LONG((int)at);
+    if (bytes)
+    {
+      /* the pad byte of the last post may be the one that is missing */
+      size_t there = len - (size_t)ofs;
+      memcpy((uint8_t *)*made + at, data + ofs, bytes < there ? bytes : there);
+    }
+    at += bytes;
+    ((uint8_t *)*made)[at++] = 0xff;
+  }
+  return *made;
+}
+
+static void donePatch(int lump, patch_t *made)
+{
+  free(made);
+  W_DoneLumpNum(lump);
+}
+
 //---------------------------------------------------------------------------
 static int getPatchIsNotTileable(const patch_t *patch) {
   int x=0, numPosts, lastColumnDelta = 0;
@@ -191,7 +285,8 @@ static int getColumnEdgeSlope(const column_t *prevcolumn, const column_t *nextco
 static void createPatch(int id) {
   rpatch_t *patch;
   const int patchNum = id;
-  const patch_t *oldPatch = (const patch_t*)W_CacheLumpNum(patchNum);
+  patch_t *made;
+  const patch_t *oldPatch = getPatch(patchNum, &made);
   const column_t *oldColumn, *oldPrevColumn, *oldNextColumn;
   int x, y;
   int pixelDataSize;
@@ -415,14 +510,14 @@ static void createPatch(int id) {
     // this determines tiling later on
   }
 
-  W_DoneLumpNum(patchNum);
+  donePatch(patchNum, made);
   free(numPostsInColumn);
 }
 
 typedef struct {
-  unsigned short patches;
-  unsigned short posts;
-  unsigned short posts_used;
+  unsigned int patches;
+  unsigned int posts;
+  unsigned int posts_used;
 } count_t;
 
 static void switchPosts(rpost_t *post1, rpost_t *post2) {
@@ -517,6 +612,7 @@ static void createTextureCompositePatch(int id) {
   texture_t *texture;
   texpatch_t *texpatch;
   int patchNum;
+  patch_t *made;
   const patch_t *oldPatch;
   const column_t *oldColumn, *oldPrevColumn, *oldNextColumn;
   int i, x, y;
@@ -560,7 +656,7 @@ static void createTextureCompositePatch(int id) {
   for (i=0; i<texture->patchcount; i++) {
     texpatch = &texture->patches[i];
     patchNum = texpatch->patch;
-    oldPatch = (const patch_t*)W_CacheLumpNum(patchNum);
+    oldPatch = getPatch(patchNum, &made);
 
     for (x=0; x<SHORT(oldPatch->width); x++) {
       int tx = texpatch->originx + x;
@@ -580,7 +676,7 @@ static void createTextureCompositePatch(int id) {
       }
     }
 
-    W_DoneLumpNum(patchNum);
+    donePatch(patchNum, made);
   }
 
   postsDataSize = numPostsTotal * sizeof(rpost_t);
@@ -629,7 +725,7 @@ static void createTextureCompositePatch(int id) {
   for (i=0; i<texture->patchcount; i++) {
     texpatch = &texture->patches[i];
     patchNum = texpatch->patch;
-    oldPatch = (const patch_t*)W_CacheLumpNum(patchNum);
+    oldPatch = getPatch(patchNum, &made);
 
     for (x=0; x<SHORT(oldPatch->width); x++) {
       int top = -1;
@@ -734,7 +830,7 @@ static void createTextureCompositePatch(int id) {
       }
     }
 
-    W_DoneLumpNum(patchNum);
+    donePatch(patchNum, made);
   }
 
   for (x=0; x<texture->width; x++) {

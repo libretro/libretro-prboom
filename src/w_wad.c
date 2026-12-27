@@ -746,6 +746,9 @@ void W_Init(void)
 
   W_DropShortLumps("PLAYPAL", 256 * 3);
   W_DropShortLumps("COLORMAP", 256 * 33);
+  W_DropShortLumps("PNAMES", 4);
+  W_DropShortLumps("TEXTURE1", 4);
+  W_DropShortLumps("TEXTURE2", 4);
 
   // killough 1/31/98: initialize lump hash table
   W_HashLumps();

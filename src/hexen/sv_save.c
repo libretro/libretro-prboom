@@ -324,7 +324,12 @@ static void UnarchiveWorld(void)
     li->flags   = SV_ReadLong();
     li->special = SV_ReadLong();
     for (j = 0; j < 5; j++)
-      li->args[j] = SV_ReadLong();
+    {
+      int arg = SV_ReadLong();
+      if (arg != li->args[j])
+        li->args_changed = 1;
+      li->args[j] = arg;
+    }
     for (j = 0; j < 2; j++)
     {
       if (li->sidenum[j] == NO_INDEX)

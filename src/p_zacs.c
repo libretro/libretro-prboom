@@ -33,6 +33,7 @@
 #include "p_mobj.h"
 #include "u_decorate.h"
 #include "p_setup.h"
+#include "p_saveg.h"
 #include "p_spec.h"
 #include "p_tick.h"
 #include "map_format.h"
@@ -1646,11 +1647,8 @@ static void zacs_clear_inventory(mobj_t *mo)
 
 /* ---- dynamic string append (PCD_SAVESTRING) ----------------------------- */
 
-static int zacs_save_string(const char *s)
+static int zacs_add_string(char *copy)
 {
-  int   n = strlen(s);
-  char *copy = Z_Malloc(n + 1, PU_LEVEL, 0);
-  memcpy(copy, s, n + 1);
   if (zacs_numdynstrings >= zacs_dynstrings_cap)
   {
     int nc = zacs_dynstrings_cap ? zacs_dynstrings_cap * 2 : 64;
@@ -1665,6 +1663,28 @@ static int zacs_save_string(const char *s)
   }
   zacs_dynstrings[zacs_numdynstrings] = copy;
   return ZACS_DYNSTR_TAG | zacs_numdynstrings++;
+}
+
+static int zacs_save_string(const char *s)
+{
+  int   n = strlen(s);
+  char *copy = Z_Malloc(n + 1, PU_LEVEL, 0);
+  memcpy(copy, s, n + 1);
+  return zacs_add_string(copy);
+}
+
+/* the next of a savegame's */
+static void zacs_load_string(void)
+{
+  size_t len, room = P_WordsLeft() * sizeof(int);
+  int    head;
+  char  *copy;
+
+  memcpy(&head, save_p, sizeof(head));
+  len  = head < 0 || (size_t)head > room ? 0 : (size_t)head;
+  copy = Z_Malloc(len + 1, PU_LEVEL, 0);
+  P_LoadText(copy, len + 1);
+  zacs_add_string(copy);
 }
 
 /* ---- print buffer -------------------------------------------------------- */
@@ -1821,6 +1841,9 @@ typedef struct {
   char  font[32];      /* current font name when stored                       */
   char  text[ZACS_PRINTBUF];
 } zacs_hudmsg_t;
+/* its words from id to graphic_lump */
+#define ZACS_HUDMSG_WORDS ((offsetof(zacs_hudmsg_t, drawn_tick) \
+                            - offsetof(zacs_hudmsg_t, id)) / sizeof(int))
 static zacs_hudmsg_t zacs_hudmsgs[ZACS_HUDMSG_MAX];
 static unsigned zacs_draw_tick;                  /* bumped each Z_ACSHudDrawer */
 static int zacs_hud_w = 320, zacs_hud_h = 200;   /* current SetHudSize box   */
@@ -4355,6 +4378,7 @@ static void T_ZACSThinker(zacs_inst_t *inst)
           lines[i].args[0] = a1; lines[i].args[1] = a2;
           lines[i].args[2] = a3; lines[i].args[3] = a4;
           lines[i].args[4] = a5;
+          lines[i].args_changed = 1;
         }
       break;
     }
@@ -6468,4 +6492,407 @@ static void T_ZACSThinker(zacs_inst_t *inst)
   inst->ip = ip;
   if (inst->state == ZSTATE_DONE)
     return;
+}
+
+/* ======================================================================== */
+/* savegames                                                                */
+/* ======================================================================== */
+
+/* the scalars of the HUD, the buttons and the conversation */
+static int *const zacs_kept_words[] =
+{
+  &zacs_dlg_active, &zacs_dlg_advanced, &zacs_dlg_break, &zacs_dlg_wraps,
+  &zacs_dlg_used, &zacs_dlg_stall, &zacs_dlg_textid,
+  &zacs_hud_w, &zacs_hud_h, &zacs_msgrot, &zacs_xlat_build
+};
+#define ZACS_KEPT ((int)(sizeof(zacs_kept_words) / sizeof(zacs_kept_words[0])))
+
+static void zacs_free_array(zacs_array_t *a)
+{
+  free(a->data);
+  free(a->sparse);
+  memset(a, 0, sizeof(*a));
+}
+
+void Z_ACSInitNewGame(void)
+{
+  int i;
+
+  memset(zacs_worldvars, 0, sizeof(zacs_worldvars));
+  memset(zacs_globalvars, 0, sizeof(zacs_globalvars));
+  for (i = 0; i < ZACS_WORLD_ARRAYS; i++)
+    zacs_free_array(&zacs_worldarrays[i]);
+  for (i = 0; i < ZACS_GLOBAL_ARRAYS; i++)
+    zacs_free_array(&zacs_globalarrays[i]);
+}
+
+void Z_ACSReset(void)
+{
+  int i, k;
+
+  /* the arrays' numbers are not the level's memory, their heads are */
+  for (i = 0; i < zacs_nummodules; i++)
+    for (k = 0; k < zacs_modules[i].nummaparrays && zacs_modules[i].maparrays; k++)
+      zacs_free_array(&zacs_modules[i].maparrays[k]);
+  zacs_nummodules  = 0;
+  zacs_load_one(-1);
+  zacs_running     = NULL;
+  for (i = 0; i < MAXPLAYERS; i++)
+    zacs_tokens[i] = NULL;
+}
+
+int Z_ACSTranslationId(const uint8_t *table)
+{
+  int i;
+
+  for (i = 0; i < ZACS_MAX_XLATS; i++)
+    if (table == zacs_xlats[i])
+      return i;
+  return -1;
+}
+
+const uint8_t *Z_ACSTranslation(int id)
+{
+  return id >= 0 && id < ZACS_MAX_XLATS ? zacs_xlats[id] : NULL;
+}
+
+/* What was never written reads as 0, so the zeros at the end are left out.
+ * The hash is written slot by slot: its order is what it grew by. */
+static void zacs_save_array(const zacs_array_t *a)
+{
+  int i, head[3];
+
+  for (head[0] = a->size; head[0] > 0 && !a->data[head[0] - 1]; )
+    head[0]--;
+  head[1] = a->sparse_cap;
+  head[2] = a->sparse_used;
+  P_SaveWords(head, 3);
+  P_SaveWords(a->data ? a->data : head, head[0]);
+  for (i = 0; i < a->sparse_cap; i++)
+    if (a->sparse[i].used)
+    {
+      int e[3];
+      e[0] = i; e[1] = a->sparse[i].key; e[2] = a->sparse[i].val;
+      P_SaveWords(e, 3);
+    }
+}
+
+static void zacs_load_array(zacs_array_t *a)
+{
+  int i, head[3];
+
+  P_LoadWords(head, 3);
+  if (head[0] < 0 || head[0] > ZACS_ARR_DENSE_MAX + 1)
+    head[0] = 0;
+  /* what there is of it is used again: run-ahead does this each frame */
+  if (head[0] > a->size)
+    zacs_arr_set(a, head[0] - 1, 0);
+  P_LoadWords(a->data ? a->data : head, head[0]);
+  if (a->size > head[0])
+    memset(a->data + head[0], 0, (size_t)(a->size - head[0]) * sizeof(int));
+
+  if (head[1] < 0 || (head[1] & (head[1] - 1)) || head[2] < 0
+      || head[2] >= head[1] || (size_t)head[2] > P_WordsLeft() / 3)
+    head[1] = head[2] = 0;
+  if (a->sparse_cap != head[1])
+  {
+    free(a->sparse);
+    a->sparse     = head[1] ? malloc((size_t)head[1] * sizeof(*a->sparse)) : NULL;
+    a->sparse_cap = a->sparse ? head[1] : 0;
+  }
+  if (a->sparse)
+    memset(a->sparse, 0, (size_t)a->sparse_cap * sizeof(*a->sparse));
+  a->sparse_used = 0;
+  for (i = 0; i < head[2]; i++)
+  {
+    int e[3];
+    P_LoadWords(e, 3);
+    if (e[0] < 0 || e[0] >= a->sparse_cap || a->sparse[e[0]].used)
+      continue;
+    a->sparse[e[0]].key  = e[1];
+    a->sparse[e[0]].val  = e[2];
+    a->sparse[e[0]].used = 1;
+    a->sparse_used++;
+  }
+}
+
+static int zacs_name_thing(const mobj_t *mo)
+{
+  return mo && mo->thinker.function.arg1 == (void (*)(void *))P_MobjThinker
+       ? mo->archiveNum : -1;
+}
+
+/* words of a script before its stack */
+#define ZACS_INST_WORDS 15
+
+static void zacs_save_inst(const zacs_inst_t *inst, int before)
+{
+  int w[ZACS_INST_WORDS], i;
+
+  w[0]  = before;
+  w[1]  = inst->script;
+  w[2]  = inst->info;
+  w[3]  = inst->module;
+  w[4]  = inst->ip;
+  w[5]  = inst->state;
+  w[6]  = inst->statedata;
+  w[7]  = zacs_name_thing(inst->activator);
+  w[8]  = inst->line ? (int)(inst->line - lines) : -1;
+  w[9]  = inst->side;
+  w[10] = inst->sp;
+  w[11] = inst->fp;
+  w[12] = inst->optstart;
+  w[13] = inst->result;
+  w[14] = inst->printlen;
+  P_SaveWords(w, ZACS_INST_WORDS);
+  P_SaveWords(inst->stack, inst->sp);
+  P_SaveWords(inst->locals, ZACS_LOCALS);
+  for (i = 0; i < inst->fp; i++)
+  {
+    P_SaveWords(&inst->frames[i].return_ip, 1);
+    P_SaveWords(inst->frames[i].locals, ZACS_LOCALS);
+    w[0] = inst->frames[i].discard;
+    w[1] = inst->frames[i].caller_module;
+    P_SaveWords(w, 2);
+  }
+  P_SaveText(inst->printbuf);
+}
+
+/* Into its place among the thinkers that are no things: *at is the one that
+ * *n of them come before.  Scripts come in order, so one walk does for all. */
+static void zacs_load_inst(mobj_t **things, int count, thinker_t **at, int *n)
+{
+  zacs_inst_t *inst = Z_Calloc(1, sizeof(*inst), PU_LEVEL, 0);
+  thinker_t   *th;
+  int          w[ZACS_INST_WORDS], i, bad;
+
+  P_LoadWords(w, ZACS_INST_WORDS);
+  bad = w[2] < 0 || w[2] >= zacs_numscripts || w[3] < 0 || w[3] >= zacs_nummodules
+     || w[10] < 0 || w[10] > ZACS_STACK || w[11] < 0 || w[11] > ZACS_CALLDEPTH
+     || w[14] < 0 || w[14] >= ZACS_PRINTBUF;
+  if (bad)
+  {
+    /* nothing after it can be told apart */
+    save_p += P_WordsLeft() * sizeof(int);
+    Z_Free(inst);
+    return;
+  }
+  inst->script    = w[1];
+  inst->info      = w[2];
+  inst->module    = w[3];
+  inst->ip        = w[4];
+  inst->state     = w[5];
+  inst->statedata = w[6];
+  inst->line      = w[8] >= 0 && w[8] < numlines ? &lines[w[8]] : NULL;
+  inst->side      = w[9];
+  inst->sp        = w[10];
+  inst->fp        = w[11];
+  inst->optstart  = w[12];
+  inst->result    = w[13];
+  inst->printlen  = w[14];
+  P_LoadWords(inst->stack, inst->sp);
+  P_LoadWords(inst->locals, ZACS_LOCALS);
+  for (i = 0; i < inst->fp; i++)
+  {
+    int f[2];
+    P_LoadWords(&inst->frames[i].return_ip, 1);
+    P_LoadWords(inst->frames[i].locals, ZACS_LOCALS);
+    P_LoadWords(f, 2);
+    inst->frames[i].discard       = f[0] != 0;
+    inst->frames[i].caller_module = f[1] >= 0 && f[1] < zacs_nummodules ? f[1] : 0;
+  }
+  P_LoadText(inst->printbuf, sizeof(inst->printbuf));
+
+  P_SetTarget(&inst->activator, w[7] >= 0 && w[7] < count ? things[w[7]] : NULL);
+  inst->thinker.function.arg1 = (void (*)(void *)) T_ZACSThinker;
+  P_AddThinker(&inst->thinker);
+
+  for (; *at != &inst->thinker; *at = (*at)->next)
+    if ((*at)->function.arg1 != (void (*)(void *))P_MobjThinker && (*n)++ == w[0])
+    {
+      th = &inst->thinker;
+      th->prev->next = th->next;
+      th->next->prev = th->prev;
+      th->next       = *at;
+      th->prev       = (*at)->prev;
+      th->prev->next = th;
+      (*at)->prev    = th;
+      break;
+    }
+}
+
+void Z_ACSArchive(void)
+{
+  thinker_t *th;
+  int        i, k, n;
+
+  /* the maps' own tables are read again: only what they are filled with */
+  P_SaveWords(&zacs_nummodules, 1);
+  for (i = 0; i < zacs_nummodules; i++)
+  {
+    const zacs_module_t *m = &zacs_modules[i];
+    P_SaveWords(m->mapvars, ZACS_MAP_VARS);
+    P_SaveWords(&m->nummaparrays, 1);
+    for (k = 0; k < m->nummaparrays; k++)
+      zacs_save_array(&m->maparrays[k]);
+  }
+  P_SaveWords(zacs_worldvars, ZACS_WORLD_VARS);
+  P_SaveWords(zacs_globalvars, ZACS_GLOBAL_VARS);
+  for (i = 0; i < ZACS_WORLD_ARRAYS; i++)
+    zacs_save_array(&zacs_worldarrays[i]);
+  for (i = 0; i < ZACS_GLOBAL_ARRAYS; i++)
+    zacs_save_array(&zacs_globalarrays[i]);
+
+  P_SaveWords(&zacs_numdynstrings, 1);
+  for (i = 0; i < zacs_numdynstrings; i++)
+    P_SaveText(zacs_dynstrings[i]);
+  for (i = 0; i < MAXPLAYERS; i++)
+  {
+    const zacs_token_t *t;
+    for (n = 0, t = zacs_tokens[i]; t; t = t->next)
+      n++;
+    P_SaveWords(&n, 1);
+    for (t = zacs_tokens[i]; t; t = t->next)
+    {
+      P_SaveWords(&t->count, 1);
+      P_SaveText(t->name);
+    }
+  }
+
+  P_SaveWords(zacs_oldbuttons, MAXPLAYERS);
+  P_SaveWords(zacs_oldbuttons_snap, MAXPLAYERS);
+  P_SaveWords(zacs_use_latched, MAXPLAYERS);
+  for (i = 0; i < ZACS_KEPT; i++)
+    P_SaveWords(zacs_kept_words[i], 1);
+  P_SaveText(zacs_dlg_first);
+  P_SaveText(zacs_dlg_last);
+  P_SaveText(zacs_cur_font);
+  for (i = 0; i < ZACS_HUDMSG_MAX; i++)
+  {
+    zacs_hudmsg_t *m = &zacs_hudmsgs[i];
+    P_SaveWords(&m->active, 1);
+    if (!m->active)
+      continue;
+    P_SaveWords(&m->id, ZACS_HUDMSG_WORDS);
+    P_SaveText(m->font);
+    P_SaveText(m->text);
+  }
+  for (i = 0; i < ZACS_MAX_XLATS; i++)
+  {
+    n = zacs_xlat_used[i] | (zacs_xlat_build == i) << 1;
+    P_SaveWords(&n, 1);
+    if (n)
+      P_SaveWords(zacs_xlats[i], sizeof(zacs_xlats[i]) / sizeof(int));
+  }
+  n = zacs_name_thing(zacs_view_camera);
+  P_SaveWords(&n, 1);
+
+  for (n = 0, th = thinkercap.next; th != &thinkercap; th = th->next)
+    n += th->function.arg1 == (void (*)(void *)) T_ZACSThinker;
+  P_SaveWords(&n, 1);
+  for (n = 0, th = thinkercap.next; th != &thinkercap; th = th->next)
+  {
+    if (th->function.arg1 == (void (*)(void *)) T_ZACSThinker)
+      zacs_save_inst((const zacs_inst_t *)th, n);
+    if (th->function.arg1 != (void (*)(void *))P_MobjThinker && th->function.arg1)
+      n++;
+  }
+}
+
+void Z_ACSForget(void)
+{
+  if (zacs_running)
+    memset(zacs_running, 0, zacs_numscripts);
+}
+
+void Z_ACSUnArchive(mobj_t **things, int count)
+{
+  thinker_t *at;
+  int        i, k, n, before = 0;
+
+  Z_ACSForget();
+  n = P_LoadWord();
+  if (n != zacs_nummodules)
+  {
+    I_Error("Z_ACSUnArchive: the savegame is of other scripts");
+    return;
+  }
+  for (i = 0; i < zacs_nummodules; i++)
+  {
+    zacs_module_t *m = &zacs_modules[i];
+    P_LoadWords(m->mapvars, ZACS_MAP_VARS);
+    if (P_LoadWord() != m->nummaparrays)
+    {
+      I_Error("Z_ACSUnArchive: the savegame is of other scripts");
+      return;
+    }
+    for (k = 0; k < m->nummaparrays; k++)
+      zacs_load_array(&m->maparrays[k]);
+  }
+  P_LoadWords(zacs_worldvars, ZACS_WORLD_VARS);
+  P_LoadWords(zacs_globalvars, ZACS_GLOBAL_VARS);
+  for (i = 0; i < ZACS_WORLD_ARRAYS; i++)
+    zacs_load_array(&zacs_worldarrays[i]);
+  for (i = 0; i < ZACS_GLOBAL_ARRAYS; i++)
+    zacs_load_array(&zacs_globalarrays[i]);
+
+  zacs_numdynstrings = 0;
+  for (n = P_LoadWord(); n > 0 && P_WordsLeft(); n--)
+    zacs_load_string();
+  for (i = 0; i < MAXPLAYERS; i++)
+  {
+    zacs_token_t **link = &zacs_tokens[i];
+    for (n = P_LoadWord(); n > 0 && P_WordsLeft(); n--)
+    {
+      *link = Z_Calloc(1, sizeof(**link), PU_LEVEL, 0);
+      (*link)->count = P_LoadWord();
+      P_LoadText((*link)->name, sizeof((*link)->name));
+      link = &(*link)->next;
+    }
+    *link = NULL;
+  }
+
+  P_LoadWords(zacs_oldbuttons, MAXPLAYERS);
+  P_LoadWords(zacs_oldbuttons_snap, MAXPLAYERS);
+  P_LoadWords(zacs_use_latched, MAXPLAYERS);
+  for (i = 0; i < ZACS_KEPT; i++)
+    *zacs_kept_words[i] = P_LoadWord();
+  if (zacs_xlat_build < 0 || zacs_xlat_build >= ZACS_MAX_XLATS)
+    zacs_xlat_build = -1;
+  P_LoadText(zacs_dlg_first, sizeof(zacs_dlg_first));
+  P_LoadText(zacs_dlg_last, sizeof(zacs_dlg_last));
+  P_LoadText(zacs_cur_font, sizeof(zacs_cur_font));
+  for (i = 0; i < ZACS_HUDMSG_MAX; i++)
+  {
+    zacs_hudmsg_t *m = &zacs_hudmsgs[i];
+    m->active     = P_LoadWord() != 0;
+    m->drawn_tick = 0;
+    if (!m->active)
+      continue;
+    P_LoadWords(&m->id, ZACS_HUDMSG_WORDS);
+    if (m->graphic_lump >= numlumps)
+      m->graphic_lump = -1;
+    P_LoadText(m->font, sizeof(m->font));
+    P_LoadText(m->text, sizeof(m->text));
+  }
+  for (i = 0; i < ZACS_MAX_XLATS; i++)
+  {
+    n = P_LoadWord();
+    zacs_xlat_used[i] = n & 1;
+    if (n)
+      P_LoadWords(zacs_xlats[i], sizeof(zacs_xlats[i]) / sizeof(int));
+  }
+  n = P_LoadWord();
+  zacs_view_camera = n >= 0 && n < count ? things[n] : NULL;
+
+  at = thinkercap.next;
+  for (n = P_LoadWord(); n > 0 && P_WordsLeft(); n--)
+    zacs_load_inst(things, count, &at, &before);
+  for (at = thinkercap.next; at != &thinkercap; at = at->next)
+    if (at->function.arg1 == (void (*)(void *)) T_ZACSThinker)
+    {
+      zacs_inst_t *inst = (zacs_inst_t *)at;
+      if (zacs_running[inst->info] < 255)
+        zacs_running[inst->info]++;
+    }
 }

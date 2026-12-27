@@ -361,6 +361,150 @@ static int write_room_wad(const char *path)
    return 1;
 }
 
+/* STATE_REPLAY_PLAY=3: the same room as a ZDoom map in text.  Its script
+ * never ends.  It counts, and goes by what it has counted, so that one that
+ * is not in the state, or has lost a number, shows: in the light, in what it
+ * says, in where the pillar (a polyobject) is, and in a thing and a line
+ * that are found by their ids and given it. */
+static size_t zdoom_script(unsigned char *out)
+{
+   enum { TERMINATE = 1, PUSH = 3, LSPEC2 = 5, LSPEC4 = 7, ADD = 14, MUL = 16,
+      MOD = 18, SETMAP = 26, MAP = 29, WORLD = 30, ADDMAP = 32, ADDWORLD = 33,
+      GOTO = 52, DROP = 54, WAIT = 56, BEGIN = 85, END = 86, STRING = 87,
+      NUMBER = 88, LINE = 99, THING = 180, SETARRAY = 227, ARRAY = 226,
+      SAVE = 352 };
+   static const int code[] = {
+      PUSH, 3, ADDMAP, 0,
+      /* a string of its own making, said */
+      BEGIN, MAP, 0, NUMBER, SAVE, SETMAP, 1,
+      BEGIN, MAP, 1, STRING, END,
+      /* one array filled from 0 up, and far below it */
+      MAP, 0, MAP, 0, SETARRAY, 2,
+      PUSH, -1000000, MAP, 0, ADD, WORLD, 5, SETARRAY, 2,
+      MAP, 0, PUSH, 3, MOD, SETARRAY, 3,
+      PUSH, 0, ARRAY, 2, ADDWORLD, 5,
+      PUSH, 3, ARRAY, 2, ADDWORLD, 5,
+      MAP, 0, ADDWORLD, 5,
+      /* Light_ChangeToValue(1, 96 + count * 5 % 128) */
+      PUSH, 1, PUSH, 96, WORLD, 5, PUSH, 5, MUL, PUSH, 128, MOD, ADD, LSPEC2, 112,
+      /* Polyobj_Move(1, 16, count * 24 % 256, 16) */
+      PUSH, 1, PUSH, 16, MAP, 0, PUSH, 24, MUL, PUSH, 256, MOD, PUSH, 16, LSPEC4, 4,
+      THING, LINE,                         /* filled in below */
+      WAIT, 5,
+      GOTO, 0 };
+   size_t n = 8, i, k;
+
+   memset(out, 0, 1024);
+   memcpy(out, "ACS", 4);
+   for (i = 0; i < sizeof(code) / sizeof(code[0]); i++)
+   {
+      int  w[16], count = 1;
+      w[0] = code[i];
+      if (i + 1 < sizeof(code) / sizeof(code[0]) && code[i] == THING && code[i + 1] == LINE)
+      {
+         /* SetThingSpecial(5, 0, count, 0...), SetLineSpecial(2, 0, count, 0...) */
+         for (k = 0; k < 2; k++)
+         {
+            int j;
+            const int w2[15] = { PUSH, k ? 2 : 5, PUSH, 0, MAP, 0, PUSH, 0, PUSH, 0,
+                                 PUSH, 0, PUSH, 0, k ? LINE : THING };
+            for (j = 0; j < 15; j++, n += 4)
+            {
+               put16(out + n, w2[j]);
+               put16(out + n + 2, w2[j] >> 16);
+            }
+         }
+         i++;
+         continue;
+      }
+      if (i > 0 && code[i - 1] == GOTO)
+         w[0] = 8;
+      for (k = 0; k < (size_t)count; k++, n += 4)
+      {
+         put16(out + n, w[k]);
+         put16(out + n + 2, w[k] >> 16);
+      }
+   }
+   put16(out + 4, (int)n);                 /* the table: one script, OPEN */
+   put16(out + n, 1);        n += 4;
+   put16(out + n, 1001);     n += 4;
+   put16(out + n, 8);        n += 4;
+   n += 4;                                 /* it takes nothing */
+   return n + 4;                           /* and there are no strings */
+}
+
+static int write_zdoom_wad(const char *path)
+{
+   static const short vx[8][2] = { { 400, 256 }, { 256, 0 }, { 0, 0 }, { 0, 256 },
+                                   { 40, 130 }, { 40, 170 }, { 80, 170 }, { 80, 130 } };
+   static const short things[4][4] = {     /* x, y, angle, type */
+      { 128, 210, 90, 1 }, { 40, 130, 1, 9300 }, { 40, 130, 1, 9301 }, { 210, 200, 0, 2035 } };
+   static const char *const names[5] = { "E1M1", "TEXTMAP", "ZNODES", "BEHAVIOR", "ENDMAP" };
+   static char text[8192];
+   unsigned char nodes[256], script[1024];
+   const void *data[5];
+   size_t len[5], off = 12, n = 0;
+   FILE *o;
+   int i;
+
+   n += sprintf(text + n, "namespace = \"zdoom\";\n");
+   for (i = 0; i < 4; i++)
+      n += sprintf(text + n, "thing { x = %d.0; y = %d.0; angle = %d; type = %d; id = %d; "
+            "skill1 = true; skill2 = true; skill3 = true; skill4 = true; skill5 = true; "
+            "single = true; coop = true; dm = true; class1 = true; }\n",
+            things[i][0], things[i][1], things[i][2], things[i][3], i == 3 ? 5 : 0);
+   for (i = 0; i < 8; i++)
+      n += sprintf(text + n, "vertex { x = %d.000; y = %d.0; }\n", vx[i][0], vx[i][1]);
+   for (i = 0; i < 8; i++)
+   {
+      n += sprintf(text + n, "linedef { v1 = %d; v2 = %d; sidefront = %d; blocking = true; id = %d; ",
+            i, (i & 4) | ((i + 1) & 3), i, i == 1 ? 2 : 0);
+      if (i == 4)                          /* Polyobj_StartLine(1) */
+         n += sprintf(text + n, "special = 1; arg0 = 1; ");
+      n += sprintf(text + n, "}\nsidedef { sector = 0; texturemiddle = \"STARTAN3\"; }\n");
+   }
+   n += sprintf(text + n, "sector { heightceiling = 128; texturefloor = \"FLOOR4_8\"; "
+         "textureceiling = \"CEIL3_5\"; lightlevel = 192; id = 1; }\n");
+   data[1] = text;  len[1] = n;
+
+   /* one subsector of the eight, and no node */
+   memset(nodes, 0, sizeof(nodes));
+   memcpy(nodes, "XNOD", 4);
+   put16(nodes + 4, 8);  put16(nodes + 12, 1);
+   put16(nodes + 16, 8); put16(nodes + 20, 8);
+   for (i = 0, n = 24; i < 8; i++, n += 11)
+   {
+      put16(nodes + n, i);
+      put16(nodes + n + 4, (i & 4) | ((i + 1) & 3));
+      put16(nodes + n + 8, i);
+   }
+   data[2] = nodes; len[2] = n + 4;
+   data[3] = script; len[3] = zdoom_script(script);
+   data[0] = data[4] = NULL; len[0] = len[4] = 0;
+
+   if (!(o = fopen(path, "wb")))
+      return 0;
+   for (i = 0; i < 5; i++)
+      off += len[i];
+   fwrite("PWAD", 1, 4, o);
+   put32(o, 5);
+   put32(o, off);
+   for (i = 0; i < 5; i++)
+      if (len[i])
+         fwrite(data[i], 1, len[i], o);
+   for (off = 12, i = 0; i < 5; off += len[i++])
+   {
+      char name[8];
+      memset(name, 0, sizeof(name));
+      memcpy(name, names[i], strlen(names[i]));
+      put32(o, off);
+      put32(o, len[i]);
+      fwrite(name, 1, 8, o);
+   }
+   fclose(o);
+   return 1;
+}
+
 /* the state now, in a block of its own; its size goes with the level */
 static bool (*core_serialize)(void *, size_t);
 static bool (*core_unserialize)(const void *, size_t);
@@ -484,7 +628,8 @@ int main(int argc, char **argv)
       }
       if (getenv("STATE_REPLAY_PLAY"))
       {
-         if (!write_room_wad("replay_room.wad"))
+         if (!(atoi(getenv("STATE_REPLAY_PLAY")) == 3 ? write_zdoom_wad("replay_room.wad")
+                                                      : write_room_wad("replay_room.wad")))
             return 2;
          w       = "replay_room.wad";
          playing = 1;

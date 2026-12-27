@@ -21,6 +21,7 @@
 
 #include "hexen/p_mapinfo.h"
 #include "hexen/sn_sonix.h"
+#include "wi_stuff.h"
 #include "hexen/in_lude.h"
 
 #define HEXEN_IN_TEXTSPEED 3
@@ -48,6 +49,7 @@ static int FontAYBaseLump;
 static signed int totalFrags[MAXPLAYERS];
 
 static int HubCount;
+static int HubCluster;          /* whose text it is; 0 for none */
 static char *HubText;
 static char ClusterMessage[MAX_INTRMSN_MESSAGE_SIZE];
 
@@ -121,6 +123,36 @@ static const char *ClusMsgLumpNames[] =
   "clus5msg"
 };
 
+/* The text a cluster is left with, if it has one. */
+static void SetHubText(int cluster)
+{
+  int msgLump;
+
+  HubCount   = 0;
+  HubCluster = 0;
+  if (cluster < 1 || cluster > 5)
+    return;
+  /* Guard with a presence check rather than erroring out: expansion
+   * wads can route clusters whose message lump is absent. */
+  msgLump = W_CheckNumForName(ClusMsgLumpNames[cluster - 1]);
+  if (msgLump >= 0)
+  {
+    int msgSize = W_LumpLength(msgLump);
+
+    if (msgSize >= MAX_INTRMSN_MESSAGE_SIZE)
+    {
+      I_Error("Cluster message too long (%s)", ClusMsgLumpNames[cluster - 1]);
+      msgSize = MAX_INTRMSN_MESSAGE_SIZE - 1;
+    }
+    memcpy(ClusterMessage, W_CacheLumpNum(msgLump), msgSize);
+    W_UnlockLumpNum(msgLump);
+    ClusterMessage[msgSize] = '\0';
+    HubText    = ClusterMessage;
+    HubCluster = cluster;
+    HubCount   = strlen(HubText) * HEXEN_IN_TEXTSPEED + HEXEN_IN_TEXTWAIT;
+  }
+}
+
 static void InitStats(void)
 {
   int i;
@@ -133,32 +165,12 @@ static void InitStats(void)
   if (!deathmatch)
   {
     gametype = SINGLE;
-    HubCount = 0;
     oldCluster = P_GetMapCluster(gamemap);
-    if (oldCluster != P_GetMapCluster(P_TranslateMapWarp(G_GetLeaveMap())))
-    {
-      if (oldCluster >= 1 && oldCluster <= 5)
-      {
-        /* Guard with a presence check rather than erroring out: expansion
-         * wads can route clusters whose message lump is absent. */
-        int msgLump = W_CheckNumForName(ClusMsgLumpNames[oldCluster - 1]);
-
-        if (msgLump >= 0)
-        {
-          int msgSize = W_LumpLength(msgLump);
-
-          if (msgSize >= MAX_INTRMSN_MESSAGE_SIZE)
-            I_Error("Cluster message too long (%s)",
-                    ClusMsgLumpNames[oldCluster - 1]);
-          memcpy(ClusterMessage, W_CacheLumpNum(msgLump), msgSize);
-          W_UnlockLumpNum(msgLump);
-          ClusterMessage[msgSize] = '\0';
-          HubText = ClusterMessage;
-          HubCount = strlen(HubText) * HEXEN_IN_TEXTSPEED + HEXEN_IN_TEXTWAIT;
-          S_ChangeMusicByName("hub", TRUE);
-        }
-      }
-    }
+    if (oldCluster == P_GetMapCluster(P_TranslateMapWarp(G_GetLeaveMap())))
+      oldCluster = 0;
+    SetHubText(oldCluster);
+    if (HubCount)
+      S_ChangeMusicByName("hub", TRUE);
   }
   else
   {
@@ -219,6 +231,56 @@ void Hexen_IN_Start(wbstartstruct_t *wbstartstruct)
   intertime = 0;
   automapmode &= ~am_active;
   SN_StopAllSequences();
+}
+
+/* For a save state, in the words a Doom intermission has there.  The map
+ * that is left goes with it: a state of this holds no level.  The songs and
+ * sounds are the state's own business. */
+#define IN_KEPT 0x100
+
+void Hexen_IN_Save(struct wi_state *save)
+{
+  int i;
+
+  save->dofrags = 0;              /* the buttons that are held down */
+  for (i = 0; i < MAXPLAYERS; i++)
+    save->dofrags |= (uint32_t)(!!players[i].attackdown | !!players[i].usedown << 1) << i * 2;
+  save->state          = interstate;
+  save->cnt            = cnt;
+  save->bcnt           = intertime;
+  save->cnt_total_time = HubCluster;
+  save->cnt_par        = gametype;
+  save->cnt_pause      = IN_KEPT | (intermission != FALSE);
+  save->sp_state       = gamemap;
+  save->ng_state       = RebornPosition;
+}
+
+void Hexen_IN_Load(const struct wi_state *save)
+{
+  int i;
+
+  if (!(save->cnt_pause & IN_KEPT))
+    return;                       /* a state from before */
+  if (gamestate == GS_INTERMISSION)
+  {
+    gamemap        = save->sp_state;
+    RebornPosition = save->ng_state;
+    G_StageWorldDone();
+    for (i = 0; i < MAXPLAYERS; i++)
+    {
+      players[i].attackdown = save->dofrags >> i * 2 & 1;
+      players[i].usedown    = save->dofrags >> i * 2 & 2 ? TRUE : FALSE;
+    }
+    if ((gametype_t)save->cnt_par == DEATHMATCH)
+      InitStats();
+  }
+  SetHubText(save->cnt_total_time);
+  gametype     = (gametype_t)save->cnt_par;
+  interstate   = save->state;
+  cnt          = save->cnt;
+  intertime    = save->bcnt;
+  intermission = save->cnt_pause & 1;
+  LoadPics();
 }
 
 static void CheckForSkip(void)

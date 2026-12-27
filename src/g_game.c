@@ -1722,6 +1722,13 @@ void G_SecretExitLevel (void)
   gameaction = ga_completed;
 }
 
+/* where a Hexen map that is left leads */
+void G_StageWorldDone(void)
+{
+  wminfo.nextep = gameepisode - 1;
+  wminfo.next   = P_TranslateMapWarp(LeaveMap) - 1;
+}
+
 //
 // G_DoCompleted
 //
@@ -1750,8 +1757,7 @@ void G_DoCompleted (void)
       gameaction = ga_victory;
       return;
     }
-    wminfo.nextep = gameepisode - 1;
-    wminfo.next = P_TranslateMapWarp(LeaveMap) - 1;
+    G_StageWorldDone();
     RebornPosition = LeavePosition;
     if (!deathmatch &&
         P_GetMapCluster(gamemap) ==
@@ -2338,10 +2344,11 @@ static int G_DoLoadGameFromSaveBuffer(int length)
   SV_UnArchiveMaps (); /* hexen hub map archives (no-op otherwise) */
   P_UnArchiveRNG ();    // killough 1/18/98: load RNG information
   P_UnArchiveMap ();    // killough 1/22/98: load automap information
+  P_UnArchiveZDoom ();
   P_MapEnd();
   R_SmoothPlaying_Reset(NULL); // e6y
 
-  isok = *save_p == 0xe6;
+  isok = save_p < savebuffer + length && *save_p == 0xe6;
   if (!isok)
     I_Error ("G_DoLoadGame: Bad savegame");
 
@@ -2633,6 +2640,7 @@ static int G_DoSaveGameToSaveBuffer() {
   SV_ArchiveMaps();    /* hexen hub map archives (no-op otherwise) */
   P_ArchiveRNG();    // killough 1/18/98: save RNG information
   P_ArchiveMap();    // killough 1/22/98: save automap information
+  P_ArchiveZDoom();  /* scripts and thing ids (nothing where there are none) */
 
   *save_p++ = 0xe6;   // consistancy marker
 
@@ -2954,13 +2962,21 @@ void G_ReloadDefaults(void)
 /* What the player asked for and no command holds yet, for a save state */
 void G_StagedSave(int *out)
 {
-  out[0] = pending_artifact;
+  out[0] = pending_artifact & 0xff;
+  /* the exit of a Hexen map that is taken with the next tic */
+  if (hexen)
+    out[0] |= ((LeaveMap + 2) & 0xffff) << 8 | (LeavePosition & 0x7f) << 24;
   out[1] = (int)special_event;
 }
 
 void G_StagedLoad(const int *in)
 {
-  pending_artifact = in[0];
+  pending_artifact = in[0] & 0xff;
+  if (hexen && (in[0] >> 8 & 0xffff))   /* 0: a state from before */
+  {
+    LeaveMap      = (in[0] >> 8 & 0xffff) - 2;
+    LeavePosition = in[0] >> 24 & 0x7f;
+  }
   special_event    = (buttoncode_t)in[1];
 }
 
@@ -3143,6 +3159,9 @@ void G_InitNew(skill_t skill, int episode, int map)
     SV_HubInit();
     RebornPosition = 0;
   }
+
+  if (!p_loading_state)             /* that has its own */
+    Z_ACSInitNewGame();
 
   if (paused)
     {

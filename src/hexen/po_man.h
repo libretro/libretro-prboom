@@ -72,6 +72,8 @@ dbool PO_MovePolyobj(int num, int x, int y);
 dbool PO_RotatePolyobj(int num, angle_t angle);
 dbool PO_Detect(int doomednum);
 void PO_Init(int lump);
+/* one that a savegame has moving: the last of them is the one it waits for */
+void PO_SetMover(int num, void *mover);
 dbool PO_Busy(int polyobj);
 void PO_ResetBlockMap(dbool allocate);
 /* the map is to be set up again as it is now, or no more */

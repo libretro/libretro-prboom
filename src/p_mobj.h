@@ -500,17 +500,14 @@ typedef struct mobj_s
     fixed_t             floorclip;
 
     /* DECORATE user variables: lazily allocated per-actor int storage,
-     * indexed by the slots its actor type declares with "var int".  The
-     * ZACS VM (which is what reads/writes these) is not serialised, so this
-     * pointer is nulled across save/load rather than archived -- consistent
-     * with the rest of the ZDoom-ACS runtime state. */
+     * indexed by the slots its actor type declares with "var int".  Saved
+     * by P_ArchiveZDoom. */
     int                *user_vars;
 
     /* DECORATE custom colour remap: a 256-byte palette translation table
      * built from the actor's Translation property (e.g. the recoloured imp
      * fireball), or NULL.  Points into a long-lived table owned by the
-     * DECORATE registrar, so it is not freed per-actor; like user_vars it is
-     * runtime-only render state and is not archived across save/load. */
+     * DECORATE registrar, so it is not freed per-actor.  Saved by its number. */
     const uint8_t      *translation;
 
     // SEE WARNING ABOVE ABOUT POINTER FIELDS!!!
@@ -555,6 +552,10 @@ void    P_CreateTIDList(void);
 void    P_FreeTIDList(void);
 void    P_InsertMobjIntoTIDList(mobj_t *mobj, short tid);
 void    P_RemoveMobjFromTIDList(mobj_t *mobj);
+/* the list as it is, for a savegame; a gap is NULL */
+int     P_TIDListSize(void);
+mobj_t *P_TIDListGet(int i);
+void    P_TIDListPut(int i, mobj_t *mobj);  /* and ends it there */
 void    P_RipperBlood(mobj_t *mo, mobj_t *bleeder);
 void    P_ResetBloodQueue(void); /* persistent-state blood ring */
 void    P_BloodSplatter(fixed_t x, fixed_t y, fixed_t z, mobj_t *originator);

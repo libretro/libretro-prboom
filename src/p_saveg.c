@@ -44,6 +44,9 @@
 #include "s_sound.h"
 #include "u_musinfo.h"
 #include "map_format.h"
+#include "r_sky.h"
+#include "p_zacs.h"
+#include "u_decorate.h"
 #include "m_random.h"
 #include "am_map.h"
 #include "p_enemy.h"
@@ -1679,6 +1682,7 @@ int P_UnArchiveSpecials (void)
           save_p += sizeof(*pe);
           pe->thinker.function.arg1 = (void (*)(void *))T_RotatePoly;
           P_AddThinker (&pe->thinker);
+          PO_SetMover(pe->polyobj, &pe->thinker);
           break;
         }
 
@@ -1690,6 +1694,7 @@ int P_UnArchiveSpecials (void)
           save_p += sizeof(*pe);
           pe->thinker.function.arg1 = (void (*)(void *))T_MovePoly;
           P_AddThinker (&pe->thinker);
+          PO_SetMover(pe->polyobj, &pe->thinker);
           break;
         }
 
@@ -1701,6 +1706,7 @@ int P_UnArchiveSpecials (void)
           save_p += sizeof(*pd);
           pd->thinker.function.arg1 = (void (*)(void *))T_PolyDoor;
           P_AddThinker (&pd->thinker);
+          PO_SetMover(pd->polyobj, &pd->thinker);
           break;
         }
 
@@ -1877,12 +1883,9 @@ static void P_UnArchiveVertex(vertex_t *v)
   v->y = P_LoadInt();
 }
 
-void P_ArchivePolyobjs(void)
+static void P_ArchivePolys(void)
 {
   int i;
-
-  if (!hexen)
-    return;
 
   for (i = 0; i < po_NumPolyobjs; i++)
   {
@@ -1923,16 +1926,13 @@ void P_ArchivePolyobjs(void)
   }
 }
 
-void P_UnArchivePolyobjs(void)
+static void P_UnArchivePolys(void)
 {
   void UnLinkPolyobj(polyobj_t *po);
   void LinkPolyobj(polyobj_t *po);
   void ResetPolySubSector(polyobj_t *po);
 
   int i;
-
-  if (!hexen)
-    return;
 
   for (i = 0; i < po_NumPolyobjs; i++)
   {
@@ -1974,6 +1974,18 @@ void P_UnArchivePolyobjs(void)
     LinkPolyobj(po);
     ResetPolySubSector(po);
   }
+}
+
+void P_ArchivePolyobjs(void)
+{
+  if (hexen)
+    P_ArchivePolys();
+}
+
+void P_UnArchivePolyobjs(void)
+{
+  if (hexen)
+    P_UnArchivePolys();
 }
 
 /* active sound sequences: which script, where in it, and what it's
@@ -2076,6 +2088,285 @@ void P_UnArchiveSounds(void)
       SN_ChangeNodeData(0, seqOffset, delayTics, volume, soundID);
     i++;
   }
+}
+
+/* ---- ZDoom maps ----------------------------------------------------------
+ *
+ * After everything else, and before the last byte.  Things go by their place
+ * among the things, as they do in P_RestSave. */
+
+#define ZDOOM_MARK 'Z'
+#define ZDOOM_THING 10              /* words of one, before its variables */
+
+void P_SaveWords(const void *words, size_t count)
+{
+  CheckSaveGame(count * sizeof(int));
+  memcpy(save_p, words, count * sizeof(int));
+  save_p += count * sizeof(int);
+}
+
+size_t P_WordsLeft(void)
+{
+  return save_end && save_p < save_end ? (size_t)(save_end - save_p) / sizeof(int) : 0;
+}
+
+void P_LoadWords(void *words, size_t count)
+{
+  size_t left = P_WordsLeft(), take = count < left ? count : left;
+
+  memcpy(words, save_p, take * sizeof(int));
+  memset((int *)words + take, 0, (count - take) * sizeof(int));
+  save_p += take * sizeof(int);
+}
+
+int P_LoadWord(void)
+{
+  int v;
+  P_LoadWords(&v, 1);
+  return v;
+}
+
+void P_SaveText(const char *text)
+{
+  size_t len = strlen(text);
+
+  CheckSaveGame(len + 2 * sizeof(int));
+  P_SaveInt((int)len);
+  memcpy(save_p, text, len);
+  save_p += len;
+  for (; len & (sizeof(int) - 1); len++)
+    *save_p++ = 0;
+}
+
+void P_LoadText(char *text, size_t size)
+{
+  size_t len = (size_t)P_LoadWord(), take, words;
+
+  if (len > P_WordsLeft() * sizeof(int))
+    len = 0;
+  words = (len + sizeof(int) - 1) / sizeof(int);
+  if (text)
+  {
+    take = len < size - 1 ? len : size - 1;
+    memcpy(text, save_p, take);
+    memset(text + take, 0, size - take);
+  }
+  save_p += words * sizeof(int);
+}
+
+/* A table of colours: 0 none, or one of DECORATE's or of the scripts'. */
+static int P_NameTranslation(const uint8_t *table)
+{
+  int i;
+
+  if (!table)
+    return 0;
+  if (U_DecorateTranslationOK(table))
+    return 1 + (int)((table - U_DecorateTranslation(0)) / 256);
+  i = Z_ACSTranslationId(table);
+  return i < 0 ? 0 : -1 - i;
+}
+
+static const uint8_t *P_FindTranslation(int name)
+{
+  return !name ? NULL : name > 0 ? U_DecorateTranslation(name - 1)
+       : Z_ACSTranslation(-1 - name);
+}
+
+/* 1 if there is anything to say of it */
+static int P_ZDoomThing(const mobj_t *mo, int *w)
+{
+  int i, any = 0;
+
+  w[1] = mo->tid;
+  w[2] = mo->special;
+  memcpy(w + 3, mo->special_args, 5 * sizeof(int));
+  w[8] = P_NameTranslation(mo->translation);
+  w[9] = mo->user_vars ? U_DecorateUserVarCount(mo->type) : 0;
+  for (i = 1; i < ZDOOM_THING; i++)
+    any |= w[i];
+  return any != 0;
+}
+
+/* lines a script gave other arguments: Hexen's do as well */
+static int P_LineArgsChanged(void)
+{
+  int i, count = 0;
+
+  for (i = 0; i < numlines; i++)
+    count += lines[i].args_changed;
+  return count;
+}
+
+static void P_ArchiveLineArgs(int count)
+{
+  int i;
+
+  P_SaveWords(&count, 1);
+  for (i = 0; i < numlines && count; i++)
+    if (lines[i].args_changed)
+    {
+      P_SaveWords(&i, 1);
+      P_SaveWords(lines[i].args, 5);
+    }
+}
+
+static void P_UnArchiveLineArgs(void)
+{
+  int w[6], count;
+
+  for (count = P_LoadWord(); count > 0 && P_WordsLeft(); count--)
+  {
+    P_LoadWords(w, 6);
+    if (w[0] >= 0 && w[0] < numlines)
+    {
+      memcpy(lines[w[0]].args, w + 1, 5 * sizeof(int));
+      lines[w[0]].args_changed = 1;
+    }
+  }
+}
+
+void P_ArchiveZDoom(void)
+{
+  thinker_t *th;
+  int        w[ZDOOM_THING], i, count = 0, any;
+
+  if (hexen && (count = P_LineArgsChanged()) > 0)
+  {
+    CheckSaveGame(8);
+    *save_p++ = ZDOOM_MARK;
+    PADSAVEOUT();
+    P_ArchiveLineArgs(count);
+  }
+  if (raven)
+    return;
+  any = map_format.zdoom || Z_ACSActive();
+  for (th = thinkercap.next; th != &thinkercap; th = th->next)
+    if (th->function.arg1 == (void (*)(void *))P_MobjThinker)
+    {
+      ((mobj_t *)th)->archiveNum = i = count++;
+      any |= P_ZDoomThing((mobj_t *)th, w);
+    }
+  if (!any)
+    return;
+
+  CheckSaveGame(8);
+  *save_p++ = ZDOOM_MARK;
+  PADSAVEOUT();
+
+  count = 0;
+  for (th = thinkercap.next; th != &thinkercap; th = th->next)
+    if (th->function.arg1 == (void (*)(void *))P_MobjThinker)
+      count += P_ZDoomThing((mobj_t *)th, w);
+  P_SaveWords(&count, 1);
+  for (th = thinkercap.next; th != &thinkercap; th = th->next)
+    if (th->function.arg1 == (void (*)(void *))P_MobjThinker
+        && P_ZDoomThing((mobj_t *)th, w))
+    {
+      w[0] = ((mobj_t *)th)->archiveNum;
+      P_SaveWords(w, ZDOOM_THING);
+      if (w[9])
+        P_SaveWords(((mobj_t *)th)->user_vars, w[9]);
+    }
+  /* the order they are found in by their ids */
+  count = P_TIDListSize();
+  P_SaveWords(&count, 1);
+  for (i = 0; i < count; i++)
+  {
+    const mobj_t *mo = P_TIDListGet(i);
+    any = mo ? mo->archiveNum : -1;
+    P_SaveWords(&any, 1);
+  }
+
+  P_ArchiveLineArgs(P_LineArgsChanged());
+  P_SaveWords(&skytexture, 1);
+
+  count = map_format.polyobjs ? po_NumPolyobjs : 0;
+  P_SaveWords(&count, 1);
+  if (count)
+    P_ArchivePolys();
+  Z_ACSArchive();
+}
+
+void P_UnArchiveZDoom(void)
+{
+  thinker_t *th;
+  mobj_t   **things;
+  int        w[ZDOOM_THING], i, count, size = 0;
+
+  if (heretic)
+    return;
+  if (!P_WordsLeft() || *save_p != ZDOOM_MARK)
+  {
+    /* there are none, or they are not known */
+    if (!hexen)
+    {
+      Z_ACSForget();
+      P_CreateTIDList();
+    }
+    return;
+  }
+  save_p++;
+  PADSAVEP();
+  if (hexen)
+  {
+    P_UnArchiveLineArgs();
+    return;
+  }
+
+  for (th = thinkercap.next; th != &thinkercap; th = th->next)
+    size += th->function.arg1 == (void (*)(void *))P_MobjThinker;
+  things = malloc((size + 1) * sizeof(*things));
+  for (i = 0, th = thinkercap.next; th != &thinkercap; th = th->next)
+    if (th->function.arg1 == (void (*)(void *))P_MobjThinker)
+      things[i++] = (mobj_t *)th;
+
+  for (count = P_LoadWord(); count > 0 && P_WordsLeft(); count--)
+  {
+    mobj_t *mo;
+
+    P_LoadWords(w, ZDOOM_THING);
+    mo = w[0] >= 0 && w[0] < size ? things[w[0]] : NULL;
+    if (mo)
+    {
+      mo->tid     = (short)w[1];
+      mo->special = (short)w[2];
+      memcpy(mo->special_args, w + 3, 5 * sizeof(int));
+      mo->translation = P_FindTranslation(w[8]);
+    }
+    if (w[9] > 0 && (size_t)w[9] <= P_WordsLeft())
+    {
+      if (mo && w[9] == U_DecorateUserVarCount(mo->type))
+      {
+        mo->user_vars = Z_Malloc(w[9] * sizeof(int), PU_LEVEL, NULL);
+        P_LoadWords(mo->user_vars, w[9]);
+      }
+      else
+        save_p += w[9] * sizeof(int);
+    }
+  }
+  P_CreateTIDList();                /* clears it, if there are none */
+  count = P_LoadWord();
+  for (i = 0; i < count && P_WordsLeft(); i++)
+  {
+    int n = P_LoadWord();
+    P_TIDListPut(i, n >= 0 && n < size ? things[n] : NULL);
+  }
+
+  P_UnArchiveLineArgs();
+  i = P_LoadWord();
+  if (i > 0 && i < numtextures)
+    skytexture = i;
+
+  if (P_LoadWord() == (map_format.polyobjs ? po_NumPolyobjs : 0))
+  {
+    if (map_format.polyobjs && po_NumPolyobjs)
+      P_UnArchivePolys();
+    Z_ACSUnArchive(things, size);
+  }
+  else
+    I_Error("P_UnArchiveZDoom: the savegame is of another map");
+  free(things);
 }
 
 /* ---- what a savegame has no place for ------------------------------------

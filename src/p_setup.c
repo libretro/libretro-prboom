@@ -3288,6 +3288,7 @@ void P_SetupLevel(int episode, int map, int playermask, skill_t skill)
       SN_StopAllSequences();
    S_Start();
 
+   Z_ACSReset();          /* it has memory hanging off the level's */
    Z_FreeTags(PU_LEVEL, PU_PURGELEVEL-1);
    if (rejectlump != -1) { // cph - unlock the reject table
       W_UnlockLumpNum(rejectlump);
@@ -3825,6 +3826,8 @@ void P_Deinit(void)
 
    P_DropMap();
    dsda_FreeUDMF();
+   Z_ACSReset();
+   Z_ACSInitNewGame();
    P_ClearSlopeVertices();
    P_FreeTIDList();
    last_setup_whole = FALSE;

@@ -60,6 +60,23 @@ dbool Z_ACSNamedRunning(const char *name);
  * DECORATE CallACS()).  Intended for short function-style scripts. */
 int Z_ACSCallNamedSync(const char *name, mobj_t *activator);
 
+/* World and global variables begin at 0 with a new game. */
+void Z_ACSInitNewGame(void);
+
+/* The scripts of the level that was, which is gone. */
+void Z_ACSReset(void);
+
+/* For a savegame, by p_saveg.c: the scripts that run, in among the thinkers
+ * that are no things, and all they can see of their own.  The things are
+ * those of the savegame, in order. */
+void Z_ACSArchive(void);
+void Z_ACSUnArchive(mobj_t **things, int count);
+void Z_ACSForget(void);           /* none run: a savegame without them */
+
+/* The tables of colours scripts have made; -1 and NULL for no such. */
+int            Z_ACSTranslationId(const uint8_t *table);
+const uint8_t *Z_ACSTranslation(int id);
+
 /* True if any root LOADACS global ACS libraries are present. */
 dbool Z_ACSHasGlobalLibs(void);
 

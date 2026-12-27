@@ -485,6 +485,13 @@ ever edited in this core.
   before it is filled), nothing a load works out again, nothing left by
   the game before (`D_DoomDeinit`), no counter that
   only this process has had, and the rest of the buffer cleared.
+- **What a ZDoom map adds comes last in a savegame** (`P_ArchiveZDoom`):
+  the scripts that run and every variable and array of theirs
+  (`Z_ACSArchive`), things' ids, specials and DECORATE variables, the
+  polyobjects, the lines a script gave other arguments (Hexen's too, which
+  is all it writes there). What a script can change goes in, and a line's
+  arguments are marked (`args_changed`). Numbers of lengths and places are
+  checked as they are read. `STATE_REPLAY_PLAY=3` is a map that has them.
 - **What a frame leaves for the next tic is in a state too:** the
   command being put together, an artifact or a special staged. Under
   run-ahead every frame ends in a load, and what is not there is lost.

@@ -57,6 +57,18 @@ void P_ArchiveAmbientSound(void);
 void P_UnArchiveAmbientSound(void);
 void P_UnArchiveSounds(void);
 int P_UnArchiveSpecials(void);
+
+/* what a ZDoom map adds: scripts, thing ids, polyobjects.  Nothing is
+ * written where there is none, and a savegame from before reads the same. */
+void P_ArchiveZDoom(void);
+void P_UnArchiveZDoom(void);
+/* words of it; past the end of the savegame they read as 0 */
+void P_SaveWords(const void *words, size_t count);
+void P_LoadWords(void *words, size_t count);
+int  P_LoadWord(void);
+void P_SaveText(const char *text);
+void P_LoadText(char *text, size_t size);   /* NULL: read over; it is cut */
+size_t P_WordsLeft(void);
 void P_ThinkerToIndex(void); /* phares 9/13/98: save soundtarget in savegame */
 void P_IndexToThinker(void); /* phares 9/13/98: save soundtarget in savegame */
 

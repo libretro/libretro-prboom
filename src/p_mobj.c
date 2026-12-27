@@ -2179,6 +2179,28 @@ void P_RemoveMobjFromTIDList(mobj_t *mobj)
   mobj->tid = 0;
 }
 
+int P_TIDListSize(void)
+{
+  int n = 0;
+
+  while (TIDList && TIDList[n] != 0)
+    n++;
+  return n;
+}
+
+mobj_t *P_TIDListGet(int i)
+{
+  return TIDMobj[i];
+}
+
+void P_TIDListPut(int i, mobj_t *mobj)
+{
+  P_GrowTIDList(i + 1);
+  TIDList[i]     = mobj && mobj->tid ? mobj->tid : -1;
+  TIDMobj[i]     = mobj && mobj->tid ? mobj : NULL;
+  TIDList[i + 1] = 0;
+}
+
 mobj_t *P_SpawnKoraxMissile(fixed_t x, fixed_t y, fixed_t z,
                             mobj_t *source, mobj_t *dest, mobjtype_t type)
 {

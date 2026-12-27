@@ -2240,10 +2240,17 @@ WI_Save(struct wi_state *save) {
   memcpy (&save->plrs, &plrs_real, sizeof(save->plrs));
   save->dofrags = dofrags;
   save->ng_state = ng_state;
+  if (hexen)
+    Hexen_IN_Save(save);
 }
 
 void
 WI_Load(const struct wi_state *save) {
+  if (hexen)
+  {
+    Hexen_IN_Load(save);
+    return;
+  }
   state = save->state;
   cnt = save->cnt;
   bcnt = save->bcnt;

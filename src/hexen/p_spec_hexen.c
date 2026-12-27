@@ -1905,6 +1905,7 @@ int EV_SetLineSpecial(int *args)
       lines[i].args[2] = args[4];
       lines[i].args[3] = 0;
       lines[i].args[4] = 0;
+      lines[i].args_changed = 1;
       success = 1;
     }
   return success;
@@ -2406,7 +2407,7 @@ dbool P_ExecuteHexenLineSpecial(int special, int *args, line_t *line,
     case 72:                    /* ThrustThing */
       if (side == 0 && mo)
       {
-        P_ThrustMobj(mo, args[0] * (ANG90 / 64), args[1] << FRACBITS);
+        P_ThrustMobj(mo, (angle_t)args[0] * (ANG90 / 64), args[1] << FRACBITS);
         ok = true;
       }
       break;

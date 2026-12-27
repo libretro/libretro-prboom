@@ -174,6 +174,14 @@ static polyobj_t *GetPolyobj(int polyNum)
   return NULL;
 }
 
+void PO_SetMover(int num, void *mover)
+{
+  polyobj_t *po = GetPolyobj(num);
+
+  if (po)
+    po->specialdata = mover;
+}
+
 /* Re-attach a polyobject to the subsector containing its centre after a
  * move or rotation, so the renderer draws it in the right place. */
 void ResetPolySubSector(polyobj_t *po)
@@ -1233,14 +1241,14 @@ dbool EV_RotatePoly(line_t *line, int *args, int direction, dbool overRide)
     }
     else
     {
-      pe->dist = args[2] * (ANG90 / 64); /* Angle */
+      pe->dist = (angle_t)args[2] * (ANG90 / 64); /* Angle */
     }
   }
   else
   {
     pe->dist = ANGLE_MAX - 1;
   }
-  pe->speed = (args[1] * direction * (ANG90 / 64)) >> 3;
+  pe->speed = (int)((angle_t)(args[1] * direction) * (ANG90 / 64)) >> 3;
   poly->specialdata = pe;
   SN_StartSequence((mobj_t *) &poly->startSpot, SEQ_DOOR_STONE + poly->seqType);
 
@@ -1265,7 +1273,7 @@ dbool EV_RotatePoly(line_t *line, int *args, int direction, dbool overRide)
       }
       else
       {
-        pe->dist = args[2] * (ANG90 / 64); /* Angle */
+        pe->dist = (angle_t)args[2] * (ANG90 / 64); /* Angle */
       }
     }
     else
@@ -1282,7 +1290,7 @@ dbool EV_RotatePoly(line_t *line, int *args, int direction, dbool overRide)
       I_Error("EV_RotatePoly:  Invalid polyobj num: %d\n", polyNum);
     }
     direction = -direction;
-    pe->speed = (args[1] * direction * (ANG90 / 64)) >> 3;
+    pe->speed = (int)((angle_t)(args[1] * direction) * (ANG90 / 64)) >> 3;
     polyNum = mirror;
     SN_StartSequence((mobj_t *) &poly->startSpot, SEQ_DOOR_STONE + poly->seqType);
   }
@@ -1387,7 +1395,7 @@ dbool EV_MovePoly(line_t *line, int *args, dbool timesEight, dbool overRide)
   }
 
   speed = args[1] * (FRACUNIT / 8);
-  an = args[2] * (ANG90 / 64);
+  an = (angle_t)args[2] * (ANG90 / 64);
 
   EV_SpawnMovePolyEvent(polyNum, poly, speed, distance, an, overRide);
 
@@ -1547,7 +1555,7 @@ dbool EV_OpenPolyDoor(line_t *line, int *args, podoortype_t type)
     pd->speed = args[1] * (FRACUNIT / 8);
     pd->totalDist = args[3] * FRACUNIT; /* Distance */
     pd->dist = pd->totalDist;
-    an = args[2] * (ANG90 / 64);
+    an = (angle_t)args[2] * (ANG90 / 64);
     pd->direction = an >> ANGLETOFINESHIFT;
     pd->xSpeed = FixedMul(pd->speed, finecosine[pd->direction]);
     pd->ySpeed = FixedMul(pd->speed, finesine[pd->direction]);
@@ -1557,8 +1565,8 @@ dbool EV_OpenPolyDoor(line_t *line, int *args, podoortype_t type)
   {
     pd->waitTics = args[3];
     pd->direction = 1;
-    pd->speed = (args[1] * pd->direction * (ANG90 / 64)) >> 3;
-    pd->totalDist = args[2] * (ANG90 / 64);
+    pd->speed = (int)((angle_t)(args[1] * pd->direction) * (ANG90 / 64)) >> 3;
+    pd->totalDist = (angle_t)args[2] * (ANG90 / 64);
     pd->dist = pd->totalDist;
     SN_StartSequence((mobj_t *) &poly->startSpot, SEQ_DOOR_STONE + poly->seqType);
   }
@@ -1596,8 +1604,8 @@ dbool EV_OpenPolyDoor(line_t *line, int *args, podoortype_t type)
     {
       pd->waitTics = args[3];
       pd->direction = -1;
-      pd->speed = (args[1] * pd->direction * (ANG90 / 64)) >> 3;
-      pd->totalDist = args[2] * (ANG90 / 64);
+      pd->speed = (int)((angle_t)(args[1] * pd->direction) * (ANG90 / 64)) >> 3;
+      pd->totalDist = (angle_t)args[2] * (ANG90 / 64);
       pd->dist = pd->totalDist;
       SN_StartSequence((mobj_t *) &poly->startSpot, SEQ_DOOR_STONE + poly->seqType);
     }

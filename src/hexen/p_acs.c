@@ -931,6 +931,7 @@ static int CmdSetLineSpecial(void)
     line->args[2] = (unsigned char) arg3;
     line->args[3] = (unsigned char) arg4;
     line->args[4] = (unsigned char) arg5;
+    line->args_changed = 1;
   }
   return SCRIPT_CONTINUE;
 }

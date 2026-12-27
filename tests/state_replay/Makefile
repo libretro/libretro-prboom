@@ -59,6 +59,11 @@ check: all
 	   STATE_REPLAY_PLAY=1 \
 	   ./state_replay_test $(CORE) $(IWAD) $$p 200 $$m || exit 1; \
 	done; done
+	@for m in sound runahead rollback; do for p in $(HAND); do \
+	   echo "a ZDoom map with a script, $$m from frame $$p"; \
+	   STATE_REPLAY_PLAY=3 \
+	   ./state_replay_test $(CORE) $(IWAD) $$p 200 $$m || exit 1; \
+	done; done
 	@echo "a level with no start for the player"
 	@STATE_REPLAY_PLAY=2 \
 	   ./state_replay_test $(CORE) $(IWAD) 200 50 sound

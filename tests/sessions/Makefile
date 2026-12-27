@@ -87,6 +87,7 @@ check: all
 	./sessions_test $(CORE) $(IWAD) $(SESSIONS) $(RUNS) fail
 	./sessions_test $(CORE) $(IWAD) 1 $(NODERUNS) nodes
 	./sessions_test $(CORE) $(IWAD) 1 60 png
+	./sessions_test $(CORE) $(IWAD) 1 60 lumps
 	./sessions_test $(CORE) $(IWAD) 1 $(SAVERUNS) savegame
 	./sessions_test $(CORE) $(IWAD) 1 $(COOPRUNS) coop
 
@@ -94,6 +95,6 @@ clean:
 	rm -f sessions_test demo1.lmp demo3.lmp bad_short.wad bad_magic.wad bad_dir.wad
 	rm -f bad_heretic.wad bad_hexen.wad
 	rm -f nodes_good.wad nodes_trunc.wad nodes_count.wad nodes_line.wad
-	rm -f nodes_vert.wad title_png.wad
+	rm -f nodes_vert.wad title_png.wad broken_lump.wad
 
 .PHONY: all check clean

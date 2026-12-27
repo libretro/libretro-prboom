@@ -7,6 +7,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 #include <stdint.h>
 #include <stdarg.h>
 #include <dlfcn.h>
@@ -251,6 +252,51 @@ static const char *make_bad(int which)
    }
    fclose(o);
    return names[which];
+}
+
+/* A PWAD of one lump that a mod could have shipped broken: too short for
+ * what is in it, without its end, or text that stops in the middle. */
+static const struct { const char *name, *text; int len; } broken_lumps[] =
+{
+   { "PLAYPAL",  "",                                              0 },
+   { "PLAYPAL",  "// nothing",                                   10 },
+   { "COLORMAP", "",                                              0 },
+   { "COLORMAP", "// nothing",                                   10 },
+   { "ANIMATED", "",                                              0 },
+   { "ANIMATED", "\0NUKAGE3\0NUKAGE1\0\x08\0\0\0",                23 },
+   { "SWITCHES", "",                                              0 },
+   { "SWITCHES", "SW1BRCOM\0SW2BRCOM\0\1\0",                     20 },
+   { "VOXELDEF", "",                                              0 },
+   { "VOXELDEF", "// nothing",                                   10 },
+   { "UMAPINFO", "",                                              0 },
+   { "UMAPINFO", "\"a\" { }",                                     7 },
+   { "UMAPINFO", "map MAP01",                                     9 },
+   { "UMAPINFO", "map MAP01 { next = \"MA",                      22 },
+   { "UMAPINFO", "map MAP01 { \xe9 = \xff",                      17 },
+   { "MUSINFO",  "E1M6 \"x\" MAP01 1",                           16 }
+};
+#define NUM_BROKEN ((int)(sizeof(broken_lumps) / sizeof(*broken_lumps)))
+
+static const char *make_broken_lump(int which)
+{
+   static const char name[] = "broken_lump.wad";
+   unsigned char buf[28];
+   int len = broken_lumps[which].len;
+   FILE *o = fopen(name, "wb");
+
+   if (!o)
+      return NULL;
+   memset(buf, 0, sizeof(buf));
+   memcpy(buf, "PWAD", 4);
+   buf[4]  = 1;
+   buf[8]  = 12;                                /* the directory first */
+   buf[12] = 28;
+   buf[16] = (unsigned char)len;
+   memcpy(buf + 20, broken_lumps[which].name, strlen(broken_lumps[which].name));
+   fwrite(buf, 1, sizeof(buf), o);
+   fwrite(broken_lumps[which].text, 1, (size_t)len, o);
+   fclose(o);
+   return name;
 }
 
 /* --- node-lump test content ------------------------------------------
@@ -757,7 +803,7 @@ int main(int argc, char **argv)
    if (argc < 3)
    {
       fprintf(stderr, "usage: %s core.so iwad.wad [sessions] [runs] "
-                      "[demo|alt|fail|nodes|state|reinit|savegame|coop]\n",
+                      "[demo|alt|fail|nodes|png|lumps|state|reinit|savegame|coop]\n",
             argv[0]);
       return 2;
    }
@@ -876,6 +922,50 @@ int main(int argc, char **argv)
             return 1;
          }
       }
+      retro_deinit();
+      printf("PASS\n");
+      return 0;
+   }
+
+   if (argc > 5 && !strcmp(argv[5], "lumps"))
+   {
+      /* None may crash the core or keep it: an error in it only reports
+       * and returns, so what reads a lump has to stop at its end itself.
+       * A palette or light table that is too short is passed over for the
+       * iwad's, and the picture is the iwad's. */
+      unsigned long iwad_hash = 0;
+      retro_init();
+      for (s = -1; s < NUM_BROKEN; s++)
+      {
+         const char *path = s < 0 ? argv[2] : make_broken_lump(s);
+         agg_hash      = 2166136261UL;
+         frames_total  = 0;
+         frame_in_sess = 0;
+         if (s >= 0)
+            printf("== %s of %d bytes\n", broken_lumps[s].name, broken_lumps[s].len);
+         fflush(stdout);
+         alarm(120);
+         memset(&info, 0, sizeof(info));
+         info.path = path;
+         in_load = 1;
+         if (!path || !retro_load_game(&info))
+         {
+            printf("FAIL: did not load\n");
+            return 1;
+         }
+         in_load = 0;
+         for (i = 0; i < runs; i++)
+            retro_run();
+         retro_unload_game();
+         if (s < 0)
+            iwad_hash = agg_hash;
+         else if (frames_total != runs || agg_hash != iwad_hash)
+         {
+            printf("FAIL: not the picture of the iwad alone\n");
+            return 1;
+         }
+      }
+      alarm(0);
       retro_deinit();
       printf("PASS\n");
       return 0;

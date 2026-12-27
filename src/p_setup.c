@@ -559,7 +559,10 @@ static void P_LoadSegs (int lump)
   data = (const uint8_t *)W_CacheLumpBytes(lump); // cph - wad lump handling updated
 
   if ((!data) || (!numsegs))
+  {
     I_Error("P_LoadSegs: no segs in level");
+    level_setup_failed = TRUE;
+  }
 
   for (i=0; i<numsegs; i++)
     {
@@ -651,10 +654,23 @@ static void P_LoadGLSegs(int lump)
   ml = (const glseg_t*)W_CacheLumpNum(lump);
 
   if ((!ml) || (!numsegs))
+  {
     I_Error("P_LoadGLSegs: no glsegs in level");
+    level_setup_failed = TRUE;
+  }
 
   for(i = 0; i < numsegs; i++)
   {             // check for gl-vertices
+    if (   checkGLVertex(SHORT(ml->v1)) >= numvertexes
+        || checkGLVertex(SHORT(ml->v2)) >= numvertexes
+        || checkGLVertex(SHORT(ml->v1)) < 0 || checkGLVertex(SHORT(ml->v2)) < 0
+        || (ml->linedef != (unsigned short)-1
+            && (ml->linedef >= numlines || ml->side < 0 || ml->side > 1)))
+    {
+      I_Error("P_LoadGLSegs: seg %i names vertex/linedef/side outside the map", i);
+      level_setup_failed = TRUE;
+      return;
+    }
     segs[i].v1 = &vertexes[checkGLVertex(SHORT(ml->v1))];
     segs[i].v2 = &vertexes[checkGLVertex(SHORT(ml->v2))];
 
@@ -722,7 +738,10 @@ static void P_LoadSubsectors (int lump)
   data = (const uint8_t *)W_CacheLumpBytes(lump);
 
   if ((!data) || (!numsubsectors))
+  {
     I_Error("P_LoadSubsectors: no subsectors in level");
+    level_setup_failed = TRUE;
+  }
 
   ss = subsectors;
   for (i=0; i<numsubsectors; i++, ss++)
@@ -825,7 +844,10 @@ static void P_LoadNodes (int lump)
       lprintf(LO_INFO,
           "P_LoadNodes: trivial map (no nodes, one subsector)\n");
     else
+    {
       I_Error("P_LoadNodes: no nodes in level");
+      level_setup_failed = TRUE;
+    }
   }
 
   for (i=0; i<numnodes; i++)
@@ -1566,6 +1588,15 @@ static void P_FinalizeLineDef(line_t *ld, int mv1,
                               int mv2, int i)
 {
   vertex_t *v1, *v2;
+
+  if (mv1 < 0 || mv1 >= numvertexes || mv2 < 0 || mv2 >= numvertexes || !numsides)
+  {
+    if (!level_setup_failed)
+      I_Error("P_FinalizeLineDef: linedef %d names a vertex or side the map "
+              "does not have", i);
+    level_setup_failed = TRUE;
+    return;
+  }
 
   v1 = ld->v1 = &vertexes[mv1];
   v2 = ld->v2 = &vertexes[mv2];
@@ -2420,7 +2451,10 @@ static int P_GroupLines (void)
          seg++;
       }
       if(subsectors[i].sector == NULL)
-         I_Error("P_GroupLines: Subsector a part of no sector!\n");
+      {
+         lprintf(LO_WARN, "P_GroupLines: subsector %d is part of no sector\n", i);
+         subsectors[i].sector = sectors;
+      }
    }
 
    /* count number of lines in each sector */
@@ -2477,19 +2511,19 @@ static int P_GroupLines (void)
       }
 
       // adjust bounding box to map blocks
-      block = (bbox[BOXTOP]-bmaporgy+MAXRADIUS)>>MAPBLOCKSHIFT;
+      block = (fixed_t)((unsigned)bbox[BOXTOP]-bmaporgy+MAXRADIUS)>>MAPBLOCKSHIFT;
       block = block >= bmapheight ? bmapheight-1 : block;
       sector->blockbox[BOXTOP]=block;
 
-      block = (bbox[BOXBOTTOM]-bmaporgy-MAXRADIUS)>>MAPBLOCKSHIFT;
+      block = (fixed_t)((unsigned)bbox[BOXBOTTOM]-bmaporgy-MAXRADIUS)>>MAPBLOCKSHIFT;
       block = block < 0 ? 0 : block;
       sector->blockbox[BOXBOTTOM]=block;
 
-      block = (bbox[BOXRIGHT]-bmaporgx+MAXRADIUS)>>MAPBLOCKSHIFT;
+      block = (fixed_t)((unsigned)bbox[BOXRIGHT]-bmaporgx+MAXRADIUS)>>MAPBLOCKSHIFT;
       block = block >= bmapwidth ? bmapwidth-1 : block;
       sector->blockbox[BOXRIGHT]=block;
 
-      block = (bbox[BOXLEFT]-bmaporgx-MAXRADIUS)>>MAPBLOCKSHIFT;
+      block = (fixed_t)((unsigned)bbox[BOXLEFT]-bmaporgx-MAXRADIUS)>>MAPBLOCKSHIFT;
       block = block < 0 ? 0 : block;
       sector->blockbox[BOXLEFT]=block;
    }
@@ -2969,6 +3003,8 @@ static void P_LoadUDMFLineDefs(void)
     ld->sidenum[1] = (mld->sideback  >= 0) ? mld->sideback  : NO_INDEX;
 
     P_FinalizeLineDef(ld, mv1, mv2, i);
+    if (level_setup_failed)
+      return;
 
     /* Derive front/back sectors from the sidedefs, as P_LoadLineDefs2 does
      * for binary maps.  Sidedefs are already loaded at this point.  After
@@ -3177,6 +3213,18 @@ static void P_KeepMap(void)
 #endif
 }
 
+/* Without one of each there is nothing to stand in, and what comes next
+ * would look at the first. */
+static dbool P_MapHasParts(void)
+{
+  if (!level_setup_failed && (numvertexes < 1 || numsectors < 1 || numsides < 1 || numlines < 1))
+  {
+    I_Error("P_SetupLevel: the map has no vertexes, sectors, sides or lines");
+    level_setup_failed = TRUE;
+  }
+  return !level_setup_failed;
+}
+
 static void P_RestoreMap(void)
 {
   size_t at = 0;
@@ -3277,13 +3325,13 @@ void P_SetupLevel(int episode, int map, int playermask, skill_t skill)
       }
       else if (gamemode == commercial)
       {
-         sprintf(lumpname, "map%02d", map);           // killough 1/24/98: simplify
-         sprintf(gl_lumpname, "gl_map%02d", map);    // figgi
+         snprintf(lumpname, sizeof(lumpname), "map%02d", map);           // killough 1/24/98: simplify
+         snprintf(gl_lumpname, sizeof(gl_lumpname), "gl_map%02d", map);    // figgi
       }
       else
       {
-         sprintf(lumpname, "E%dM%d", episode, map);   // killough 1/24/98: simplify
-         sprintf(gl_lumpname, "GL_E%iM%i", episode, map); // figgi
+         snprintf(lumpname, sizeof(lumpname), "E%dM%d", episode, map);   // killough 1/24/98: simplify
+         snprintf(gl_lumpname, sizeof(gl_lumpname), "GL_E%iM%i", episode, map); // figgi
       }
    }
 
@@ -3402,6 +3450,8 @@ void P_SetupLevel(int episode, int map, int playermask, skill_t skill)
       P_LoadUDMFSectors();
       P_LoadUDMFSideDefs();
       P_LoadUDMFLineDefs();
+      if (!P_MapHasParts())
+         return;
       if (!P_LoadUDMFNodes(znodes))
       {
          I_Error("P_SetupLevel: %s: ZNODES format unsupported or corrupt",
@@ -3445,6 +3495,8 @@ void P_SetupLevel(int episode, int map, int playermask, skill_t skill)
    P_LoadSectors   (lumpnum+ML_SECTORS);
    P_LoadSideDefs  (lumpnum+ML_SIDEDEFS);
    P_LoadLineDefs  (lumpnum+ML_LINEDEFS);
+   if (!P_MapHasParts())
+      return;
    P_LoadSideDefs2 (lumpnum+ML_SIDEDEFS);
    P_LoadLineDefs2 (lumpnum+ML_LINEDEFS);
    P_LoadBlockMap  (lumpnum+ML_BLOCKMAP);
@@ -3455,8 +3507,10 @@ void P_SetupLevel(int episode, int map, int playermask, skill_t skill)
    if (nodes_glbsp > 0)
    {
       P_LoadSubsectors(gl_lumpnum + ML_GL_SSECT);
-      P_LoadNodes(gl_lumpnum + ML_GL_NODES);
-      P_LoadGLSegs(gl_lumpnum + ML_GL_SEGS);
+      if (!level_setup_failed)
+         P_LoadNodes(gl_lumpnum + ML_GL_NODES);
+      if (!level_setup_failed)
+         P_LoadGLSegs(gl_lumpnum + ML_GL_SEGS);
    }
    else if (nodes_zdbsp == 1)
    {
@@ -3478,24 +3532,19 @@ void P_SetupLevel(int episode, int map, int playermask, skill_t skill)
          P_LoadNodes(lumpnum + ML_NODES);
       if (!level_setup_failed)
          P_LoadSegs(lumpnum + ML_SEGS);
-
-      /* Subsectors name a run of segs, but they load before the segs do,
-       * so the range can only be held against numsegs here.  P_GroupLines
-       * indexes segs[] by it immediately below. */
-      if (!level_setup_failed)
-      {
-         int i;
-         for (i = 0; i < numsubsectors; i++)
-            if (   subsectors[i].firstline < 0
-                || subsectors[i].numlines  < 0
-                || subsectors[i].firstline + subsectors[i].numlines > numsegs)
-            {
-               I_Error("P_SetupLevel: subsector %d names segs outside the map", i);
-               level_setup_failed = TRUE;
-               break;
-            }
-      }
    }
+
+   /* Subsectors name a run of segs, but they load before the segs do,
+    * so the range can only be held against numsegs here.  P_GroupLines
+    * indexes segs[] by it immediately below. */
+   for (i = 0; i < numsubsectors && !level_setup_failed; i++)
+      if (   subsectors[i].firstline < 0
+          || subsectors[i].numlines  < 0
+          || subsectors[i].firstline > numsegs - subsectors[i].numlines)
+      {
+         I_Error("P_SetupLevel: subsector %d names segs outside the map", i);
+         level_setup_failed = TRUE;
+      }
    if (level_setup_failed)
       return;
    }

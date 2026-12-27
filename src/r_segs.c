@@ -1378,6 +1378,9 @@ static fixed_t R_PointToDist(fixed_t x, fixed_t y)
    fixed_t dy = D_abs(y - viewy);
    int64_t far_off;
 
+   if ((dx | dy) < 0)   /* half the world away has no absolute value */
+      return INT_MAX;
+
    if (dy > dx)
    {
       fixed_t t = dx;

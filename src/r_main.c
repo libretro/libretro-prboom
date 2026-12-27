@@ -239,8 +239,13 @@ int SlopeDiv(unsigned num, unsigned den)
  * the game aims by it. */
 static INLINE int R_ViewSlope(unsigned num, unsigned den)
 {
-  return num < (1u << 29) || den < 512 ? SlopeDiv(num, den)
-    : (int)(((uint64_t)num << 3) / (den >> 8));
+  uint64_t ans;
+
+  if (num < (1u << 29) || den < 512)
+    return SlopeDiv(num, den);
+  /* (more than SLOPERANGE only if half the world away, where it wraps) */
+  ans = ((uint64_t)num << 3) / (den >> 8);
+  return ans <= SLOPERANGE ? (int)ans : SLOPERANGE;
 }
 
 //

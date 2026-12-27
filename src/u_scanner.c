@@ -50,7 +50,7 @@ const char* U_TokenNames[TK_NumSpecialTokens] =
   "Logical Or",
   "Equals",
   "Not Equals",
-  "Greater Than or Equals"
+  "Greater Than or Equals",
   "Less Than or Equals",
   "Left Shift",
   "Right Shift"
@@ -71,11 +71,15 @@ u_scanner_t U_ScanOpen(const char* data, int length, const char* name)
   scanner.nextState.string = NULL;
   scanner.name = name;
 
-  if(length == -1)
+  /* (a lump with nothing in it has no data at all) */
+  if(!data)
+    length = 0;
+  else if(length == -1)
     length = strlen(data);
   scanner.length = length;
-  scanner.data = (char*) malloc(sizeof(char)*length);
-  memcpy(scanner.data, data, length);
+  scanner.data = (char*) malloc(length ? length : 1);
+  if(length)
+    memcpy(scanner.data, data, length);
 
   U_CheckForWhitespace(&scanner);
 
@@ -501,24 +505,39 @@ dbool   U_GetNextLineToken(u_scanner_t* scanner)
 }
 
 
+/* What a token is called in a message.  A character of the text is kept as a
+ * char, which can be negative: only the special tokens have a name, and
+ * TK_NoToken is the end of the text. */
+static const char *U_TokenText(int token, char *one)
+{
+  if (token >= 0 && token < TK_NumSpecialTokens)
+    return U_TokenNames[token];
+  if (token == TK_NoToken)
+    return "end of text";
+  one[0] = one[2] = '\'';
+  one[1] = (char)token;
+  one[3] = 0;
+  return one;
+}
+
 void U_ErrorToken(u_scanner_t* s, int token)
 {
-  if (token < TK_NumSpecialTokens && s->token < TK_NumSpecialTokens)
-    U_Error(s, "Expected %s but got %s '%s' instead.", U_TokenNames[token], U_TokenNames[(int)s->token], s->string);
-  else if (token < TK_NumSpecialTokens && s->token >= TK_NumSpecialTokens)
-    U_Error(s, "Expected %s but got '%c' instead.", U_TokenNames[token], s->token);
-  else if (token >= TK_NumSpecialTokens && s->token < TK_NumSpecialTokens)
-    U_Error(s, "Expected '%c' but got %s '%s' instead.", token, U_TokenNames[(int)s->token], s->string);
+  char want[4], got[4];
+
+  if (s->token >= 0 && s->token < TK_NumSpecialTokens)
+    U_Error(s, "Expected %s but got %s '%s' instead.", U_TokenText(token, want), U_TokenText(s->token, got), s->string);
   else
-    U_Error(s, "Expected '%c' but got '%c' instead.", token, s->token);
+    U_Error(s, "Expected %s but got %s instead.", U_TokenText(token, want), U_TokenText(s->token, got));
 }
 
 void U_ErrorString(u_scanner_t* s, const char *mustget)
 {
-  if (s->token < TK_NumSpecialTokens)
-    U_Error(s, "Expected '%s' but got %s '%s' instead.", mustget, U_TokenNames[(int)s->token], s->string);
+  char got[4];
+
+  if (s->token >= 0 && s->token < TK_NumSpecialTokens)
+    U_Error(s, "Expected '%s' but got %s '%s' instead.", mustget, U_TokenText(s->token, got), s->string);
   else
-    U_Error(s, "Expected '%s' but got '%c' instead.", mustget, s->token);
+    U_Error(s, "Expected '%s' but got %s instead.", mustget, U_TokenText(s->token, got));
 }
 
 void U_Error(u_scanner_t* s, const char *msg, ...)
@@ -765,6 +784,9 @@ void U_Unescape(char *str)
 
 void U_SetString(char **ptr, const char *start, int length)
 {
+  /* (no string has been read where a text has none, or ends at once) */
+  if (!start)
+    start = "";
   if (length == -1)
     length = strlen(start);
   if (*ptr != NULL) free(*ptr);

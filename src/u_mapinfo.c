@@ -335,8 +335,10 @@ static int ParseMapEntry(u_scanner_t *s, mapentry_t *val)
   U_MustGetToken(s, '{');
   while(!U_CheckToken(s, '}'))
   {
-    if(!ParseStandardProperty(s, val))
-      U_GetNextToken(s, TRUE); // If there was an error parsing, skip to next token
+    // If there was an error parsing, skip to next token
+    // (an error returns: at the end of the text there is none to skip to)
+    if(!ParseStandardProperty(s, val) && !U_GetNextToken(s, TRUE))
+      break;
   }
   return 1;
 }
@@ -359,6 +361,9 @@ int U_ParseMapInfo(const char *buffer, size_t length)
     if (!ParseMapEntry(&scanner, &parsed))
     {
       U_Error(&scanner, "Skipping entry: %s", scanner.string);
+      // a token that was looked at and not taken is still the next one
+      if (!scanner.needNext)
+        U_GetNextToken(&scanner, TRUE);
       continue;
     }
 

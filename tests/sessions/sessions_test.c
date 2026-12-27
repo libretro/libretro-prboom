@@ -818,7 +818,7 @@ int main(int argc, char **argv)
    if (argc < 3)
    {
       fprintf(stderr, "usage: %s core.so iwad.wad [sessions] [runs] "
-                      "[demo|alt|fail|nodes|png|lumps|state|reinit|savegame|coop]\n",
+                      "[demo|alt|fail|nodes|png|lumps|damage|state|reinit|savegame|coop]\n",
             argv[0]);
       return 2;
    }
@@ -982,6 +982,80 @@ int main(int argc, char **argv)
       }
       alarm(0);
       retro_deinit();
+      printf("PASS\n");
+      return 0;
+   }
+
+   if (argc > 5 && !strcmp(argv[5], "damage"))
+   {
+      /* A save state that was cut off or has other bytes in it has to be
+       * declined with nothing of the game changed: the run goes on as one
+       * that was never offered it. */
+      size_t size, used;
+      unsigned char *good, *bad;
+      unsigned long hash[2] = { 0, 0 };
+      int k;
+
+      retro_init();
+      memset(&info, 0, sizeof(info));
+      info.path = argv[2];
+      in_load = 1;
+      if (!retro_load_game(&info))
+         return 1;
+      in_load = 0;
+      for (i = 0; i < runs; i++)
+         retro_run();
+      size = retro_serialize_size();
+      good = (unsigned char *)malloc(size);
+      bad  = (unsigned char *)malloc(size);
+      if (!good || !bad || !retro_serialize(good, size))
+      {
+         printf("FAIL: no state\n");
+         return 1;
+      }
+      for (used = size; used && !good[used - 1]; used--);
+      for (s = 0; s < 2; s++)
+      {
+         if (!retro_unserialize(good, size))
+         {
+            printf("FAIL: the sound state is declined\n");
+            return 1;
+         }
+         for (k = 0; s && k < 400; k++)
+         {
+            size_t len = size, at = (size_t)(((unsigned long)k * 2654435761UL) % used);
+            /* over the head as well, which is little of it */
+            if (k < 200)
+               at = (size_t)k * 13 % 2600;
+            memcpy(bad, good, size);
+            if (k % 4 == 3)
+               len = at;
+            else if (k % 4 == 2)
+            {
+               memset(bad + at, 0xff, used - at < 64 ? used - at : 64);
+            }
+            else
+               bad[at] ^= 1 << (k & 7);
+            if ((len < used || memcmp(good, bad, size)) && retro_unserialize(bad, len))
+            {
+               printf("FAIL: a state that was damaged at %lu is loaded\n", (unsigned long)at);
+               return 1;
+            }
+         }
+         agg_hash = 2166136261UL;
+         for (i = 0; i < 60; i++)
+            retro_run();
+         hash[s] = agg_hash;
+      }
+      free(good);
+      free(bad);
+      retro_unload_game();
+      retro_deinit();
+      if (hash[0] != hash[1])
+      {
+         printf("FAIL: the game is changed by a state that was declined\n");
+         return 1;
+      }
       printf("PASS\n");
       return 0;
    }

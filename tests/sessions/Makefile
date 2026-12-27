@@ -88,6 +88,7 @@ check: all
 	./sessions_test $(CORE) $(IWAD) 1 $(NODERUNS) nodes
 	./sessions_test $(CORE) $(IWAD) 1 60 png
 	./sessions_test $(CORE) $(IWAD) 1 60 lumps
+	./sessions_test $(CORE) $(IWAD) 1 $(NODERUNS) damage
 	./sessions_test $(CORE) $(IWAD) 1 $(SAVERUNS) savegame
 	./sessions_test $(CORE) $(IWAD) 1 $(COOPRUNS) coop
 

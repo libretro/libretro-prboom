@@ -130,6 +130,10 @@ extern int rvorbis_packet_read_s16(rvorbis *f, int channels,
  * Returns the frames copied; short of the ask means the packet is
  * spent, not that the stream is. */
 
+extern int rvorbis_packet_skip(rvorbis *f, int frames);
+/* drop up to @frames of what is pending without writing them anywhere,
+ * as a read would drop them.  Returns the frames dropped. */
+
 extern int rvorbis_packet_frames(rvorbis *f, const void *packet,
       size_t len);
 /* how many frames the packet contributes, read off its header without
@@ -177,9 +181,9 @@ extern void rvorbis_packet_reset(rvorbis *f);
  *    }
  *
  * Input is consumed, not borrowed: @read says how much was taken and
- * the rest must be presented again, so a window may slide freely.  The
- * decoder holds at most one packet across calls, which is what bounds
- * it.
+ * the rest must be presented again, so a window may slide freely.  A
+ * packet whole in the window is decoded where it lies; only one cut by
+ * the window's end is gathered, and held across calls.
  *
  * Seeking is the caller's: Ogg locates a sample by bisecting on page
  * granule positions, and only the caller can read at an arbitrary
@@ -225,6 +229,15 @@ void rvorbis_stream_set_out_s16(rvorbis_stream_t *s, int16_t *out,
       size_t out_frames);
 void rvorbis_stream_set_out_f32(rvorbis_stream_t *s, float *out,
       size_t out_frames);
+
+/**
+ * rvorbis_stream_set_out_skip:
+ *
+ * As the setters above, but the frames are dropped rather than written:
+ * what decoding forward to a seek target wants.  The pipeline the last
+ * setter chose is kept.
+ */
+void rvorbis_stream_set_out_skip(rvorbis_stream_t *s, size_t out_frames);
 
 /**
  * rvorbis_stream_process:
@@ -301,6 +314,16 @@ void rvorbis_stream_reset(rvorbis_stream_t *s);
  * first page is reachable only this way.
  */
 void rvorbis_stream_rewind(rvorbis_stream_t *s);
+
+/**
+ * rvorbis_stream_reuse:
+ *
+ * Turns the stream to another file, whose head is to be fed next as to
+ * a new one. Where that file has the identification and setup headers
+ * of the last - as files out of one encoder at one setting do - the
+ * decoder built from them is kept, which is nearly all an open costs.
+ */
+void rvorbis_stream_reuse(rvorbis_stream_t *s);
 
 /**
  * rvorbis_stream_get_error:

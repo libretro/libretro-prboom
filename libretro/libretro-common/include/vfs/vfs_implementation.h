@@ -31,6 +31,14 @@
 
 RETRO_BEGIN_DECLS
 
+/* Internal pair for scoped file reads. Start *spare at NULL, free it
+ * after the batch. Only return handles opened with a non-NULL spare.
+ * An escaped handle may instead be closed by the ordinary close. */
+libretro_vfs_implementation_file *retro_vfs_file_open_cached_impl(
+      const char *path, unsigned mode, unsigned hints, void **spare);
+int retro_vfs_file_close_cached_impl(libretro_vfs_implementation_file *stream,
+      void **spare);
+
 libretro_vfs_implementation_file *retro_vfs_file_open_impl(const char *path, unsigned mode, unsigned hints);
 
 /* Deallocate a range of a file without changing its length; see
@@ -172,6 +180,10 @@ int64_t retro_vfs_file_view_impl(libretro_vfs_implementation_file *stream,
  * before. */
 #define RETRO_VFS_FILE_ACCESS_HINT_IMPL_STABLE (1 << 16)
 
+/* Internal, read-only mapping of an atomically replaced archive.
+ * The caller uses only the mapped view, size and close. */
+#define RETRO_VFS_FILE_ACCESS_HINT_IMPL_ARCHIVE (1 << 17)
+
 /* struct retro_vfs_file_identity is libretro.h's (VFS API v7) */
 
 /* Fills @id for a plain-file stream opened on the descriptor path
@@ -265,6 +277,10 @@ void retro_vfs_file_prefetch_impl(
 int retro_vfs_stat_impl(const char *path, int32_t *size);
 
 int retro_vfs_stat_64_impl(const char *path, int64_t *size);
+#ifdef HAVE_ZIP_ASSETS
+bool retro_vfs_is_native_directory(const char *path);
+bool retro_vfs_native_path_missing(const char *path);
+#endif
 
 int retro_vfs_mkdir_impl(const char *dir);
 
@@ -299,6 +315,13 @@ bool retro_vfs_readdir_impl(libretro_vfs_implementation_dir *dirstream);
 const char *retro_vfs_dirent_get_name_impl(libretro_vfs_implementation_dir *dirstream);
 
 bool retro_vfs_dirent_is_dir_impl(libretro_vfs_implementation_dir *dirstream);
+
+/* Whether the entry is a link of its own (a symbolic link, or on
+ * Windows a symbolic link or junction); dirent_is_dir follows links. */
+bool retro_vfs_dirent_is_link_impl(libretro_vfs_implementation_dir *dirstream);
+
+/* Whether @path names a link of its own, as dirent_is_link says. */
+bool retro_vfs_path_is_link_impl(const char *path);
 
 int retro_vfs_closedir_impl(libretro_vfs_implementation_dir *dirstream);
 

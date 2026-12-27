@@ -12,7 +12,11 @@ enum video_audio_codec
    VIDEO_AUDIO_OPUS,
    VIDEO_AUDIO_VORBIS,
    VIDEO_AUDIO_FLAC,
-   VIDEO_AUDIO_AC3
+   VIDEO_AUDIO_AC3,
+   VIDEO_AUDIO_MPEG,
+   VIDEO_AUDIO_PCM,
+   VIDEO_AUDIO_WMA,
+   VIDEO_AUDIO_QDM2
 };
 
 enum video_audio_language
@@ -33,6 +37,7 @@ typedef struct video_audio_track
    int index; /* demux index, including non-audio tracks */
    enum video_audio_codec codec;
    enum video_audio_language language_kind;
+   size_t index_end; /* media bytes needed to index a multiplexed track */
 } video_audio_track_t;
 
 #endif

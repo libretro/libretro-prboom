@@ -26,16 +26,43 @@
 #include <retro_common_api.h>
 #include <retro_inline.h>
 #include <stdint.h>
+#include <float.h>
 #include <string.h>
 #include <retro_endianness.h>
 
 RETRO_BEGIN_DECLS
 
+/* G.711 expansion shared by integer and float readers. */
+static INLINE short rwav_alaw_to_s16(unsigned char a)
+{
+   int t, seg;
+   a  ^= 0x55;
+   t   = (a & 0x0f) << 4;
+   seg = (a & 0x70) >> 4;
+   if (seg == 0)
+      t += 8;
+   else
+   {
+      t += 0x108;
+      t <<= seg - 1;
+   }
+   return (short)((a & 0x80) ? t : -t);
+}
+
+static INLINE short rwav_mulaw_to_s16(unsigned char u)
+{
+   int t;
+   u = (unsigned char)~u;
+   t = (((u & 0x0f) << 3) + 0x84) << ((u & 0x70) >> 4);
+   t -= 0x84;
+   return (short)((u & 0x80) ? (0x84 - (t + 0x84)) : t);
+}
+
 /* Samples as the file stores them: little-endian words, read a byte at
  * a time so that a reader working straight out of the file's bytes -
  * rather than out of rwav_load's native-order copy - stays correct on a
  * big-endian host and safe where an unaligned load would fault. A data
- * chunk is only guaranteed even-aligned, so a float sample in one is
+ * chunk is only guaranteed even-aligned, so a 32/64-bit sample in one is
  * not necessarily four-aligned. */
 static INLINE int16_t rwav_s16(const uint8_t *p)
 {
@@ -63,6 +90,57 @@ static INLINE float rwav_f32(const uint8_t *p)
           | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
    return bits.f;
 #endif
+}
+
+static INLINE uint64_t rwav_u64(const uint8_t *p)
+{
+   return (uint64_t)p[0] | ((uint64_t)p[1] << 8)
+         | ((uint64_t)p[2] << 16) | ((uint64_t)p[3] << 24)
+         | ((uint64_t)p[4] << 32) | ((uint64_t)p[5] << 40)
+         | ((uint64_t)p[6] << 48) | ((uint64_t)p[7] << 56);
+}
+
+static INLINE double rwav_f64(const uint8_t *p)
+{
+#ifndef MSB_FIRST
+   double value;
+   memcpy(&value, p, sizeof(value));
+   return value;
+#else
+   union { uint64_t u; double d; } bits;
+   bits.u = rwav_u64(p);
+   return bits.d;
+#endif
+}
+
+static INLINE float rwav_f64_to_float(const uint8_t *p)
+{
+   double value = rwav_f64(p);
+   /* Avoid an out-of-range C conversion when binary64 exceeds f32. */
+   if (value > FLT_MAX || value < -FLT_MAX)
+   {
+      union { uint32_t u; float f; } infinity;
+      infinity.u = value < 0.0 ? 0xFF800000u : 0x7F800000u;
+      return infinity.f;
+   }
+   return (float)value;
+}
+
+/* Non-finite samples become silence; finite samples round and saturate. */
+static INLINE int16_t rwav_f64_to_s16(const uint8_t *p)
+{
+   double value = rwav_f64(p);
+   if (!(value >= -DBL_MAX && value <= DBL_MAX))
+      return 0;
+   if (value >= 1.0)
+      return 32767;
+   if (value <= -1.0)
+      return -32768;
+   value *= 32768.0;
+   value += value >= 0.0 ? 0.5 : -0.5;
+   if (value > 32767.0) value = 32767.0;
+   if (value < -32768.0) value = -32768.0;
+   return (int16_t)(int)value;
 }
 
 /* One 24-bit sample: three little-endian bytes, sign-extended. There is
@@ -94,12 +172,33 @@ static INLINE float rwav_s24_to_float(const uint8_t *p)
    return (float)rwav_s24(p) * (1.0f / 8388608.0f);
 }
 
-/* What the samples are, which the width alone no longer says: a-law
- * and mu-law are eight bits like PCM, and ADPCM is four. */
+static INLINE int32_t rwav_s32(const uint8_t *p)
+{
+   uint32_t u = (uint32_t)p[0] | ((uint32_t)p[1] << 8)
+         | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
+   return (u & 0x80000000u) ? -(int32_t)(u ^ 0xFFFFFFFFu) - 1 : (int32_t)u;
+}
+
+/* Round toward positive at ties, as rwav_s24_to_s16 does. */
+static INLINE int16_t rwav_s32_to_s16(const uint8_t *p)
+{
+   int32_t v = rwav_s16(p + 2);
+   if (p[1] & 0x80)
+      v++;
+   return (int16_t)(v > 32767 ? 32767 : v);
+}
+
+static INLINE float rwav_s32_to_float(const uint8_t *p)
+{
+   return (float)rwav_s32(p) * (1.0f / 2147483648.0f);
+}
+
+/* Width alone is ambiguous: PCM and float share 32 bits; PCM and
+ * a-law/mu-law share eight. ADPCM uses four. */
 enum rwav_format
 {
-   RWAV_FORMAT_PCM = 0,     /* 8, 16 or 24-bit integer                 */
-   RWAV_FORMAT_FLOAT,       /* 32-bit IEEE                             */
+   RWAV_FORMAT_PCM = 0,     /* 8, 16, 24 or 32-bit integer             */
+   RWAV_FORMAT_FLOAT,       /* 32/64-bit IEEE                          */
    RWAV_FORMAT_ALAW,        /* G.711 A-law, eight bits in, 16 out      */
    RWAV_FORMAT_MULAW,       /* G.711 mu-law                            */
    RWAV_FORMAT_MS_ADPCM,    /* Microsoft ADPCM, four bits, block coded */
@@ -108,7 +207,7 @@ enum rwav_format
 
 typedef struct
 {
-   /* bits per sample: 8, 16 and 24 are integer PCM, 32 is IEEE float,
+   /* bits per sample: 8/16/24/32 for integer PCM, 32/64 for IEEE float,
     * eight for the companded formats and four for ADPCM.  Read
     * 'format' to tell those apart. */
    unsigned int bitspersample;
@@ -134,10 +233,10 @@ typedef struct
    /* sample rate */
    unsigned int samplerate;
 
-   /* number of *samples* */
+   /* Decoded frames per channel; ADPCM fact counts can exclude padding. */
    size_t numsamples;
 
-   /* number of *bytes* in the pointer below, i.e. numsamples * numchannels * bitspersample/8 */
+   /* Encoded payload bytes, including complete ADPCM blocks and padding. */
    size_t subchunk2size;
 
    /* Sample data, owned by rwav and freed by rwav_free. 24-bit data is
@@ -179,7 +278,7 @@ enum rwav_state rwav_iterate(rwav_iterator_t *iter);
 /**
  * Loads the entire payload in one go, into a buffer rwav owns and
  * rwav_free releases.  Words are put in host order where the format
- * has any - 16-bit PCM and 32-bit float; 24-bit stays packed as the
+ * has any - 16/32-bit PCM and 32/64-bit float; 24-bit stays packed as the
  * file stores it, and the companded and block-coded payloads stay
  * coded, there being no host order for a curve or a nibble.  Read
  * those back with rwav_decode_s16, which takes the loaded buffer as
@@ -206,8 +305,14 @@ enum rwav_state rwav_load(rwav_t *out, const void *buf, size_t len);
 size_t rwav_decode_s16(const rwav_t *wav, const void *base, size_t frame,
       size_t frames, short *out);
 
+/* Same frame range and return count as rwav_decode_s16. For MS and
+ * IMA ADPCM only, write interleaved samples scaled by 1/32768 directly
+ * to out. Other formats return zero. */
+size_t rwav_decode_adpcm_f32(const rwav_t *wav, const void *base,
+      size_t frame, size_t frames, float *out);
+
 /**
- * Parses the header alone: walks the RIFF chunk list, fills the format
+ * Parses the header alone: walks the RIFF/RF64/BW64 chunk list, fills the format
  * fields, and reports the sample data's size and its byte offset within
  * buf. Allocates nothing and copies nothing - samples is left NULL and
  * there is nothing to free - so the caller converts frames out of its
@@ -223,6 +328,8 @@ size_t rwav_decode_s16(const rwav_t *wav, const void *base, size_t frame,
  * the head resident, and page the rest in behind the read cursor.
  *
  * Returns RWAV_ITERATE_DONE on success.
+ * RF64/BW64 require a leading ds64 chunk; extended non-audio chunk sizes
+ * and multiple data chunks are not decoded.
  */
 enum rwav_state rwav_parse(rwav_t *out, const void *buf, size_t len);
 

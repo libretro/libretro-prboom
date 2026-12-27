@@ -45,40 +45,39 @@ struct rpng_ext_span
    size_t len;
 };
 
-/* Buffers a decode can hand back for the next one to take instead of
- * allocating, for a caller that decodes many images of similar size in
- * a row - an APNG stream, every frame.  One per role; a slot holds at
- * most one buffer, kept if it is the larger.  See rpng.c. */
-enum rpng_pool_slot
+#if defined(_WIN32) && !defined(_XBOX) && defined(HAVE_THREADS)
+#define RPNG_WORKER_POOL
+struct rpng_worker
 {
-   RPNG_POOL_RING = 0,   /* the inflate ring                         */
-   RPNG_POOL_LINES,      /* the three out-of-place scanlines, one block */
-   RPNG_POOL_PASS,       /* the Adam7 pass buffer                     */
-   RPNG_POOL_OUT,        /* the decoded image, given back by the caller */
-   RPNG_POOL_SLOTS
+   struct rpng_pool pool;
+   rpng_t *idle;
 };
-
-struct trans_stream_backend;
-
-struct rpng_pool
-{
-   void  *buf[RPNG_POOL_SLOTS];
-   size_t cap[RPNG_POOL_SLOTS];
-   /* An inflate stream finished with, kept for the next decode when
-    * its backend can reset one (trans_stream_backend.reset). */
-   void  *stream;
-   const struct trans_stream_backend *stream_backend;
-};
+struct rpng_worker *rpng_swap_worker_pool(struct rpng_worker *worker);
+#endif
 
 void  rpng_set_pool(rpng_t *rpng, struct rpng_pool *pool);
 void *rpng_pool_take(struct rpng_pool *pool, int slot, size_t size);
 void  rpng_pool_give(struct rpng_pool *pool, int slot, void *p,
       size_t size);
-void  rpng_pool_release(struct rpng_pool *pool);
 
 /* See rpng.c. */
 bool rpng_add_idat_spans(rpng_t *rpng, const uint8_t *base,
       const struct rpng_ext_span *v, int n);
+
+struct image_cms;
+
+/* The transform to sRGB from the colour chunks before @buf's first
+ * IDAT, NULL when there is none to make (image_cms_free it) */
+struct image_cms *rpng_cms_from_png(const uint8_t *buf, size_t len);
+
+/* Rows through @cms, borrowed until the decode ends, instead of what
+ * the PNG's own chunks give; before the first rpng_process_image */
+void rpng_lend_cms(rpng_t *rpng, const struct image_cms *cms);
+
+bool rpng_chunk_ignored(const uint8_t *header);
+
+int rpng_process_slice(rpng_t *r, const uint8_t *base, size_t off,
+      uint32_t size, bool final, void **pixels, bool rgba);
 
 struct png_ihdr
 {

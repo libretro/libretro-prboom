@@ -151,12 +151,20 @@ typedef struct
  * frame starting at its header. Returns 1 when the frame is a tag frame. */
 int rmp3_parse_vbr_tag(const uint8_t *frame, size_t frame_bytes, rmp3_vbr_tag *tag);
 
+/* Where the frames of the whole file @data lie: [*start, *end), past
+ * the ID3v2 tags in front and before the ID3v1, APE (v1, v2), Lyrics3
+ * (v1, v2) and appended ID3v2 tags behind, in any order. A file with
+ * none is all frames. */
+void rmp3_audio_span(const uint8_t *data, size_t len, size_t *start,
+      size_t *end);
+
 /* Initializes an MP3 decoder from a block of memory.
  *
  * This does not create a copy of the data. It is up to the application to ensure the buffer remains valid for
  * the lifetime of the rmp3 object.
  *
- * The buffer should contain the contents of the entire MP3 file.
+ * The buffer should contain the contents of the entire MP3 file; only
+ * the frames rmp3_audio_span finds in it are decoded.
  */
 uint32_t rmp3_init_memory(rmp3* pMP3, const void* pData, size_t dataSize);
 
@@ -317,6 +325,60 @@ uint64_t rmp3_stream_frames_in(const rmp3_stream_t *s);
 void rmp3_stream_set_eof(rmp3_stream_t *s);
 
 void rmp3_stream_reset(rmp3_stream_t *s);
+
+/**
+ * rmp3_stream_set_gapless:
+ *
+ * Gives the track as it went into the encoder, the way the pull API's
+ * reads do, and not every sample that the frames hold. Off by default:
+ * a caller whose container states the priming trims by that. Set it
+ * before the first process() call, with input from the start of the
+ * file.
+ *
+ * The ID3v2 tags in front are passed over, and the Xing/Info or VBRI
+ * frame, which is no audio. Where that states the encoder's delay, the
+ * delay and the decoder's own (RMP3_DECODER_DELAY) are dropped from the
+ * start, and the stream answers RMP3_STREAM_END at the track's last
+ * sample, before the padding. A parse-only walk counts in the same
+ * terms, so @wrote is 0 for a frame that is all priming.
+ *
+ * Tags behind the audio are not looked for, as a stream does not know
+ * where it ends (rmp3_audio_span finds them in a whole file): a file
+ * without a length in front is played up to where no frames are found.
+ */
+void rmp3_stream_set_gapless(rmp3_stream_t *s, int gapless);
+
+/**
+ * rmp3_stream_length:
+ *
+ * Returns: the PCM frames that a gapless stream gives in all, as its
+ * tag states them; 0 before the first frame has been located, and for
+ * a file that does not say.
+ */
+uint64_t rmp3_stream_length(const rmp3_stream_t *s);
+
+/**
+ * rmp3_stream_skip_in:
+ *
+ * For a gapless stream whose caller can seek: an ID3v2 tag with a
+ * picture in it can be megabytes that would only be read to be thrown
+ * away. After a process() call that took all of its input, this says
+ * how many of the bytes that come next are such, @len at the most, and
+ * counts them as taken: go that far ahead before handing over more.
+ */
+uint64_t rmp3_stream_skip_in(rmp3_stream_t *s, uint64_t len);
+
+/**
+ * rmp3_stream_rewind:
+ *
+ * As rmp3_stream_reset, but keeps what a gapless stream found in front
+ * of the track, to play it again without reading that again.
+ *
+ * Returns: where the input is to go on, counted from the start of the
+ * file: the track's first frame, or 0 where none has been located yet.
+ * rmp3_stream_frame_offset() keeps counting from the start of the file.
+ */
+uint64_t rmp3_stream_rewind(rmp3_stream_t *s);
 
 #ifdef __cplusplus
 }

@@ -85,6 +85,10 @@ void path_linked_list_add_path(struct path_linked_list *in_path_linked_list, cha
  **/
 bool path_is_compressed_file(const char *path);
 
+/* path_is_compressed_file() for an extension already found with
+ * path_get_extension() */
+bool path_extension_is_compressed(const char *ext);
+
 /**
  * path_contains_compressed_file:
  * @path               : path
@@ -253,6 +257,9 @@ char *path_resolve_realpath_weak(char *s, size_t len);
  * climb above the root.
  **/
 char *path_resolve_lexical(char *s, size_t len);
+
+/* Output must be a separate PATH_MAX_LENGTH buffer, valid on success. */
+bool path_resolve_lexical_into(const char *s, char *out);
 #endif
 
 /**
@@ -305,12 +312,9 @@ bool path_is_absolute(const char *path);
  * E.g.: in_path = "/foo/bar/baz/boo.c", replace = ""     =>
  * s = "/foo/bar/baz/boo"
  *
- * Hidden non-leaf function cost:
- * - calls strlcpy 2x
- * - calls strrchr
- * - calls strlcat
+ * An empty replacement removes the extension without a second copy.
  *
- * @return Length of the string copied into @s
+ * @return Length of the stored stem plus the full replacement length.
  */
 size_t fill_pathname(char *s, const char *in_path,
       const char *replace, size_t len);
@@ -564,6 +568,8 @@ size_t fill_pathname_join_delim(char *s, const char *dir,
 size_t fill_pathname_expand_special(char *s,
       const char *in_path, size_t len);
 
+/* Includes the abbreviation prefix in the returned length.
+ * A result >= len indicates truncation. */
 size_t fill_pathname_abbreviate_special(char *s,
       const char *in_path, size_t len);
 
@@ -582,20 +588,10 @@ size_t fill_pathname_abbreviate_special(char *s,
 size_t fill_pathname_abbreviated_or_relative(char *s,
 		const char *in_refpath, const char *in_path, size_t len);
 
-/**
- * sanitize_path_part:
- *
- * @path_part          : directory or filename
- * @len                : length of path_part
- *
- * Takes single part of a path eg. single filename
- * or directory, and removes any special chars that are
- * unavailable.
- *
- * @returns newly allocated string that has been sanitized.
- * Caller is responsible for freeing the returned string.
- **/
-char *sanitize_path_part(const char *path_part, size_t len);
+/* Copy dir and append a sanitized filename when part is nonempty.
+ * The output buffer must not overlap either input. */
+void fill_pathname_join_sanitized(char *s, const char *dir,
+      const char *part, size_t len);
 
 /**
  * pathname_conform_slashes_to_os:

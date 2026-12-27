@@ -7,7 +7,8 @@
  * turned by an angle, with a floor and a ceiling each and nodes over them.
  * Lookers that keep their place in memory look for one who walks, while
  * floors and ceilings move, so what was in the way the last time is and is
- * not there the next.  Each answer is held against the walk's.
+ * not there the next.  On every other map some rooms' walls are polyobjects
+ * and move about.  Each answer is held against the walk's.
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -16,11 +17,14 @@
 
 #include "../../src/p_sight.c"
 
-enum { SIDE = 24, ROOMS = SIDE * SIDE, LOOKERS = 96 };
+enum { SIDE = 24, ROOMS = SIDE * SIDE, LOOKERS = 96, POLYS = 24 };
 
 complevel_t compatibility_level;
 int po_NumPolyobjs, validcount = 1;
-int numsectors, numsegs, numsubsectors, numnodes;
+polyobj_t *polyobjs;
+int numsectors, numsegs, numsubsectors, numnodes, numvertexes, numlines;
+vertex_t *vertexes;
+line_t *lines;
 sector_t *sectors;
 seg_t *segs;
 subsector_t *subsectors;
@@ -34,6 +38,8 @@ static node_t      node_at[ROOMS];
 static vertex_t    vert[(SIDE + 1) * (SIDE + 1)];
 static line_t      line_at[2 * SIDE * (SIDE + 1)];
 static int         solid[ROOMS];
+static polyobj_t   poly[POLYS];
+static seg_t      *poly_seg[POLYS][4];
 static double      turned;
 static void       *level[16];
 static int         level_n;
@@ -46,6 +52,17 @@ void *(Z_Malloc)(size_t size, int tag, void **user
 {
    (void)tag; (void)user;
    return level[level_n++] = malloc(size);
+}
+
+void *(Z_Calloc)(size_t n, size_t size, int tag, void **user)
+{
+   (void)tag; (void)user;
+   return calloc(n, size);
+}
+
+void (Z_Free)(void *p)
+{
+   free(p);
 }
 
 /* as p_maputl.c and r_main.c have them */
@@ -88,6 +105,8 @@ static void add_seg(int i, line_t *l, int front, int back)
 {
    seg_t *s = &seg_at[sub[i].firstline + sub[i].numlines++];
    s->linedef     = l;
+   s->v1          = l->v1;
+   s->v2          = l->v2;
    s->frontsector = room + front;
    s->backsector  = back < 0 ? NULL : room + back;
 }
@@ -181,6 +200,42 @@ static void make_map(int walls)
    segs = seg_at;        numsegs       = ROOMS * 4;
    subsectors = sub;     numsubsectors = ROOMS;
    nodes = node_at;
+   vertexes = vert;      numvertexes   = (SIDE + 1) * (SIDE + 1);
+   lines = line_at;      numlines      = n;
+}
+
+static void make_polys(int n)
+{
+   int i, k;
+   memset(poly, 0, sizeof(poly));
+   for (i = 0; i < n; i++)
+   {
+      const subsector_t *s = sub + rnd(ROOMS);
+      poly[i].segs    = poly_seg[i];
+      poly[i].numsegs = s->numlines;
+      for (k = 0; k < s->numlines; k++)
+         poly_seg[i][k] = seg_at + s->firstline + k;
+   }
+   polyobjs       = poly;
+   po_NumPolyobjs = n;
+}
+
+/* As PO_MovePolyobj does it: a line's box goes along, and a corner moves
+ * that lines of no polyobject may have, whose boxes do not. */
+static void move_poly(polyobj_t *po)
+{
+   fixed_t dx = (rnd(65) - 32) * FRACUNIT, dy = (rnd(65) - 32) * FRACUNIT;
+   int i;
+   for (i = 0; i < po->numsegs; i++)
+   {
+      line_t *l = po->segs[i]->linedef;
+      l->bbox[BOXLEFT]   += dx;
+      l->bbox[BOXRIGHT]  += dx;
+      l->bbox[BOXTOP]    += dy;
+      l->bbox[BOXBOTTOM] += dy;
+      po->segs[i]->v1->x += dx;
+      po->segs[i]->v1->y += dy;
+   }
 }
 
 static void place(mobj_t *mo)
@@ -203,13 +258,19 @@ int main(void)
       prboom_5_compatibility, prboom_6_compatibility };
    static mobj_t looker[LOOKERS], walker;
    unsigned asked = 0, seen = 0, wrong = 0, again = 0;
-   int map, round, i;
+   int map, round, i, polymaps = 0;
 
    for (map = 0; map < 40; map++)
    {
       compatibility_level = level_of[map & 3];
       make_map(map % 5 * 8);
+      make_polys(map & 4 ? POLYS : 0);
       P_InitSight();
+      if (po_NumPolyobjs)
+      {
+         P_SightPolyobjs();
+         polymaps += sight_moving;
+      }
       if (!sight_lines)
       {
          printf("FAIL: map %d has no lines to look along\n", map);
@@ -228,6 +289,9 @@ int main(void)
          }
          for (i = 0; i < 20; i++)
             heights(rnd(ROOMS));
+         for (i = 0; i < po_NumPolyobjs; i++)
+            if (!rnd(3))
+               move_poly(poly + i);
          for (i = 0; i < LOOKERS; i++)
          {
             int got, want;
@@ -254,7 +318,7 @@ int main(void)
          free(level[--level_n]);
    }
    printf("%u sights, %u of them clear, %u shut by what shut the last, %u wrong\n", asked, seen, again, wrong);
-   if (wrong || seen < asked / 50 || again < asked / 4)
+   if (wrong || polymaps < 16 || seen < asked / 50 || again < asked / 4)
    {
       printf("FAIL\n");
       return 1;

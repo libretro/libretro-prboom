@@ -64,9 +64,11 @@ dbool P_CheckSight(mobj_t *t1, mobj_t *t2);
 #ifndef MEMORY_LOW
 void P_InitSight(void);
 void P_FreeSight(void);
+void P_SightPolyobjs(void);        /* the polyobjects are in their places */
 #else
 #define P_InitSight() ((void)0)
 #define P_FreeSight() ((void)0)
+#define P_SightPolyobjs() ((void)0)
 #endif
 void    P_UseLines(player_t *player);
 

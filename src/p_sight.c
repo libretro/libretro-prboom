@@ -259,6 +259,9 @@ typedef struct
   int front, back;                 /* sectors; no back: a wall */
 } sightline_t;
 
+/* A line that a polyobject moves, or a corner of: its front is ~front, and
+ * x1 the line, to be looked up each time. */
+
 typedef struct
 {
   divline_t part;
@@ -273,6 +276,8 @@ static int         *sight_first;   /* by subsector, and one past the last */
 static sightnode_t *sight_nodes;
 static int          sight_root;
 static int         *sight_sub;     /* by line, the subsector it is there for */
+static int         *sight_line;    /* and which of the map's it is */
+static dbool        sight_moving;  /* P_SightPolyobjs has been */
 /* the node that a node, and past those a subsector, is a child of, and in
  * the lowest bit which: -1 for the root */
 static int         *sight_above;
@@ -287,7 +292,8 @@ static sighthint_t  sight_shut;    /* what P_SightLines has found so far */
 
 void P_FreeSight(void)
 {
-  sight_lines = NULL;              /* it was the level's memory */
+  sight_lines  = NULL;             /* it was the level's memory */
+  sight_moving = FALSE;
 }
 
 void P_InitSight(void)
@@ -301,6 +307,7 @@ void P_InitSight(void)
   sight_nodes = Z_Malloc(numnodes * sizeof(*sight_nodes), PU_LEVEL, 0);
   sight_lines = Z_Malloc((numsegs + 1) * sizeof(*sight_lines), PU_LEVEL, 0);
   sight_sub   = Z_Malloc((numsegs + 1) * sizeof(*sight_sub), PU_LEVEL, 0);
+  sight_line  = Z_Malloc((numsegs + 1) * sizeof(*sight_line), PU_LEVEL, 0);
   sight_above = Z_Malloc((numnodes + numsubsectors) * sizeof(*sight_above), PU_LEVEL, 0);
   memset(sight_hint, -1, sizeof(sight_hint));
   for (i = 0; i < numsubsectors; i++)
@@ -327,6 +334,7 @@ void P_InitSight(void)
       l->y2    = line->v2->y;
       l->front = (int)(seg[j].frontsector - sectors);
       l->back  = two ? (int)(seg[j].backsector - sectors) : -1;
+      sight_line[n]  = (int)(line - lines);
       sight_sub[n++] = i;
     }
   }
@@ -364,6 +372,34 @@ void P_InitSight(void)
   sight_above[sight_root] = -1;
 }
 
+void P_SightPolyobjs(void)
+{
+  uint8_t *moved;
+  int i, j, n;
+  if (!sight_lines || sight_moving)
+    return;
+  moved = Z_Calloc(numvertexes + 1, 1, PU_STATIC, 0);
+  for (i = 0; i < po_NumPolyobjs; i++)
+    for (j = 0; j < polyobjs[i].numsegs; j++)
+    {
+      const seg_t *seg = polyobjs[i].segs[j];
+      moved[seg->v1 - vertexes] = moved[seg->v2 - vertexes] = 1;
+      moved[seg->linedef->v1 - vertexes] = moved[seg->linedef->v2 - vertexes] = 1;
+    }
+  n = sight_first[numsubsectors];
+  for (i = 0; i < n; i++)
+  {
+    const line_t *line = lines + sight_line[i];
+    if (moved[line->v1 - vertexes] || moved[line->v2 - vertexes])
+    {
+      sight_lines[i].front = ~sight_lines[i].front;
+      sight_lines[i].x1    = sight_line[i];
+    }
+  }
+  Z_Free(moved);
+  sight_moving = TRUE;
+}
+
 /* P_DivlineSide for the line of sight, whose dx and dy are the same for
  * all it is asked of */
 static INLINE int P_StraceSide(fixed_t x, fixed_t y, int dx, int dy)
@@ -374,19 +410,36 @@ static INLINE int P_StraceSide(fixed_t x, fixed_t y, int dx, int dy)
 }
 
 /* The lines from l to end: FALSE when one blocks the sight. */
-static dbool P_SightLines(const sightline_t *l, const sightline_t *end)
+static dbool P_SightLines(const sightline_t *at, const sightline_t *end)
 {
   const int slant  = los.strace.dx && los.strace.dy;
   const int dx     = los.strace.dx >> FRACBITS, dy = los.strace.dy >> FRACBITS;
   const dbool box  = !demo_compatibility;
 
-  for (; l != end; l++)
+  for (; at != end; at++)
   {
+    const sightline_t *l = at;
+    sightline_t now;
     const sector_t *front, *back;
     fixed_t opentop = 0, openbottom = 0, frac, slope;
     divline_t divl;
 
-    if (box && ((l->x1 > los.bbox[BOXRIGHT] && l->x2 > los.bbox[BOXRIGHT])
+    if (l->front < 0)
+    {
+      const line_t *line = lines + l->x1;
+      /* its box is moved apart from its corners, and has the say */
+      if (box && (line->bbox[BOXLEFT] > los.bbox[BOXRIGHT] || line->bbox[BOXRIGHT] < los.bbox[BOXLEFT]
+            || line->bbox[BOXBOTTOM] > los.bbox[BOXTOP] || line->bbox[BOXTOP] < los.bbox[BOXBOTTOM]))
+        continue;
+      now.x1    = line->v1->x;
+      now.y1    = line->v1->y;
+      now.x2    = line->v2->x;
+      now.y2    = line->v2->y;
+      now.front = ~l->front;
+      now.back  = l->back;
+      l         = &now;
+    }
+    else if (box && ((l->x1 > los.bbox[BOXRIGHT] && l->x2 > los.bbox[BOXRIGHT])
           || (l->x1 < los.bbox[BOXLEFT] && l->x2 < los.bbox[BOXLEFT])
           || (l->y1 > los.bbox[BOXTOP] && l->y2 > los.bbox[BOXTOP])
           || (l->y1 < los.bbox[BOXBOTTOM] && l->y2 < los.bbox[BOXBOTTOM])))
@@ -402,7 +455,7 @@ static dbool P_SightLines(const sightline_t *l, const sightline_t *end)
       continue;
     if (l->back < 0)
     {
-      sight_shut.line[0] = (int)(l - sight_lines);
+      sight_shut.line[0] = (int)(at - sight_lines);
       sight_shut.line[1] = -1;
       return FALSE;
     }
@@ -417,7 +470,7 @@ static dbool P_SightLines(const sightline_t *l, const sightline_t *end)
       continue;
     if (openbottom >= opentop || opentop < los.minz || openbottom > los.maxz)
     {
-      sight_shut.line[0] = (int)(l - sight_lines);
+      sight_shut.line[0] = (int)(at - sight_lines);
       sight_shut.line[1] = -1;
       return FALSE;
     }
@@ -430,7 +483,7 @@ static dbool P_SightLines(const sightline_t *l, const sightline_t *end)
       if (slope > los.bottomslope)
       {
         los.bottomslope    = slope;
-        sight_shut.line[0] = (int)(l - sight_lines);
+        sight_shut.line[0] = (int)(at - sight_lines);
       }
     }
     if (front->ceilingheight != back->ceilingheight)
@@ -439,7 +492,7 @@ static dbool P_SightLines(const sightline_t *l, const sightline_t *end)
       if (slope < los.topslope)
       {
         los.topslope       = slope;
-        sight_shut.line[1] = (int)(l - sight_lines);
+        sight_shut.line[1] = (int)(at - sight_lines);
       }
     }
     if (los.topslope <= los.bottomslope)
@@ -593,9 +646,8 @@ dbool   P_CheckSight(mobj_t *t1, mobj_t *t2)
   }
 
 #ifndef MEMORY_LOW
-  /* polyobjects take their segs with them; LxDoom's nodes had their own
-   * way of telling the sides */
-  if (sight_lines && !po_NumPolyobjs && compatibility_level != lxdoom_1_compatibility)
+  /* LxDoom's nodes had their own way of telling the sides */
+  if (sight_lines && (sight_moving || !po_NumPolyobjs) && compatibility_level != lxdoom_1_compatibility)
     return P_SightTrace(t1);
 #endif
   // the head node is the last node output

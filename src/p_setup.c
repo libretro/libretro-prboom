@@ -3614,6 +3614,7 @@ spawn:
       /* spawn and place the polyobjects; UDMF maps have no binary THINGS
        * lump, signalled by a negative lump number */
       PO_Init(udmf_level ? -1 : lumpnum + ML_THINGS);
+      P_SightPolyobjs();
    dsda_DoneUDMF();
 
    /* ZDoom-namespace maps carry their ACS bytecode in a BEHAVIOR lump

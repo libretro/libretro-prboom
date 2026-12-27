@@ -258,6 +258,11 @@ static const char *make_bad(int which)
  * what is in it, without its end, or text that stops in the middle. */
 static const struct { const char *name, *text; int len; } broken_lumps[] =
 {
+   { "PNAMES",   "",                                              0 },
+   { "TEXTURE1", "",                                              0 },
+   { "D_INTRO",  "",                                              0 },
+   { "D_INTRO",  "MUS",                                           3 },
+   { "GENMIDI",  "#OPL_II#",                                      8 },
    { "PLAYPAL",  "",                                              0 },
    { "PLAYPAL",  "// nothing",                                   10 },
    { "COLORMAP", "",                                              0 },
@@ -273,8 +278,18 @@ static const struct { const char *name, *text; int len; } broken_lumps[] =
    { "UMAPINFO", "map MAP01",                                     9 },
    { "UMAPINFO", "map MAP01 { next = \"MA",                      22 },
    { "UMAPINFO", "map MAP01 { \xe9 = \xff",                      17 },
-   { "MUSINFO",  "E1M6 \"x\" MAP01 1",                           16 }
+   { "MUSINFO",  "E1M6 \"x\" MAP01 1",                           16 },
+   /* from here on the picture is another */
+   { "TITLEPIC", "",                                              0 },
+   { "TITLEPIC", "\x40\1\xc8\0\0\0\0\0\x0c",                      9 },
+   { "TITLEPIC", "\1\0\xc8\0\0\0\0\0\x0c\0\0\0\0\xff\0",        15 },
+   { "TITLEPIC", "\1\0\xc8\0\0\0\0\0\xff\xff\xff\x7f",           12 },
+   { "TITLEPIC", "\xff\x7f\xff\x7f\0\0\0\0",                      8 },
+   { "PNAMES",   "\xff\xff\xff\x7f",                             4 },
+   { "TEXTURE1", "\xff\xff\xff\x7f\xff\xff\xff\x7f",             8 },
+   { "DEMO1",    "\x6d\2\x7f\x7f\0\0\0\0\x4c\1\0\0\0\0\0\0\0\x80", 18 }
 };
+#define FIRST_OTHER 21
 #define NUM_BROKEN ((int)(sizeof(broken_lumps) / sizeof(*broken_lumps)))
 
 static const char *make_broken_lump(int which)
@@ -959,7 +974,7 @@ int main(int argc, char **argv)
          retro_unload_game();
          if (s < 0)
             iwad_hash = agg_hash;
-         else if (frames_total != runs || agg_hash != iwad_hash)
+         else if (frames_total != runs || (s < FIRST_OTHER && agg_hash != iwad_hash))
          {
             printf("FAIL: not the picture of the iwad alone\n");
             return 1;

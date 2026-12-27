@@ -151,6 +151,13 @@ FLASH_FAR    ?= 14
 STORE_FRAMES ?= 1700
 STORE_DUMP   ?= $(shell seq -s, 260 50 1690)
 STORE_KEPT   ?= 40
+# and the same of a switch as it is pressed and springs back, and of a wall
+# that scrolls: a wall is looked at once a tic, or at each frame where it
+# moves between two.  At 120 frames a second (11 of the menu's list), or a
+# tic has too few to tell; with either left out some of these are another's.
+SWITCH_ARGS  ?= frames=1120 \
+	dump=600,650,670,680,690,700,710,730,760,790,820,861,862,863,864,920,1000,1100 \
+	press=3@200+8,8@280+8,8@360+8,8@440+8,6@480+20,8@660+8,6@800+80
 # and where there are dynamic lights or things that glow, which used to
 # turn the store off for the whole frame, some 65
 LIT_KEPT     ?= 40
@@ -271,6 +278,16 @@ check: all
 	done; \
 	grep -q '^prboom: store:' check.log && { echo "FAILED: the run without a store had one"; exit 1; }; \
 	cmp check_store.txt check_nostore.txt || { echo "FAILED: frames drawn from the store are not those drawn without it"; exit 1; }; \
+	./hw_host mkswitch=check_switch.wad; \
+	printf '%s\n%s\n' "$(abspath $(IWAD))" check_switch.wad > check_switch.m3u; \
+	mkdir -p check_switch; echo 'uncapped_framerate 11' > check_switch/prboom.cfg; \
+	for w in store nostore; do \
+	   x=; [ $$w = store ] || x="without=glCopyBufferSubData"; \
+	   ./hw_host $(CORE) check_switch.m3u $(SWITCH_ARGS) out=check_$$w $(SAME) \
+	      prboom-renderer=es3 misses=0 $$x 2>check.log >check_$$w.txt \
+	      || { cat check.log; echo "FAILED: a switch and a wall that scrolls, $$w"; exit 1; }; \
+	done; \
+	cmp check_store.txt check_nostore.txt || { echo "FAILED: a switch or a wall that scrolls is drawn as it was"; exit 1; }; \
 	for r in arb2 es2 es31 vulkan; do \
 	   VK_ICD_FILENAMES=$(LVP) ./hw_host $(CORE) $(IWAD) frames=900 $(SAME) prboom-renderer=$$r \
 	      misses=0 kept=$(STORE_KEPT) 2>check.log >/dev/null \
@@ -962,10 +979,10 @@ clean:
 	   check_invuln.wad check_invuln.m3u check_cmap.wad check_cmap.m3u check_hz.m3u check_hz.state \
 	   check_lights.wad check_lights.m3u check_glow.wad check_glow.m3u \
 	   check_fade.wad check_fade.m3u check_vox.wad check_vox.m3u check_portal.wad check_portal.m3u check_slope.wad check_slope.m3u \
-	   check_slab.wad check_slab.m3u check_water.wad check_water.m3u \
+	   check_switch.wad check_switch.m3u check_slab.wad check_slab.m3u check_water.wad check_water.m3u \
 	   check_crowd.wad check_crowd.m3u check_horde.m3u check_black.wad check_black.m3u check_black.prboom.cfg check_yard.wad check_yard.m3u check_court.wad check_court.m3u check_court2.wad check_court2.m3u check_field.wad check_field.m3u check_open.wad check_open.m3u check_open2.wad check_open2.m3u \
 	   check_portals.wad check_portals.m3u \
 	   check_horizon.wad check_horizon.m3u
-	rm -rf check_wine check_fade check_sink check_dim check_invuln check_cmap check_hz check_nopnames check_lights check_glow check_vox check_portal check_horizon check_slope check_slab check_water check_crowd check_yard check_court check_court2 check_field check_open check_open2 check_portals
+	rm -rf check_wine check_switch check_fade check_sink check_dim check_invuln check_cmap check_hz check_nopnames check_lights check_glow check_vox check_portal check_horizon check_slope check_slab check_water check_crowd check_yard check_court check_court2 check_field check_open check_open2 check_portals
 
 .PHONY: all check check-d3d check-deko3d check-deko3d-san check-metal check-metal-san check-metal-mac clean

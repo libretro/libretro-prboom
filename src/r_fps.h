@@ -36,6 +36,7 @@
 #define __R_FPS__
 
 #include "doomstat.h"
+#include "r_defs.h"
 
 extern int movement_smooth;
 
@@ -56,6 +57,10 @@ void R_ResetViewInterpolation (void);
 fixed_t R_PictureFrac(void);
 void R_UpdateInterpolations(void);
 void R_StopAllInterpolations(void);
+/* The sides whose textures are on the move between tics, one after another
+ * from *at (0 to begin with), and NULL past the last.  *skies is set when a
+ * ceiling's is, or a sector's light. */
+side_t *R_NextMovingSide(int *at, int *skies);
 int  R_InterpolationsCount(void);
 void R_InterpolationGet(int i, int32_t *out);
 void R_InterpolationPut(const int32_t *in);

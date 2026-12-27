@@ -1065,6 +1065,83 @@ static int64_t yard_tree(int x0, int y0, int x1, int y1, int make)
    return yard.nodes++;
 }
 
+/* mkswitch=<path>: a room of one sector in two halves, the player before a
+ * switch on its east wall (138, which no sector answers to: the texture is
+ * all that changes, and changes back); in the half behind a wall scrolls. */
+static int make_switch(const char *path)
+{
+   static const char *const names[11] = { "E1M1", "THINGS", "LINEDEFS", "SIDEDEFS", "VERTEXES", "SEGS",
+      "SSECTORS", "NODES", "SECTORS", "REJECT", "BLOCKMAP" };
+   static const short vert[6][2] = { {0, 0}, {0, 256}, {128, 256}, {256, 256}, {256, 0}, {128, 0} };
+   static const unsigned short thing[5] = { 200, 128, 0, 1, 7 };
+   static const unsigned short sub[2][2] = { {3, 0}, {3, 3} };
+   static const unsigned short node[14] = { 128, 0, 0, 256, 256, 0, 128, 256, 256, 0, 0, 128, 0x8000, 0x8001 };
+   static const unsigned char first[6] = { 2, 3, 4, 5, 0, 1 };      /* the lines, by subsector */
+   unsigned short line[6][7], seg[6][6];
+   unsigned char side[6][30], sector[26], ent[16];
+   uint32_t len[11], pos = 12, v;
+   const void *lump[11];
+   int i;
+   FILE *f = fopen(path, "wb");
+   if (!f)
+      return 2;
+   memset(side, 0, sizeof(side));
+   memset(sector, 0, sizeof(sector));
+   for (i = 0; i < 6; i++)
+   {
+      int l = first[i], dx = vert[(l + 1) % 6][0] - vert[l][0], dy = vert[(l + 1) % 6][1] - vert[l][1];
+      line[i][0] = (unsigned short)i;
+      line[i][1] = (unsigned short)((i + 1) % 6);
+      line[i][2] = 1;
+      line[i][3] = i == 1 ? 48 : i == 3 ? 138 : 0;
+      line[i][4] = i == 3 ? 9 : 0;
+      line[i][5] = (unsigned short)i;
+      line[i][6] = 0xffff;
+      memcpy(side[i] + 4, "-", 1);
+      memcpy(side[i] + 12, "-", 1);
+      memcpy(side[i] + 20, i == 3 ? "SW1BROWN" : "STARTAN2", 8);
+      seg[i][0] = (unsigned short)l;
+      seg[i][1] = (unsigned short)((l + 1) % 6);
+      seg[i][2] = dx > 0 ? 0 : dx < 0 ? 0x8000 : dy > 0 ? 0x4000 : 0xc000;
+      seg[i][3] = (unsigned short)l;
+      seg[i][4] = seg[i][5] = 0;
+   }
+   sector[2] = 128;
+   memcpy(sector + 4, "FLOOR4_8", 8);
+   memcpy(sector + 12, "CEIL3_5", 7);
+   sector[20] = 200;
+   lump[0] = NULL;   len[0] = 0;
+   lump[1] = thing;  len[1] = sizeof(thing);
+   lump[2] = line;   len[2] = sizeof(line);
+   lump[3] = side;   len[3] = sizeof(side);
+   lump[4] = vert;   len[4] = sizeof(vert);
+   lump[5] = seg;    len[5] = sizeof(seg);
+   lump[6] = sub;    len[6] = sizeof(sub);
+   lump[7] = node;   len[7] = sizeof(node);
+   lump[8] = sector; len[8] = sizeof(sector);
+   lump[9] = lump[10] = NULL;
+   len[9]  = len[10] = 0;
+   for (v = 12, i = 0; i < 11; i++)
+      v += len[i];
+   fwrite("PWAD", 1, 4, f);
+   i = 11;
+   fwrite(&i, 4, 1, f);
+   fwrite(&v, 4, 1, f);
+   for (i = 1; i < 9; i++)
+      fwrite(lump[i], 1, len[i], f);
+   for (i = 0; i < 11; i++)
+   {
+      memset(ent, 0, sizeof(ent));
+      memcpy(ent, &pos, 4);
+      memcpy(ent + 4, &len[i], 4);
+      memcpy(ent + 8, names[i], strlen(names[i]));
+      fwrite(ent, 1, sizeof(ent), f);
+      pos += len[i];
+   }
+   fclose(f);
+   return 0;
+}
+
 static int make_yard(const char *path, int court)
 {
    static const char *const names[5] = { "E1M1", "TEXTMAP", "ZNODES", "ENDMAP", "DEHACKED" };
@@ -1504,6 +1581,8 @@ int main(int argc, char **argv)
       fclose(f);
       return 0;
    }
+   if (argc == 2 && !strncmp(argv[1], "mkswitch=", 9))
+      return make_switch(argv[1] + 9);
    if (argc == 2 && !strncmp(argv[1], "mkyard=", 7))
       return make_yard(argv[1] + 7, 0);
    if (argc == 2 && !strncmp(argv[1], "mkcourt=", 8))

@@ -463,6 +463,19 @@ void R_InterpolationPut(const int32_t *in)
   }
 }
 
+side_t *R_NextMovingSide(int *at, int *skies)
+{
+  while (*at < numinterpolations)
+  {
+    const interpolation_t *in = &curipos[(*at)++];
+    if (in->type == INTERP_WallPanning)
+      return (side_t *)in->address;
+    if (in->type == INTERP_CeilingPanning || in->type == INTERP_SectorLight)
+      *skies = 1;
+  }
+  return NULL;
+}
+
 void R_StopAllInterpolations(void)
 {
   int i;

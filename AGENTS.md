@@ -187,7 +187,11 @@ and nothing of Doom.
   segs). **Anything new that `hw_seg`, `hw_wall` or `hw_plane` reads must
   be in those counts**, or turn the store off (`HW_KeepBegin`) or the
   subsector away (`odd`), as portals,
-  polyobjects and colormaps do. A
+  polyobjects and colormaps do. The segs are looked at once a tic
+  (`keep_tic`), as a side changes in one or as a state is loaded, and at
+  each frame where the texture moves between two (`R_NextMovingSide`):
+  anything new that changes a side, a line or a wall's texture elsewhere
+  moves `keep_tic` on. A
   frame writes the store only by copies from its own stream, made on the
   GPU after its draws, so no frame in flight sees it change and nothing
   waits. The lane draws the demos with and without it and the frames must
@@ -360,8 +364,9 @@ monster does each tic may walk a list that grows with how many there are.
 - **A line of sight is asked of packed lines** (`P_InitSight`): the lines
   that can block one, by subsector, and the nodes without the branches that
   have none. They are made at a level's load, of what does not change in
-  play; anything new that moves a wall, turns it two-sided or gives it other
-  sectors has to be left to `P_CrossBSPNode`, as polyobjects are. What shut
+  play; the lines a polyobject moves are marked (`P_SightPolyobjs`) and looked
+  up each time, as those of anything new that moves a wall must be; one
+  that turns two-sided or gets other sectors has no place there. What shut
   a monster's sight the last time is tried first (`sight_hint`) and counts
   only where the walk would have come to it, so it is never the reason for
   an answer. `tests/sight` holds the answers against the walk's.

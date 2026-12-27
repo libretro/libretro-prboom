@@ -344,6 +344,11 @@ static dbool LoadInstrumentTable(void)
     if (W_CheckNumForName("GENMIDI") == -1)
        return false;
 
+    if (W_LumpLength(W_GetNumForName("GENMIDI"))
+          < (int)(strlen(GENMIDI_HEADER)
+             + (GENMIDI_NUM_INSTRS + GENMIDI_NUM_PERCUSSION) * sizeof(genmidi_instr_t)))
+       return false;
+
     lump = W_CacheLumpName("GENMIDI");
 
     // Check header

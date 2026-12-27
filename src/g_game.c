@@ -747,9 +747,9 @@ int G_CheckNumForLevel(int episode, int map)
 {
   char mapname[9];
   if (gamemode == commercial)
-    sprintf(mapname, "MAP%.2d", map);
+    snprintf(mapname, sizeof(mapname), "MAP%.2d", map);
   else
-    sprintf(mapname, "E%dM%d", episode, map);
+    snprintf(mapname, sizeof(mapname), "E%dM%d", episode, map);
 
   return W_CheckNumForName(mapname);
 }
@@ -2361,7 +2361,14 @@ void G_DoLoadGame(void)
 
   length = M_ReadFile(name, &savebuffer);
   if (length<=0)
+  {
+    /* (a demo can ask for one as well) */
     I_Error("Couldn't read file %s: %s", name, "(Unknown Error)");
+    gameaction = ga_nothing;
+    free(savebuffer);
+    savebuffer = NULL;
+    return;
+  }
 
   err = G_DoLoadGameFromSaveBuffer(length);
   if (err == -2) {
@@ -3758,6 +3765,17 @@ static const uint8_t* G_ReadDemoHeader(const uint8_t *demo_p, size_t size, dbool
       for (i=0 ; i < MAXPLAYERS; i++)
          playeringame[i] = *demo_p++;
       demo_p += MIN_MAXPLAYERS - MAXPLAYERS;
+   }
+
+   /* the one whose eyes it is seen through has to be in it */
+   if (consoleplayer < 0 || consoleplayer >= MAXPLAYERS || !playeringame[consoleplayer])
+   {
+      I_Error("G_ReadDemoHeader: player %d is not in the demo", consoleplayer);
+      consoleplayer = 0;
+      playeringame[0] = TRUE;
+      for (i = 1; i < MAXPLAYERS; i++)
+         playeringame[i] = FALSE;
+      return NULL;
    }
 
    if (playeringame[1])

@@ -228,7 +228,7 @@ static dbool   ReadChannelEvent(midi_event_t *event,
         return false;
     }
 
-    event->data.channel.param1 = b;
+    event->data.channel.param1 = b & 0x7f;
 
     // Second parameter:
 
@@ -241,7 +241,7 @@ static dbool   ReadChannelEvent(midi_event_t *event,
             return false;
         }
 
-        event->data.channel.param2 = b;
+        event->data.channel.param2 = b & 0x7f;
     }
 
     return true;

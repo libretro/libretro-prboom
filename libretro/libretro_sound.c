@@ -1471,7 +1471,9 @@ int I_RegisterSong(const void* data, size_t len)
    * http://www.doomworld.com/idgames/index.php?id=8808
    * Ability to use mp3 and ogg as inwad lump */
 
-  if (len > 4 && memcmp(data, "MUS", 3) != 0)
+  if (!data || len < 4)       /* nothing to play */
+     chosen_midi = NULL;
+  else if (len > 4 && memcmp(data, "MUS", 3) != 0)
   {
      /* The header has no MUS signature
       * Let's try to load this song with the music players */
@@ -1530,7 +1532,7 @@ int I_RegisterSong(const void* data, size_t len)
         // haleyjd 04/04/10: scan forward for a MUS header. Evidently DMX was
         // capable of doing this, and would skip over any intervening data. That,
         // or DMX doesn't use the MUS header at all somehow.
-        while (musptr < (const unsigned char*)data + len - sizeof(musheader))
+        while (muslen > sizeof(musheader))
         {
            // if we found a likely header start, reset the mus pointer to that location,
            // otherwise just leave it alone and pray.

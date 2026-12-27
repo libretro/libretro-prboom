@@ -7,6 +7,7 @@
 #include "r_main.h"
 #include "lprintf.h"
 #include "map_format.h"
+#include "p_spec.h"
 #include "p_lineportal.h"
 
 lineportal_t *lineportals       = NULL;
@@ -28,7 +29,9 @@ void P_ClearLinePortals(void)
  * format it is vanilla's "start light strobing", so the scan is gated. */
 void P_SpawnLinePortals(void)
 {
-  int i, j, pairs = 0;
+  int i, j, k, pairs = 0;
+  int *named, numnamed = 0;     /* the lines whose special tells their id */
+  line_t junk;
 
   P_ClearLinePortals();
 
@@ -39,6 +42,15 @@ void P_SpawnLinePortals(void)
                                        sizeof(lineportal_t));
   if (!lineportals)
     return;
+
+  for (i = 0; i < numlines; i++)
+    numnamed += lines[i].special == 156 || lines[i].special == 121;
+  named = (int *)malloc((numnamed + 1) * sizeof(*named));
+  if (!named)
+    return;
+  for (i = numnamed = 0; i < numlines; i++)
+    if (lines[i].special == 156 || lines[i].special == 121)
+      named[numnamed++] = i;
 
   for (i = 0; i < numlines; i++)
   {
@@ -60,17 +72,18 @@ void P_SpawnLinePortals(void)
      * line announces its own id either in this special's `thisline`
      * argument or with Line_SetIdentification (121), whose arg0 is the id.
      * Matching only on tag would pair nothing on a Hexen map.
-     *
-     * The scan is direct because the tag hash is not built this early (see
-     * p_sectorportal.c for the same trap). */
-    for (j = 0; j < numlines; j++)
+     * The first in the map that answers to it is the one. */
+    junk.tag = ln->args[0];
+    j = junk.tag == ln->args[0] ? P_FindLineFromLineTag(&junk, -1) : -1;
+    if (j == i)
+      j = P_FindLineFromLineTag(&junk, j);
+    if (j >= 0)
+      tg = &lines[j];
+    for (k = 0; k < numnamed && (j < 0 || named[k] < j); k++)
     {
-      const line_t *cand = &lines[j];
-      if (j == i)
-        continue;
-      if (cand->tag == ln->args[0] ||
-          (cand->special == 156 && cand->args[1] == ln->args[0]) ||
-          (cand->special == 121 && cand->args[0] == ln->args[0]))
+      const line_t *cand = &lines[named[k]];
+      if (named[k] != i &&
+          cand->args[cand->special == 156 ? 1 : 0] == ln->args[0])
       {
         tg = cand;
         break;
@@ -108,6 +121,8 @@ void P_SpawnLinePortals(void)
     lineportals[i].by = tg->v2->y;
     pairs++;
   }
+
+  free(named);
 
   /* Line_Horizon (special 9): the line's own front sector's floor and
    * ceiling are drawn through it to infinity -- the wall becomes an open

@@ -14,7 +14,7 @@
 #include "p_ffloor.h"
 
 /* exported by the hexen special code; works from sector tags */
-int P_FindSectorFromTag(short tag, int start);
+int P_FindSectorFromTag(int tag, int start);
 
 void P_AttachFFloors(void)
 {

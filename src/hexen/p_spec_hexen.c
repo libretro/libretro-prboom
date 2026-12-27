@@ -75,11 +75,10 @@ void P_ChangeSwitchTexture(line_t *line, int useAgain);
 
 int P_FindSectorFromTag(int tag, int start)
 {
-  int i;
-  for (i = start + 1; i < numsectors; i++)
-    if (sectors[i].tag == tag)
-      return i;
-  return -1;
+  line_t junk;
+
+  junk.tag = tag;
+  return junk.tag == tag ? P_FindSectorFromLineTag(&junk, start) : -1;
 }
 
 /* --- Doors ----------------------------------------------------------------

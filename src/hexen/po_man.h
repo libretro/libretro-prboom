@@ -74,6 +74,11 @@ dbool PO_Detect(int doomednum);
 void PO_Init(int lump);
 dbool PO_Busy(int polyobj);
 void PO_ResetBlockMap(dbool allocate);
+/* the map is to be set up again as it is now, or no more */
+void PO_KeepMap(void);
+void PO_DropMap(void);
+dbool PO_MapKept(void);
+void PO_RestoreSegs(void);
 
 extern polyblock_t **PolyBlockMap;
 

@@ -495,7 +495,9 @@ ever edited in this core.
   lumps make is kept from the first load on (`P_KeepMap`, `PU_MAP`), and
   what the game changes of it is put back from a copy: a loader that
   writes anything else the game then changes has to be in that copy, and
-  whatever a loader goes by in `P_SameSetup`. Whatever comes after the
+  whatever a loader goes by in `P_SameSetup`. Polyobjects keep their own
+  segs (`PO_KeepMap`), a UDMF map its things. Nothing after the label may
+  look through a whole map for each thing or line. Whatever comes after the
   `spawn` label is done each time. A renderer keeps what it made too
   (`HW_LevelAgain`). `tests/memory` (`again`) and the lane (`made=`)
   fail when either is made anew. UDMF maps are read again.

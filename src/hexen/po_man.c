@@ -61,6 +61,18 @@ static int *po_vtx_head;   /* po_vtx_nbuck entries; head seg index or -1 */
 static int *po_vtx_next;   /* numsegs entries; next-in-chain or -1 */
 static int  po_vtx_nbuck;
 
+/* The segs of lines that say which polyobject they are of, in order.  Every
+ * polyobject looks for its own; the spawning only ever clears a special. */
+static int *po_special_segs;
+static int  po_num_special;
+
+/* All three are kept with a map that is kept (PO_KeepMap), and with them
+ * the segs the polyobjects turned out to have, as the map has them: they are
+ * all that a game can change. */
+static int    po_kept;
+static struct { int seg; seg_t was; } *po_segs;
+static int    po_num_segs;
+
 static unsigned po_vtx_hash(fixed_t x, fixed_t y)
 {
   unsigned h = (unsigned)x * 73856093u ^ (unsigned)y * 19349663u;
@@ -70,6 +82,13 @@ static unsigned po_vtx_hash(fixed_t x, fixed_t y)
 static void PO_BuildSegVertexHash(void)
 {
   int i;
+
+  po_special_segs = malloc((numsegs > 0 ? numsegs : 1) * sizeof(int));
+  po_num_special  = 0;
+  for (i = 0; i < numsegs; i++)
+    if (segs[i].linedef && (segs[i].linedef->special == PO_LINE_START ||
+                            segs[i].linedef->special == PO_LINE_EXPLICIT))
+      po_special_segs[po_num_special++] = i;
 
   po_vtx_nbuck = numsegs > 0 ? numsegs : 1;
   po_vtx_head  = malloc(po_vtx_nbuck * sizeof(int));
@@ -92,11 +111,53 @@ static void PO_BuildSegVertexHash(void)
   }
 }
 
-static void PO_FreeSegVertexHash(void)
+void PO_DropMap(void)
 {
+  po_kept = 0;
+  free(po_segs); po_segs = NULL;
+  po_num_segs = 0;
+  free(po_special_segs); po_special_segs = NULL;
   free(po_vtx_head); po_vtx_head = NULL;
   free(po_vtx_next); po_vtx_next = NULL;
   po_vtx_nbuck = 0;
+}
+
+void PO_KeepMap(void)
+{
+  PO_DropMap();
+  po_kept = 1;
+}
+
+dbool PO_MapKept(void)
+{
+  return po_segs != NULL;
+}
+
+void PO_RestoreSegs(void)
+{
+  int i;
+
+  for (i = 0; i < po_num_segs; i++)
+    segs[po_segs[i].seg] = po_segs[i].was;
+}
+
+/* Finding the segs and placing them leaves the segs themselves alone. */
+static void PO_NoteSegs(void)
+{
+  int i, k;
+
+  if (po_segs)
+    return;
+  for (i = k = 0; i < po_NumPolyobjs; i++)
+    k += polyobjs[i].numsegs;
+  if (!(po_segs = malloc((k + 1) * sizeof(*po_segs))))
+    return;
+  for (i = po_num_segs = 0; i < po_NumPolyobjs; i++)
+    for (k = 0; k < polyobjs[i].numsegs; k++, po_num_segs++)
+    {
+      po_segs[po_num_segs].seg = (int)(polyobjs[i].segs[k] - segs);
+      po_segs[po_num_segs].was = *polyobjs[i].segs[k];
+    }
 }
 
 static polyobj_t *GetPolyobj(int polyNum)
@@ -673,6 +734,7 @@ static void SpawnPolyobj(int index, int tag, dbool crush, dbool hurt)
 {
   int i;
   int j;
+  int n;
   int psIndex;
   int psIndexOld;
   int *cand = NULL;   /* this tag's explicit-polyobj segs, collected once */
@@ -680,10 +742,10 @@ static void SpawnPolyobj(int index, int tag, dbool crush, dbool hurt)
   int t;
   seg_t *polySegList[PO_MAXPOLYSEGS];
 
-  for (i = 0; i < numsegs; i++)
+  for (n = 0; n < po_num_special; n++)
   {
-    if (segs[i].linedef &&
-        segs[i].linedef->special == PO_LINE_START &&
+    i = po_special_segs[n];
+    if (segs[i].linedef->special == PO_LINE_START &&
         segs[i].linedef->args[0] == tag)
     {
       if (polyobjs[index].segs)
@@ -724,12 +786,14 @@ static void SpawnPolyobj(int index, int tag, dbool crush, dbool hurt)
      * a map with many polyobjects and a large seg count.  The candidate list
      * is in ascending seg index, and the per-order tests are unchanged, so
      * the seg list built here is identical. */
-    cand = malloc((numsegs > 0 ? numsegs : 1) * sizeof(int));
-    for (i = 0; i < numsegs; i++)
-      if (segs[i].linedef &&
-          segs[i].linedef->special == PO_LINE_EXPLICIT &&
+    cand = malloc((po_num_special + 1) * sizeof(int));
+    for (n = 0; n < po_num_special; n++)
+    {
+      i = po_special_segs[n];
+      if (segs[i].linedef->special == PO_LINE_EXPLICIT &&
           segs[i].linedef->args[0] == tag)
         cand[ncand++] = i;
+    }
 
     psIndex = 0;
     polyobjs[index].numsegs = 0;
@@ -1016,8 +1080,8 @@ static void PO_LoadThingsUDMF(void)
 
     if (PO_IsSpawnType(t->type, &crush, &hurt))
     {
-      polyobjs[polyIndex].startSpot.x = udmf_to_fixed(t->x);
-      polyobjs[polyIndex].startSpot.y = udmf_to_fixed(t->y);
+      polyobjs[polyIndex].startSpot.x = t->x;
+      polyobjs[polyIndex].startSpot.y = t->y;
       SpawnPolyobj(polyIndex, t->angle, crush, hurt);
       polyIndex++;
     }
@@ -1027,8 +1091,7 @@ static void PO_LoadThingsUDMF(void)
     const udmf_thing_t *t = &udmf.things[i];
 
     if (PO_IsAnchorType(t->type))
-      TranslateToStartSpot(t->angle, udmf_to_fixed(t->x),
-                           udmf_to_fixed(t->y));
+      TranslateToStartSpot(t->angle, t->x, t->y);
   }
 }
 
@@ -1037,17 +1100,25 @@ void PO_Init(int lump)
   int i;
 
   if (!po_NumPolyobjs)
+  {
+    if (po_kept)
+      PO_NoteSegs();
     return;
+  }
 
   polyobjs = Z_Malloc(po_NumPolyobjs * sizeof(polyobj_t), PU_LEVEL, 0);
   memset(polyobjs, 0, po_NumPolyobjs * sizeof(polyobj_t));
 
-  PO_BuildSegVertexHash();
+  if (!po_vtx_head)
+    PO_BuildSegVertexHash();
   if (lump < 0)
     PO_LoadThingsUDMF();
   else
     PO_LoadThings(lump);
-  PO_FreeSegVertexHash();
+  if (po_kept)
+    PO_NoteSegs();
+  else
+    PO_DropMap();
 
   /* check for a startspot without an anchor point */
   for (i = 0; i < po_NumPolyobjs; i++)

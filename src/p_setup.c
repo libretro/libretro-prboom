@@ -2760,8 +2760,8 @@ static void P_LoadUDMFVertexes(void)
 
   for (i = 0; i < numvertexes; i++)
   {
-    vertexes[i].x = udmf_to_fixed(udmf.vertices[i].x);
-    vertexes[i].y = udmf_to_fixed(udmf.vertices[i].y);
+    vertexes[i].x = udmf.vertices[i].x;
+    vertexes[i].y = udmf.vertices[i].y;
 
     /* ZDoom UDMF vertex-slope heights: a zfloor/zceiling key on a vertex
      * feeds the same per-sector plane fit as the 1504/1505 things, keyed
@@ -2769,10 +2769,10 @@ static void P_LoadUDMFVertexes(void)
      * sees them alongside any slope-vertex things. */
     if (udmf.vertices[i].zfloor_set)
       P_AddSlopeVertex(vertexes[i].x, vertexes[i].y,
-                       udmf_to_fixed(udmf.vertices[i].zfloor), 0);
+                       udmf.vertices[i].zfloor, 0);
     if (udmf.vertices[i].zceiling_set)
       P_AddSlopeVertex(vertexes[i].x, vertexes[i].y,
-                       udmf_to_fixed(udmf.vertices[i].zceiling), 1);
+                       udmf.vertices[i].zceiling, 1);
   }
 }
 
@@ -2821,16 +2821,16 @@ static void P_LoadUDMFSectors(void)
 
     /* Sector friction: the UDMF frictionfactor is the per-tic momentum
      * retention in [0,1] -- the same quantity Boom stores as a 16.16 fraction
-     * (ORIG_FRICTION = 0xE800 = 0.90625), so it converts to Boom units with
-     * udmf_to_fixed.  Set friction/movefactor and the FRICTION_MASK special
+     * (ORIG_FRICTION = 0xE800 = 0.90625), so it is in Boom units
+     * already.  Set friction/movefactor and the FRICTION_MASK special
      * bit that P_GetFriction gates on; that bit is an independent generalized
      * modifier, so it does not disturb the sector's ZDoom special type.
      * movefactor uses the same ice/mud split P_SpawnFriction derives for
      * linedef-driven friction.  GZDoom activates friction on frictionfactor
      * alone (SECF_FRICTION), so a present field is enough here too. */
-    if (ms->frictionfactor && *ms->frictionfactor)
+    if (ms->friction_set)
     {
-      int fr = udmf_to_fixed(ms->frictionfactor);
+      int fr = ms->frictionfactor;
       int mf;
       if (fr > FRACUNIT) fr = FRACUNIT;
       if (fr < 0)        fr = 0;
@@ -3031,10 +3031,10 @@ static void P_LoadUDMFThings(void)
     const udmf_thing_t *dmt = &udmf.things[i];
     mapthing_t mt;
 
-    /* coordinates are stored as text in UDMF; convert to map units (the
-     * narrow mapthing_t carries short x/y, matching the binary path). */
-    mt.x       = (short)(udmf_to_fixed(dmt->x) >> FRACBITS);
-    mt.y       = (short)(udmf_to_fixed(dmt->y) >> FRACBITS);
+    /* to map units: the narrow mapthing_t carries short x/y, matching the
+     * binary path */
+    mt.x       = (short)(dmt->x >> FRACBITS);
+    mt.y       = (short)(dmt->y >> FRACBITS);
     mt.angle   = (short)dmt->angle;
     mt.type    = (short)dmt->type;
     mt.options = 0;
@@ -3076,11 +3076,10 @@ static void P_LoadUDMFThings(void)
 
     /* thing z-offset (items/monsters on 3D floors and ledges, decorations
      * hung from the ceiling): the binary Hexen loader stages hmt->height the
-     * same way and P_SpawnMapThing adds it to the spawn Z.  UDMF stores it as
-     * text; convert to map units, and reset to 0 when absent so it cannot
+     * same way and P_SpawnMapThing adds it to the spawn Z.  UDMF holds it in
+     * full precision; convert to map units, 0 when absent so it cannot
      * inherit a stale value from a previously loaded map. */
-    hexen_thing_height  = dmt->height
-                        ? (short)(udmf_to_fixed(dmt->height) >> FRACBITS) : 0;
+    hexen_thing_height  = (short)(dmt->height >> FRACBITS);
 
     /* ZDoom vertex-slope things: record the parsed height at the thing's
      * full-precision vertex coordinate and consume it before the narrow
@@ -3088,11 +3087,8 @@ static void P_LoadUDMFThings(void)
      * "Unknown Thing type"). */
     if (dmt->type == 1504 || dmt->type == 1505)
     {
-      if (dmt->height)
-        P_AddSlopeVertex(udmf_to_fixed(dmt->x),
-                         udmf_to_fixed(dmt->y),
-                         udmf_to_fixed(dmt->height),
-                         dmt->type == 1505);
+      if (dmt->height_set)
+        P_AddSlopeVertex(dmt->x, dmt->y, dmt->height, dmt->type == 1505);
       continue;
     }
 
@@ -3139,9 +3135,10 @@ dbool p_loading_state;              /* set around the setup a state asks for */
 
 static struct
 {
-  struct { void *live; size_t size; } part[6];
+  struct { void *live; size_t size; } part[5];
   unsigned char *copy;              /* of the parts; NULL: nothing is kept */
   int            reject;            /* the lump that is locked, or -1 */
+  int            polyobjs;          /* the map can have them */
 } kept;
 
 static dbool P_SameSetup(int lump, int gl_lump, int episode, int map,
@@ -3175,10 +3172,12 @@ static void P_DropMap(void)
     return;
   free(kept.copy);
   memset(&kept, 0, sizeof(kept));
+  PO_DropMap();
   Z_FreeTags(PU_MAP, PU_MAP);
 }
 
-/* Once the lumps are read, and before anything is spawned. */
+/* Once the lumps are read, and before anything is spawned.  The things of a
+ * UDMF map are kept where they were read to (dsda_DoneUDMF). */
 static void P_KeepMap(void)
 {
 #ifndef MEMORY_LOW
@@ -3191,10 +3190,9 @@ static void P_KeepMap(void)
   PART(sectors, numsectors);
   PART(sides, numsides);
   PART(lines, numlines);
-  if (map_format.polyobjs)          /* they move their segs */
+  if (map_format.polyobjs)          /* their segs are po_man.c's to keep */
   {
     PART(vertexes, numvertexes);
-    PART(segs, numsegs);
     PART(subsectors, numsubsectors);
   }
 #undef PART
@@ -3208,7 +3206,10 @@ static void P_KeepMap(void)
     memcpy(kept.copy + at, kept.part[i].live, kept.part[i].size);
     at += kept.part[i].size;
   }
-  kept.reject = rejectlump;
+  kept.reject   = rejectlump;
+  kept.polyobjs = map_format.polyobjs;
+  P_KeepSlopeVertices();
+  PO_KeepMap();
   Z_MoveTag(PU_LEVEL, PU_MAP);
 #endif
 }
@@ -3230,14 +3231,17 @@ static void P_RestoreMap(void)
   size_t at = 0;
   int    i;
 
-  for (i = 0; i < 6 && kept.part[i].live; i++)
+  for (i = 0; i < 5 && kept.part[i].live; i++)
   {
     memcpy(kept.part[i].live, kept.copy + at, kept.part[i].size);
     at += kept.part[i].size;
   }
   memset(blocklinks, 0, (size_t)bmapwidth * bmapheight * sizeof(*blocklinks));
   if (map_format.polyobjs)
+  {
+    PO_RestoreSegs();
     PO_ResetBlockMap(false);
+  }
   /* its lock went when the setup began */
   if (kept.reject >= 0)
   {
@@ -3378,24 +3382,28 @@ void P_SetupLevel(int episode, int map, int playermask, skill_t skill)
    // figgi 10/19/00 -- check for gl lumps and load them
    udmf_level = P_LevelIsUDMF(lumpnum);
 
-   P_ClearSlopeVertices();      /* drop last level's vertex-slope markers
-                                 * before any vertex/thing load registers
-                                 * this level's */
    P_ClearSkyboxes();           /* and last level's skybox cameras/pickers */
    P_ClearSectorPortals();      /* and last level's stacked-sector portals */
    P_ClearLinePortals();
 
    again = P_SameSetup(lumpnum, gl_lumpnum, episode, map, skill);
-   if (!again)
+   if (!again || (kept.copy && kept.polyobjs && !PO_MapKept()))
       P_DropMap();
    if (!kept.copy)
       P_FreeSight();
 
    if (kept.copy)
    {
+      if (udmf_level && udmf_namespace == UDMF_ZDOOM && !raven)
+         P_ApplyZDoomInDoomMapFormat();
+      P_RestoreSlopeVertices();
       P_RestoreMap();
       goto spawn;
    }
+
+   P_ClearSlopeVertices();      /* drop last level's vertex-slope markers
+                                 * before any vertex/thing load registers
+                                 * this level's */
 
    if (udmf_level)
    {
@@ -3413,6 +3421,7 @@ void P_SetupLevel(int episode, int map, int playermask, skill_t skill)
        * rendering a level that has no player start or BSP. */
       udmf_namespace = UDMF_NONE;
       dsda_ParseUDMF(W_CacheLumpBytes(textmap), W_LumpLength(textmap), P_UDMFError);
+      W_UnlockLumpBytes(textmap);
       if (udmf_namespace == UDMF_NONE)
       {
          I_Error("P_SetupLevel: %s: unsupported or missing UDMF namespace", lumpname);
@@ -3562,9 +3571,9 @@ void P_SetupLevel(int episode, int map, int playermask, skill_t skill)
       P_RemoveSlimeTrails();    // killough 10/98: remove slime trails from wad
 
    P_InitSight();
+   P_InitTagLists();
 
-   /* a UDMF map's text has its things too, and is read again */
-   if (p_loading_state && !udmf_level)
+   if (p_loading_state)
       P_KeepMap();
 
 spawn:
@@ -3610,12 +3619,12 @@ spawn:
    P_SpawnSectorPortals();
    P_SpawnLinePortals();
 
+   /* spawn and place the polyobjects; UDMF maps have no binary THINGS
+    * lump, signalled by a negative lump number */
    if (map_format.polyobjs)
-      /* spawn and place the polyobjects; UDMF maps have no binary THINGS
-       * lump, signalled by a negative lump number */
       PO_Init(udmf_level ? -1 : lumpnum + ML_THINGS);
-      P_SightPolyobjs();
-   dsda_DoneUDMF();
+   P_SightPolyobjs();
+   dsda_DoneUDMF(kept.copy != NULL);
 
    /* ZDoom-namespace maps carry their ACS bytecode in a BEHAVIOR lump
     * inside the UDMF block; load it into the ZACS VM and launch the
@@ -3692,14 +3701,7 @@ spawn:
    else
    {
       /* P_SpawnSpecials interprets line->special as Doom special numbers, so
-       * it must not run over a Hexen map - but P_InitTagLists lives inside
-       * it, and skipping that too leaves every firsttag/nexttag hash slot at
-       * its zeroed state.  Zero is a valid line index, so the first runtime
-       * tag search (MBF's P_IsOnLift heuristic, via P_FindLineFromLineTag)
-       * chases nexttag from line 0 back to line 0 forever and the game locks
-       * up.  Build the chains; Hexen linedefs all carry tag 0, so lookups
-       * for any sector tag simply terminate at the -1 list ends. */
-      P_InitTagLists();
+       * it must not run over a Hexen map. */
       P_InitHexenTaggedLines();
       P_SpawnLineSpecials();   /* collect the scrolling walls (100-103) */
    }
@@ -3822,6 +3824,8 @@ void P_Deinit(void)
    P_DeinitThinkers();
 
    P_DropMap();
+   dsda_FreeUDMF();
+   P_ClearSlopeVertices();
    P_FreeTIDList();
    last_setup_whole = FALSE;
    p_loading_state  = FALSE;

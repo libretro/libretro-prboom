@@ -3,7 +3,7 @@
  * Original (C) 2022 Ryan Krafnick, GPLv2.  Translated from C++ to C89:
  *   - std::vector<T>  -> manual realloc-doubling grow-arrays (udmf_arr_t)
  *   - Scanner class   -> scanner_t + scanner_* free functions (see scanner.c)
- *   - new/delete      -> the level zone allocator (Z_MallocLevel/Z_StrdupLevel)
+ *   - text of numbers -> fixed_t at the scan, and what nothing reads is read over
  *   - //, bool, etc.  -> C comments, dbool/TRUE/FALSE, declarations at block tops
  *
  * Behavior is intended to be identical to the original.
@@ -14,18 +14,8 @@
 
 #include "scanner.h"
 #include "udmf.h"
-#include "z_zone.h"
 
-/* The parser allocates level-lifetime storage for the strings it hands back
- * (vertex/thing coordinate text, texture-overflow names, etc.).  Map these
- * onto the engine zone allocator with the PU_LEVEL tag so they are released
- * automatically when the level is unloaded. */
-void *Z_MallocLevel(size_t size)      { return Z_Malloc(size, PU_LEVEL, 0); }
-char *Z_StrdupLevel(const char *s)    { return Z_Strdup(s, PU_LEVEL, 0); }
-
-/* These are provided by the engine at integration time (level zone alloc,
- * auto-freed on level unload) and by the game-mode globals.  For the
- * standalone parser test, local definitions are supplied in udmf_test.c. */
+/* These are the game-mode globals. */
 extern int raven;    /* nonzero for Heretic/Hexen builds */
 extern int heretic;  /* nonzero when running Heretic     */
 extern int hexen;    /* nonzero when running Hexen        */
@@ -38,7 +28,7 @@ udmf_namespace_t udmf_namespace = UDMF_NONE;
 /* parser matching the semantics of DSDA's helper (integer part shifted */
 /* by FRACBITS, up to 8 fractional digits scaled by their power of 10).*/
 /* ------------------------------------------------------------------ */
-fixed_t udmf_to_fixed(const char *x)
+static fixed_t udmf_to_fixed(const char *x)
 {
   dbool negative;
   fixed_t ipart;
@@ -128,8 +118,7 @@ static void *udmf_arr_push(udmf_arr_t *a, const void *src)
 }
 
 /* The tables are done with once the level is made of them.  They are kept
- * for the next, which may be a state of the same one, but no more of them
- * than this. */
+ * for the next, but no more of them than this. */
 #define UDMF_KEEP (16 * 1024 * 1024)
 
 static udmf_arr_t udmf_lines;
@@ -176,19 +165,12 @@ static void dsda_SkipValue(scanner_t *s)
   }
 }
 
-/* The scanner drops the sign when scanning; re-prepend it for the string
- * forms (vertex/thing coords keep their textual representation). */
-static char *dsda_FloatString(scanner_t *s)
+/* A coordinate goes by its text, not by the double the scanner made of it.
+ * The scanner drops the sign from the text. */
+static fixed_t dsda_Fixed(scanner_t *s)
 {
-  char *buffer;
-  if (s->decimal >= 0)
-    return Z_StrdupLevel(s->string);
-
-  buffer = (char *)Z_MallocLevel(strlen(s->string) + 2);
-  buffer[0] = '-';
-  buffer[1] = '\0';
-  strcat(buffer, s->string);
-  return buffer;
+  fixed_t f = udmf_to_fixed(s->string);
+  return s->decimal >= 0 ? f : -f;
 }
 
 /* SCAN_* macros: faithful translations of the originals.  Each consumes
@@ -213,14 +195,18 @@ static char *dsda_FloatString(scanner_t *s)
                                   strncpy((x), s->string, (n));                   \
                                   scanner_must_get_token(s, ';'); } while (0)
 
-#define SCAN_STRING(x)       do { scanner_must_get_token(s, '=');                 \
-                                  scanner_must_get_token(s, TK_StringConst);      \
-                                  (x) = Z_StrdupLevel(s->string);                 \
+#define SCAN_FIXED(x)        do { scanner_must_get_token(s, '=');                 \
+                                  scanner_must_get_float(s);                      \
+                                  (x) = dsda_Fixed(s);                            \
                                   scanner_must_get_token(s, ';'); } while (0)
 
-#define SCAN_FLOAT_STRING(x) do { scanner_must_get_token(s, '=');                 \
+/* Of a kind the map has to have right, and that nothing goes by. */
+#define SCAN_NO_STRING()     do { scanner_must_get_token(s, '=');                 \
+                                  scanner_must_get_token(s, TK_StringConst);      \
+                                  scanner_must_get_token(s, ';'); } while (0)
+
+#define SCAN_NO_FLOAT()      do { scanner_must_get_token(s, '=');                 \
                                   scanner_must_get_float(s);                      \
-                                  (x) = dsda_FloatString(s);                      \
                                   scanner_must_get_token(s, ';'); } while (0)
 
 /* ------------------------------------------------------------------ */
@@ -303,8 +289,8 @@ static void dsda_ParseUDMFLineDef(scanner_t *s)
     else if (scanner_string_match(s, "damagespecial"))      SCAN_FLAG(line.flags, UDMF_ML_DAMAGESPECIAL);
     else if (scanner_string_match(s, "deathspecial"))       SCAN_FLAG(line.flags, UDMF_ML_DEATHSPECIAL);
     else if (scanner_string_match(s, "blocklandmonsters"))  SCAN_FLAG(line.flags, UDMF_ML_BLOCKLANDMONSTERS);
-    else if (scanner_string_match(s, "moreids"))            SCAN_STRING(line.moreids);
-    else if (scanner_string_match(s, "arg0str"))            SCAN_STRING(line.arg0str);
+    else if (scanner_string_match(s, "moreids"))            SCAN_NO_STRING();
+    else if (scanner_string_match(s, "arg0str"))            SCAN_NO_STRING();
     else dsda_SkipValue(s);
   }
 
@@ -377,16 +363,16 @@ static void dsda_ParseUDMFVertex(scanner_t *s)
   {
     scanner_must_get_token(s, TK_Identifier);
 
-    if      (scanner_string_match(s, "x")) SCAN_FLOAT_STRING(vertex.x);
-    else if (scanner_string_match(s, "y")) SCAN_FLOAT_STRING(vertex.y);
+    if      (scanner_string_match(s, "x")) SCAN_FIXED(vertex.x);
+    else if (scanner_string_match(s, "y")) SCAN_FIXED(vertex.y);
     else if (scanner_string_match(s, "zfloor"))
     {
-      SCAN_FLOAT_STRING(vertex.zfloor);
+      SCAN_FIXED(vertex.zfloor);
       vertex.zfloor_set = 1;
     }
     else if (scanner_string_match(s, "zceiling"))
     {
-      SCAN_FLOAT_STRING(vertex.zceiling);
+      SCAN_FIXED(vertex.zceiling);
       vertex.zceiling_set = 1;
     }
     else dsda_SkipValue(s);
@@ -433,11 +419,15 @@ static void dsda_ParseUDMFSector(scanner_t *s)
     else if (scanner_string_match(s, "yscrollfloor"))     SCAN_FLOAT(sector.yscrollfloor);
     else if (scanner_string_match(s, "xscrollceiling"))   SCAN_FLOAT(sector.xscrollceiling);
     else if (scanner_string_match(s, "yscrollceiling"))   SCAN_FLOAT(sector.yscrollceiling);
-    else if (scanner_string_match(s, "xthrust"))          SCAN_FLOAT_STRING(sector.xthrust);
-    else if (scanner_string_match(s, "ythrust"))          SCAN_FLOAT_STRING(sector.ythrust);
-    else if (scanner_string_match(s, "gravity"))          SCAN_FLOAT_STRING(sector.gravity);
-    else if (scanner_string_match(s, "frictionfactor"))   SCAN_FLOAT_STRING(sector.frictionfactor);
-    else if (scanner_string_match(s, "movefactor"))       SCAN_FLOAT_STRING(sector.movefactor);
+    else if (scanner_string_match(s, "xthrust"))          SCAN_NO_FLOAT();
+    else if (scanner_string_match(s, "ythrust"))          SCAN_NO_FLOAT();
+    else if (scanner_string_match(s, "gravity"))          SCAN_NO_FLOAT();
+    else if (scanner_string_match(s, "frictionfactor"))
+    {
+      SCAN_FIXED(sector.frictionfactor);
+      sector.friction_set = 1;
+    }
+    else if (scanner_string_match(s, "movefactor"))       SCAN_NO_FLOAT();
     else if (scanner_string_match(s, "lightfloorabsolute"))   SCAN_FLAG(sector.flags, UDMF_SECF_LIGHTFLOORABSOLUTE);
     else if (scanner_string_match(s, "lightceilingabsolute")) SCAN_FLAG(sector.flags, UDMF_SECF_LIGHTCEILINGABSOLUTE);
     else if (scanner_string_match(s, "silent"))               SCAN_FLAG(sector.flags, UDMF_SECF_SILENT);
@@ -451,10 +441,10 @@ static void dsda_ParseUDMFSector(scanner_t *s)
     else if (scanner_string_match(s, "noattack"))             SCAN_FLAG(sector.flags, UDMF_SECF_NOATTACK);
     else if (scanner_string_match(s, "texturefloor"))     SCAN_STRING_N(sector.texturefloor, 8);
     else if (scanner_string_match(s, "textureceiling"))   SCAN_STRING_N(sector.textureceiling, 8);
-    else if (scanner_string_match(s, "colormap"))         SCAN_STRING(sector.colormap);
-    else if (scanner_string_match(s, "skyfloor"))         SCAN_STRING(sector.skyfloor);
-    else if (scanner_string_match(s, "skyceiling"))       SCAN_STRING(sector.skyceiling);
-    else if (scanner_string_match(s, "moreids"))          SCAN_STRING(sector.moreids);
+    else if (scanner_string_match(s, "colormap"))         SCAN_NO_STRING();
+    else if (scanner_string_match(s, "skyfloor"))         SCAN_NO_STRING();
+    else if (scanner_string_match(s, "skyceiling"))       SCAN_NO_STRING();
+    else if (scanner_string_match(s, "moreids"))          SCAN_NO_STRING();
     else dsda_SkipValue(s);
   }
 
@@ -465,8 +455,6 @@ static void dsda_ParseUDMFThing(scanner_t *s)
 {
   udmf_thing_t thing;
   memset(&thing, 0, sizeof(thing));
-  thing.gravity = "1.0";
-  thing.health = "1.0";
   thing.floatbobphase = -1;
   thing.alpha = 1.0f;
 
@@ -485,11 +473,15 @@ static void dsda_ParseUDMFThing(scanner_t *s)
     else if (scanner_string_match(s, "arg3"))          SCAN_INT(thing.arg3);
     else if (scanner_string_match(s, "arg4"))          SCAN_INT(thing.arg4);
     else if (scanner_string_match(s, "floatbobphase")) SCAN_INT(thing.floatbobphase);
-    else if (scanner_string_match(s, "x"))             SCAN_FLOAT_STRING(thing.x);
-    else if (scanner_string_match(s, "y"))             SCAN_FLOAT_STRING(thing.y);
-    else if (scanner_string_match(s, "height"))        SCAN_FLOAT_STRING(thing.height);
-    else if (scanner_string_match(s, "gravity"))       SCAN_FLOAT_STRING(thing.gravity);
-    else if (scanner_string_match(s, "health"))        SCAN_FLOAT_STRING(thing.health);
+    else if (scanner_string_match(s, "x"))             SCAN_FIXED(thing.x);
+    else if (scanner_string_match(s, "y"))             SCAN_FIXED(thing.y);
+    else if (scanner_string_match(s, "height"))
+    {
+      SCAN_FIXED(thing.height);
+      thing.height_set = 1;
+    }
+    else if (scanner_string_match(s, "gravity"))       SCAN_NO_FLOAT();
+    else if (scanner_string_match(s, "health"))        SCAN_NO_FLOAT();
     else if (scanner_string_match(s, "scalex"))        SCAN_FLOAT(thing.scalex);
     else if (scanner_string_match(s, "scaley"))        SCAN_FLOAT(thing.scaley);
     else if (scanner_string_match(s, "scale"))         SCAN_FLOAT(thing.scale);
@@ -513,7 +505,7 @@ static void dsda_ParseUDMFThing(scanner_t *s)
     else if (scanner_string_match(s, "translucent"))   SCAN_FLAG(thing.flags, UDMF_TF_TRANSLUCENT);
     else if (scanner_string_match(s, "invisible"))     SCAN_FLAG(thing.flags, UDMF_TF_INVISIBLE);
     else if (scanner_string_match(s, "countsecret"))   SCAN_FLAG(thing.flags, UDMF_TF_COUNTSECRET);
-    else if (scanner_string_match(s, "arg0str"))       SCAN_STRING(thing.arg0str);
+    else if (scanner_string_match(s, "arg0str"))       SCAN_NO_STRING();
     else dsda_SkipValue(s);
   }
 
@@ -562,10 +554,30 @@ static udmf_arr_t *const udmf_all[] =
 };
 #define UDMF_ALL (sizeof(udmf_all) / sizeof(udmf_all[0]))
 
-void dsda_DoneUDMF(void)
+void dsda_FreeUDMF(void)
+{
+  size_t i;
+
+  memset(&udmf, 0, sizeof(udmf));
+  for (i = 0; i < UDMF_ALL; i++)
+    udmf_arr_clear(udmf_all[i]);
+}
+
+void dsda_DoneUDMF(dbool keep_things)
 {
   size_t i, held = 0;
 
+  if (keep_things)
+  {
+    /* the rest is in the level, which is kept too */
+    for (i = 0; i < UDMF_ALL; i++)
+      if (udmf_all[i] != &udmf_things)
+        udmf_arr_clear(udmf_all[i]);
+    memset(&udmf, 0, sizeof(udmf));
+    udmf.things     = (udmf_thing_t *)udmf_things.data;
+    udmf.num_things = udmf_things.count;
+    return;
+  }
   memset(&udmf, 0, sizeof(udmf));
   for (i = 0; i < UDMF_ALL; i++)
     held += udmf_all[i]->capacity * udmf_all[i]->elem;

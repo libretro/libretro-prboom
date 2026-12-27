@@ -35,6 +35,7 @@ typedef struct
 static slopevert_t *svlist  = NULL;
 static int          svcount = 0;
 static int          svalloc = 0;
+static int          svkept  = 0;    /* of them, the map's own vertices' */
 
 void P_ClearSlopeVertices(void)
 {
@@ -44,6 +45,17 @@ void P_ClearSlopeVertices(void)
   svlist  = NULL;
   svcount = 0;
   svalloc = 0;
+  svkept  = 0;
+}
+
+void P_KeepSlopeVertices(void)
+{
+  svkept = svcount;
+}
+
+void P_RestoreSlopeVertices(void)
+{
+  svcount = svkept;
 }
 
 void P_AddSlopeVertex(fixed_t x, fixed_t y, fixed_t z, int which)

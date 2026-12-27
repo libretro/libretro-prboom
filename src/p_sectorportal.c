@@ -102,7 +102,7 @@ void P_AddStackPoint(int upper, int tid, fixed_t x, fixed_t y, int alpha)
 
 static void P_SpawnLinePortals(int *pairs)
 {
-  int i;
+  int i, first = -1;                     /* of the lines with this special */
   for (i = 0; i < numlines; i++)
   {
     const line_t *seen = &lines[i];
@@ -110,11 +110,13 @@ static void P_SpawnLinePortals(int *pairs)
     fixed_t dx, dy, dz;
     int plane, alpha, tag, j, s;
 
+    if (seen->special == 57 && first < 0)
+      first = i;
     if (seen->special != 57 || seen->args[1] != 0 || seen->args[3] != 0)
       continue;                          /* not a "seen" view-portal line */
 
     /* its partner: same tag/type/plane, misc = 1 */
-    for (j = 0; j < numlines; j++)
+    for (j = first; j < numlines; j++)
     {
       const line_t *ln = &lines[j];
       if (j == i || ln->special != 57)

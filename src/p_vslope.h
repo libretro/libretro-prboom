@@ -25,6 +25,11 @@ void P_AddSlopeVertex(fixed_t x, fixed_t y, fixed_t z, int which);
 /* discard any vertices recorded for the previous level */
 void P_ClearSlopeVertices(void);
 
+/* those there are belong to the map; those that come after to its things,
+ * which are spawned again when the same map is set up again */
+void P_KeepSlopeVertices(void);
+void P_RestoreSlopeVertices(void);
+
 /* fit floor/ceiling planes for sectors bounded by three slope vertices */
 void P_SpawnVertexSlopes(void);
 

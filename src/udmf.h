@@ -2,8 +2,8 @@
  *
  * Original (C) 2022 Ryan Krafnick, GPLv2.  Ported from C++ to C89 for the
  * prboom/libretro core: no std::vector (manual grow-arrays), no //, all
- * declarations at block tops, dbool/TRUE/FALSE.  Struct layout is kept
- * identical to DSDA's so the P_LoadUDMF* consumers can be ported verbatim.
+ * declarations at block tops, dbool/TRUE/FALSE.  The structs are DSDA's, less
+ * the strings: coordinates are fixed_t from the start.
  */
 
 #ifndef __DSDA_UDMF__
@@ -59,10 +59,6 @@ typedef enum {
 
 extern udmf_namespace_t udmf_namespace;
 
-/* parse a UDMF coordinate/value string ("128", "-64.5", "0.375") to
- * fixed_t (integer part shifted by FRACBITS, fractional digits scaled) */
-fixed_t udmf_to_fixed(const char *x);
-
 /* ---- line flags ---- */
 #define UDMF_ML_BLOCKING           0x0000000000000001UL
 #define UDMF_ML_BLOCKMONSTERS      0x0000000000000002UL
@@ -112,7 +108,6 @@ fixed_t udmf_to_fixed(const char *x);
 
 typedef struct {
   int id;
-  char* moreids;
   int v1;
   int v2;
   int special;
@@ -121,7 +116,6 @@ typedef struct {
   int arg2;
   int arg3;
   int arg4;
-  char* arg0str;
   int sidefront;
   int sideback;
   float alpha;
@@ -180,14 +174,13 @@ typedef struct {
 } udmf_side_t;
 
 typedef struct {
-  const char* x;
-  const char* y;
-  /* ZDoom vertex-slope heights (UDMF zfloor/zceiling).  The text pointer
-   * is NULL when the key is absent; the *_set flag distinguishes a key
-   * explicitly set to 0 from an absent key, matching the reference
-   * engine's per-vertex enable flags. */
-  const char* zfloor;
-  const char* zceiling;
+  fixed_t x;
+  fixed_t y;
+  /* ZDoom vertex-slope heights (UDMF zfloor/zceiling).  The *_set flag
+   * distinguishes a key explicitly set to 0 from an absent key, matching the
+   * reference engine's per-vertex enable flags. */
+  fixed_t zfloor;
+  fixed_t zceiling;
   int zfloor_set;
   int zceiling_set;
 } udmf_vertex_t;
@@ -227,10 +220,6 @@ typedef struct {
   int lightlevel;
   int special;
   int id;
-  char* skyfloor;
-  char* skyceiling;
-  char* colormap;
-  char* moreids;
   float xpanningfloor;
   float ypanningfloor;
   float xpanningceiling;
@@ -243,7 +232,6 @@ typedef struct {
   float rotationceiling;
   int lightfloor;
   int lightceiling;
-  const char* gravity;
   int damageamount;
   int damageinterval;
   int leakiness;
@@ -253,12 +241,10 @@ typedef struct {
   float xscrollceiling;
   float yscrollceiling;
   int scrollceilingmode;
-  char* xthrust;
-  char* ythrust;
   int thrustgroup;
   int thrustlocation;
-  char* frictionfactor;
-  char* movefactor;
+  fixed_t frictionfactor;
+  int friction_set;
   udmf_sector_flags_t flags;
 } udmf_sector_t;
 
@@ -285,9 +271,10 @@ typedef struct {
 
 typedef struct {
   int id;
-  const char* x;
-  const char* y;
-  const char* height;
+  fixed_t x;
+  fixed_t y;
+  fixed_t height;
+  int height_set;
   int angle;
   int type;
   int special;
@@ -296,9 +283,6 @@ typedef struct {
   int arg2;
   int arg3;
   int arg4;
-  char* arg0str;
-  const char* gravity;
-  const char* health;
   float scalex;
   float scaley;
   float scale;
@@ -330,7 +314,9 @@ extern udmf_t udmf;
  * scanner's error-callback type it is forwarded to. */
 typedef void (*udmf_errorfunc)(const char *fmt, ...);
 
-void dsda_DoneUDMF(void);
+/* keep_things: the same level is to be made again, without its text */
+void dsda_DoneUDMF(dbool keep_things);
+void dsda_FreeUDMF(void);
 void dsda_ParseUDMF(const unsigned char* buffer, size_t length, udmf_errorfunc err);
 
 #ifdef __cplusplus

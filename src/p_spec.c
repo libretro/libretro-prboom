@@ -885,7 +885,8 @@ int P_FindLineFromLineTag(const line_t *line, int start)
   return start;
 }
 
-// Hash the sector tags across the sectors and linedefs.
+// Hash the sector tags across the sectors and linedefs: once, as the level
+// is read, for the things and scripts that start with it look too.
 void P_InitTagLists(void)
 {
   register int i;
@@ -3006,11 +3007,6 @@ void P_SpawnSpecials (void)
 
   for (i = 0;i < MAXBUTTONS;i++)
     memset(&buttonlist[i],0,sizeof(button_t));
-
-  // P_InitTagLists() must be called before P_FindSectorFromLineTag()
-  // or P_FindLineFromLineTag() can be called.
-
-  P_InitTagLists();   // killough 1/30/98: Create xref tables for tags
 
   /* ZDoom-numbered line specials: the Boom initializers below would read
    * them as Doom/Boom line types (e.g. ZDoom 100 Scroll_Texture_Left looks

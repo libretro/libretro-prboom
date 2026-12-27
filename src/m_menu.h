@@ -76,6 +76,8 @@ void M_StartControlPanel (void);
 
 void M_ForcedLoadGame(const char *msg); // killough 5/15/98: forced loadgames
 
+void M_StartMessage(const char *string, void *routine, dbool input);
+
 void M_Trans(void);          // killough 11/98: reset translucency
 
 void M_ResetMenu(void);      // killough 11/98: reset main menu ordering

@@ -13,6 +13,7 @@
 #include <stdarg.h>
 
 #include <libretro.h>
+#include <encodings/crc32.h>
 #include <file/file_path.h>
 #include <streams/file_stream.h>
 #include <vfs/vfs_hybrid.h>
@@ -3814,7 +3815,14 @@ struct extra_serialize {
   uint32_t rngseed;
   /* P_RestSave's words, after the light of the sectors */
   uint32_t rest_count;
+  /* The bytes of the state that are used, and their CRC-32 with this one as
+   * 0: the rest of a load takes what it finds for true.  Both are 0 in a
+   * state that never leaves the frontend's memory (run-ahead, netplay). */
+  uint32_t used;
+  uint32_t crc;
 };
+/* one from before those two */
+#define STATE_HEAD_UNCHECKED offsetof(struct extra_serialize, used)
 
 #define STATE_MOBJ_WORDS 6
 /* a channel's five words, then what its sound comes from: 0 nothing,
@@ -4182,7 +4190,7 @@ bool retro_serialize(void *data_, size_t size)
 {
   unsigned i;
   struct extra_serialize *extra = data_;
-  size_t head = sizeof(*extra) + D_LinkStateSize();
+  size_t head = sizeof(*extra) + D_LinkStateSize(), used;
   uint32_t prevs = 0;
 
   if (size < head)
@@ -4366,6 +4374,7 @@ bool retro_serialize(void *data_, size_t size)
      int ret = G_DoSaveGameToBuffer((char *) data_ + head, size - head);
      if (!ret)
         return false;
+     used = head + (size_t)ret;
      head = size;               /* it clears what it leaves */
 
      if (players[displayplayer].mo)
@@ -4377,6 +4386,9 @@ bool retro_serialize(void *data_, size_t size)
         extra->prevpitch = players[displayplayer].prev_viewpitch;
      }
   }
+
+  else
+     used = head;
 
   /* nor is the rest what the frontend's memory held */
   memset((char *) data_ + head, 0, size - head);
@@ -4456,6 +4468,15 @@ bool retro_serialize(void *data_, size_t size)
               ? (int32_t)(psp_oldpos[p][n].state - states) : -1;
         }
   }
+  {
+     int context = RETRO_SAVESTATE_CONTEXT_NORMAL;
+     if (!environ_cb(RETRO_ENVIRONMENT_GET_SAVESTATE_CONTEXT, &context)
+           || context == RETRO_SAVESTATE_CONTEXT_NORMAL)
+     {
+        extra->used = (uint32_t)used;
+        extra->crc  = encoding_crc32(0, (const uint8_t *) data_, used);
+     }
+  }
   return true;
 }
 
@@ -4465,14 +4486,35 @@ bool retro_unserialize(const void *data_, size_t size)
   struct extra_serialize header;
   const struct extra_serialize *extra = &header;
   int gameless = 0;
-  size_t head, prev_at = 0, order_at = 0, interp_at = 0, flash_at = 0, rest_at = 0, chan_at = 0, sound_at = 0, music_at = 0, melt_at = 0;
+  size_t head, prev_at = 0, order_at = 0, interp_at = 0, flash_at = 0, rest_at = 0, chan_at = 0, sound_at = 0, music_at = 0, melt_at = 0, link_at = 0;
   if (size < sizeof(header))
     return false;
   memcpy(&header, data_, sizeof(header));
   head = extra->extra_size;
+  if (head == STATE_HEAD_UNCHECKED)
+  {
+    header.extra_size = sizeof(header);
+    header.used = header.crc = 0;
+  }
+  if (header.used || header.crc)
+  {
+    /* a damaged one is declined before anything of the game is changed */
+    const uint32_t crc = header.crc;
+    if (header.used < sizeof(header) || header.used > size)
+      return false;
+    header.crc = 0;
+    if (encoding_crc32(encoding_crc32(0, (const uint8_t *) &header, sizeof(header)),
+             (const uint8_t *) data_ + sizeof(header), header.used - sizeof(header)) != crc)
+    {
+      if (log_cb)
+        log_cb(RETRO_LOG_ERROR, "The save state is damaged, and not loaded.\n");
+      return false;
+    }
+  }
   if (extra->extra_size == sizeof(*extra))
   {
     gameless = (extra->gamestate != GS_LEVEL);
+    link_at = head;
     if (extra->link_size != D_LinkStateSize() || size < head + extra->link_size)
       return false;
     head += extra->link_size;
@@ -4743,7 +4785,7 @@ bool retro_unserialize(const void *data_, size_t size)
            }
      }
 
-     if (!D_LinkStateLoad((const char *) data_ + sizeof(*extra),
+     if (!D_LinkStateLoad((const char *) data_ + link_at,
               extra->link_size))
         return false;
   }

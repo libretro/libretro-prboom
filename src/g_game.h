@@ -69,7 +69,7 @@ void G_LoadGame(int slot, dbool   is_command); // killough 5/15/98
 void G_ForcedLoadGame(void);           // killough 5/15/98: forced loadgames
 void G_DoLoadGame(void);
 bool G_DoLoadGameFromBuffer(void *data, size_t length);
-bool G_DoSaveGameToBuffer(void *buf, size_t size);
+int  G_DoSaveGameToBuffer(void *buf, size_t size);
 void G_FreeSaveBuffer(void);   /* the one kept for it */
 void G_StagedSave(int *out);   /* two words */
 void G_StagedLoad(const int *in);

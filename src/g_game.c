@@ -46,6 +46,7 @@
 #endif
 
 #include <boolean.h>
+#include <encodings/crc32.h>
 
 #include "config.h"
 
@@ -2350,6 +2351,25 @@ static int G_DoLoadGameFromSaveBuffer(int length)
   return isok ? 0 : -1;
 }
 
+#define SAVE_SUM_MARK "PCRC"
+#define SAVE_SUM_SIZE 8
+
+/* The length of the savegame proper; 0 if it is not as it was written.  One
+ * from before the sum has to end as they all do, or it was cut off. */
+static int G_CheckSaveSum(const uint8_t *data, int length)
+{
+  const uint8_t *sum = data + length - SAVE_SUM_SIZE;
+  uint32_t crc;
+
+  if (length < SAVESTRINGSIZE + VERSIONSIZE + (int)sizeof(uint64_t) + SAVE_SUM_SIZE)
+    return 0;
+  if (memcmp(sum, SAVE_SUM_MARK, 4))
+    return data[length - 1] == 0xe6 ? length : 0;
+  length -= SAVE_SUM_SIZE;
+  crc = sum[4] | ((uint32_t)sum[5] << 8) | ((uint32_t)sum[6] << 16) | ((uint32_t)sum[7] << 24);
+  return encoding_crc32(0, data, length) == crc ? length : 0;
+}
+
 void G_DoLoadGame(void)
 {
   int err;
@@ -2365,6 +2385,18 @@ void G_DoLoadGame(void)
     /* (a demo can ask for one as well) */
     I_Error("Couldn't read file %s: %s", name, "(Unknown Error)");
     gameaction = ga_nothing;
+    free(savebuffer);
+    savebuffer = NULL;
+    return;
+  }
+
+  length = G_CheckSaveSum(savebuffer, length);
+  if (!length)
+  {
+    I_Error("%s is damaged, and not loaded", name);
+    gameaction = ga_nothing;
+    if (!demoplayback)
+      M_StartMessage("This savegame is damaged.\n\npress a key.", NULL, FALSE);
     free(savebuffer);
     savebuffer = NULL;
     return;
@@ -2620,6 +2652,17 @@ static void G_DoSaveGame (dbool   menu)
   G_SaveGameName(name,sizeof(name),savegameslot, demoplayback && !menu);
 
   length = G_DoSaveGameToSaveBuffer();
+  if (length)
+  {
+    /* What was written, for one that loads it: a savegame is taken for
+     * true.  What has no use for this finds it after the end. */
+    uint32_t crc = encoding_crc32(0, savebuffer, length);
+    CheckSaveGame(SAVE_SUM_SIZE);
+    memcpy(save_p, SAVE_SUM_MARK, 4);
+    save_p[4] = crc & 0xff;         save_p[5] = (crc >> 8) & 0xff;
+    save_p[6] = (crc >> 16) & 0xff; save_p[7] = (crc >> 24) & 0xff;
+    length += SAVE_SUM_SIZE;
+  }
 
   doom_printf( "%s", M_WriteFile(name, savebuffer, length)
          ? s_GGSAVED /* Ty - externalised */
@@ -2637,7 +2680,8 @@ void G_FreeSaveBuffer(void)
   savebuffer_kept = NULL;
 }
 
-bool G_DoSaveGameToBuffer(void *buf, size_t size) {
+/* The bytes it took, or 0 */
+int G_DoSaveGameToBuffer(void *buf, size_t size) {
   int length, ok;
   char description_saved[SAVEDESCLEN];
   // If no game is loaded we can't save
@@ -2662,7 +2706,7 @@ bool G_DoSaveGameToBuffer(void *buf, size_t size) {
   savebuffer = save_p = NULL;
   memcpy(savedescription, description_saved, SAVEDESCLEN);
 
-  return ok;
+  return ok ? length : 0;
 }
 
 static skill_t d_skill;

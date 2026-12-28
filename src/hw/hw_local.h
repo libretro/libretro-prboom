@@ -48,7 +48,8 @@ typedef struct hw_prim
 #define HW_QUADS 0x8000u
 /* the flat an animation shows now; a texture used as a flat has a number
  * past the table's end, and is not animated */
-#define HW_FLAT(pic) ((pic) < numflats ? flattranslation[pic] : (pic))
+/* those past the WAD's own by their picture: the numbers are a level's */
+#define HW_FLAT(pic) ((pic) < numflats ? flattranslation[pic] : numflats + R_SyntheticPicture(pic))
 /* what the things leave of the slice they are in, for the weapon, the 2D
  * layer and a tint, which come after them */
 #define HW_LAST_VERTS 8192u

@@ -97,6 +97,15 @@ int R_FlatNumForName (const char* name);   // killough -- const added
 dbool R_IsSyntheticFlat(int picnum);
 const uint8_t *R_GetSyntheticFlat(int picnum);
 void R_FreeSyntheticFlats(void);
+/* which picture one is, whatever its number in this level */
+#define R_NO_PICTURE 0x7fffff
+int R_SyntheticPicture(int picnum);
+const uint8_t *R_GetSyntheticPicture(int picture);
+/* around a level's sectors being read, and for a savegame */
+void R_StartSyntheticFlats(void);
+void R_LevelSyntheticFlats(void);
+int  R_SyntheticFlatNames(const char **name, int i);
+void R_LoadSyntheticFlats(const char *names, int count);
 
 
 // R_*TextureNumForName returns the texture number for the texture name, or NO_TEXTURE if 

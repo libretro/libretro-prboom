@@ -6721,6 +6721,30 @@ static void zacs_load_inst(mobj_t **things, int count, thinker_t **at, int *n)
     }
 }
 
+void Z_ACSArchiveWorld(void)
+{
+  int i;
+
+  P_SaveWords(zacs_worldvars, ZACS_WORLD_VARS);
+  P_SaveWords(zacs_globalvars, ZACS_GLOBAL_VARS);
+  for (i = 0; i < ZACS_WORLD_ARRAYS; i++)
+    zacs_save_array(&zacs_worldarrays[i]);
+  for (i = 0; i < ZACS_GLOBAL_ARRAYS; i++)
+    zacs_save_array(&zacs_globalarrays[i]);
+}
+
+void Z_ACSUnArchiveWorld(void)
+{
+  int i;
+
+  P_LoadWords(zacs_worldvars, ZACS_WORLD_VARS);
+  P_LoadWords(zacs_globalvars, ZACS_GLOBAL_VARS);
+  for (i = 0; i < ZACS_WORLD_ARRAYS; i++)
+    zacs_load_array(&zacs_worldarrays[i]);
+  for (i = 0; i < ZACS_GLOBAL_ARRAYS; i++)
+    zacs_load_array(&zacs_globalarrays[i]);
+}
+
 void Z_ACSArchive(void)
 {
   thinker_t *th;
@@ -6736,12 +6760,7 @@ void Z_ACSArchive(void)
     for (k = 0; k < m->nummaparrays; k++)
       zacs_save_array(&m->maparrays[k]);
   }
-  P_SaveWords(zacs_worldvars, ZACS_WORLD_VARS);
-  P_SaveWords(zacs_globalvars, ZACS_GLOBAL_VARS);
-  for (i = 0; i < ZACS_WORLD_ARRAYS; i++)
-    zacs_save_array(&zacs_worldarrays[i]);
-  for (i = 0; i < ZACS_GLOBAL_ARRAYS; i++)
-    zacs_save_array(&zacs_globalarrays[i]);
+  Z_ACSArchiveWorld();
 
   P_SaveWords(&zacs_numdynstrings, 1);
   for (i = 0; i < zacs_numdynstrings; i++)
@@ -6829,12 +6848,7 @@ void Z_ACSUnArchive(mobj_t **things, int count)
     for (k = 0; k < m->nummaparrays; k++)
       zacs_load_array(&m->maparrays[k]);
   }
-  P_LoadWords(zacs_worldvars, ZACS_WORLD_VARS);
-  P_LoadWords(zacs_globalvars, ZACS_GLOBAL_VARS);
-  for (i = 0; i < ZACS_WORLD_ARRAYS; i++)
-    zacs_load_array(&zacs_worldarrays[i]);
-  for (i = 0; i < ZACS_GLOBAL_ARRAYS; i++)
-    zacs_load_array(&zacs_globalarrays[i]);
+  Z_ACSUnArchiveWorld();
 
   zacs_numdynstrings = 0;
   for (n = P_LoadWord(); n > 0 && P_WordsLeft(); n--)

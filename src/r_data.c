@@ -755,16 +755,26 @@ void R_InitData(void)
  * registering the result in a side table addressed by flat numbers from
  * numflats upward.  R_DoDrawPlane serves these directly, R_PrecacheLevel
  * skips them, and the animation tables can never match them.  Multi-patch
- * compositing is not attempted; such names keep the placeholder flat. */
+ * compositing is not attempted; such names keep the placeholder flat.
+ *
+ * A flat number of these is good for a level: they are numbered as the level
+ * comes to name them, so that it has the same ones whatever was played before
+ * it.  The pictures stay. */
 
 
 static struct synth_flat_s
 {
   char name[9];
+  int  number;                          /* in this level, -1 for none */
+  int  shown;                           /* the picture that number i is of */
   uint8_t data[4096];
 } *synth_flats;
 static int num_synth_flats, cap_synth_flats;
+static int synth_numbers, synth_level;
 static int fallback_flat = -2;
+
+static int R_SynthGrow(void);
+static int R_SynthFlatFromPatch(const char *name);
 
 /* They come after the flats there are, and those are another wad's next. */
 void R_FreeSyntheticFlats(void)
@@ -773,17 +783,97 @@ void R_FreeSyntheticFlats(void)
     Z_Free(synth_flats);
   synth_flats     = NULL;
   num_synth_flats = cap_synth_flats = 0;
+  synth_numbers   = synth_level     = 0;
   fallback_flat   = -2;
 }
 
 dbool R_IsSyntheticFlat(int picnum)
 {
-  return picnum >= numflats && picnum < numflats + num_synth_flats;
+  return picnum >= numflats && picnum < numflats + synth_numbers;
 }
 
 const uint8_t *R_GetSyntheticFlat(int picnum)
 {
-  return synth_flats[picnum - numflats].data;
+  return synth_flats[synth_flats[picnum - numflats].shown].data;
+}
+
+int R_SyntheticPicture(int picnum)
+{
+  return R_IsSyntheticFlat(picnum) ? synth_flats[picnum - numflats].shown : R_NO_PICTURE;
+}
+
+const uint8_t *R_GetSyntheticPicture(int picture)
+{
+  return picture >= 0 && picture < num_synth_flats ? synth_flats[picture].data : NULL;
+}
+
+static int R_NumberSynthetic(int picture)
+{
+  if (synth_flats[picture].number < 0)
+  {
+    synth_flats[picture].number      = synth_numbers;
+    synth_flats[synth_numbers].shown = picture;
+    synth_numbers++;
+  }
+  return numflats + synth_flats[picture].number;
+}
+
+/* only the first `count` numbers stay given */
+static void R_DropSyntheticNumbers(int count)
+{
+  while (synth_numbers > count)
+    synth_flats[synth_flats[--synth_numbers].shown].number = -1;
+}
+
+/* A hub's other maps are kept with the numbers they had. */
+void R_StartSyntheticFlats(void)
+{
+  if (!hexen)
+    R_DropSyntheticNumbers(0);
+}
+
+void R_LevelSyntheticFlats(void)
+{
+  synth_level = synth_numbers;
+}
+
+int R_SyntheticFlatNames(const char **name, int i)
+{
+  if (i >= 0 && i < synth_numbers)
+    *name = synth_flats[synth_flats[i].shown].name;
+  return synth_numbers;
+}
+
+/* What a savegame has: `count` names of eight characters.  Without them they
+ * are those the level started with. */
+void R_LoadSyntheticFlats(const char *names, int count)
+{
+  int i;
+
+  if (!names)
+  {
+    if (!hexen)
+      R_DropSyntheticNumbers(synth_level);
+    return;
+  }
+  R_DropSyntheticNumbers(0);
+  for (i = 0; i < count; i++)
+  {
+    char name[9];
+    int  k;
+    memcpy(name, names + i * 8, 8);
+    name[8] = 0;
+    R_SynthFlatFromPatch(name);
+    if (synth_numbers == i + 1)
+      continue;
+    /* not in these WADs: the number is taken all the same */
+    k = R_SynthGrow();
+    memset(&synth_flats[k], 0, sizeof(synth_flats[k]));
+    memcpy(synth_flats[k].name, name, sizeof(name));
+    synth_flats[k].number = -1;
+    num_synth_flats++;
+    R_NumberSynthetic(k);
+  }
 }
 
 static int R_SynthGrow(void)
@@ -814,7 +904,7 @@ static int R_SynthFlatFromPatch(const char *name)
 
   for (i = 0; i < num_synth_flats; i++)
     if (!strncasecmp(synth_flats[i].name, name, 8))
-      return numflats + i;
+      return R_NumberSynthetic(i);
 
   /* Wall texture on a floor (ZDoom's unified namespace): sample the
    * composite.  This covers both TEXTUREx composites (SHAWN2, BRICK4 on
@@ -842,7 +932,8 @@ static int R_SynthFlatFromPatch(const char *name)
       R_UnlockTextureCompositePatchNum(tex);
       lprintf(LO_INFO, "R_FlatNumForName: %.8s served from wall texture\n",
               name);
-      return numflats + num_synth_flats++;
+      sf->number = -1;
+      return R_NumberSynthetic(num_synth_flats++);
     }
     if (rp)
       R_UnlockTextureCompositePatchNum(tex);
@@ -909,7 +1000,8 @@ static int R_SynthFlatFromPatch(const char *name)
   free(tmp);
 
   lprintf(LO_INFO, "R_FlatNumForName: %.8s served from texture patch\n", name);
-  return numflats + num_synth_flats++;
+  sf->number = -1;
+  return R_NumberSynthetic(num_synth_flats++);
 }
 
 int R_FlatNumForName(const char *name)    // killough -- const added

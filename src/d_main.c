@@ -2094,7 +2094,9 @@ void D_DoomLoop(void)
    TryRunTics (); // will run at least one tic
 
    // killough 3/16/98: change consoleplayer to displayplayer
-   if (players[displayplayer].mo) // cph 2002/08/10
+   if (gamestate != GS_LEVEL)
+      S_UpdateSounds(NULL);     /* nobody is where any of them is */
+   else if (players[displayplayer].mo) // cph 2002/08/10
       S_UpdateSounds(players[displayplayer].mo);// move positional sounds
 
    /* Always render the next frame.  The libretro frontend drives

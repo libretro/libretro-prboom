@@ -37,6 +37,7 @@
 #include "d_ticcmd.h"
 #include "tables.h" /* angle_t, for G_PendingTurn */
 #include "u_mapinfo.h" /* mapentry_t, for G_LookupMapinfoByName */
+#include "d_player.h"  /* wbstartstruct_t */
 
 /* Look up a ZDoom/UMAPINFO map entry by its lump name (e.g. "TITLEMAP"), or
  * NULL if none.  Declared here so callers outside g_game.c get the right
@@ -70,6 +71,10 @@ void G_ForcedLoadGame(void);           // killough 5/15/98: forced loadgames
 void G_DoLoadGame(void);
 bool G_DoLoadGameFromBuffer(void *data, size_t length);
 int  G_DoSaveGameToBuffer(void *buf, size_t size);
+/* a state of an intermission: what the next level begins with */
+int  G_SaveBetween(void *buf, size_t size);
+void G_LoadBetween(const void *buf, size_t size, int state);
+void G_FindMapinfo(wbstartstruct_t *w);
 void G_FreeSaveBuffer(void);   /* the one kept for it */
 void G_StagedSave(int *out);   /* two words */
 void G_StagedLoad(const int *in);

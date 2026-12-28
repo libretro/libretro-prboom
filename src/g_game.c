@@ -53,6 +53,7 @@
 #include "doomstat.h"
 #include "d_net.h"
 #include "d_link.h"
+#include "heretic/in_lude.h"
 #include "f_finale.h"
 #include "m_argv.h"
 #include "m_misc.h"
@@ -1803,6 +1804,9 @@ void G_DoCompleted (void)
       }
       else
       {
+        /* MAPnn says none: the one a new game has */
+        if (wminfo.nextep < 1 && gamemode == commercial)
+          wminfo.nextep = 1;
         wminfo.nextep--;
         wminfo.next--;
       }
@@ -2347,6 +2351,7 @@ static int G_DoLoadGameFromSaveBuffer(int length)
   P_UnArchiveRNG ();    // killough 1/18/98: load RNG information
   P_UnArchiveMap ();    // killough 1/22/98: load automap information
   P_UnArchiveZDoom ();
+  P_UnArchiveFlats ();
   P_MapEnd();
   R_SmoothPlaying_Reset(NULL); // e6y
 
@@ -2519,21 +2524,26 @@ void G_SaveGameName(char *name, size_t size, int slot, dbool   demoplayback)
 //
 // Save the game state into the internal savebuffer
 //
-static int G_DoSaveGameToSaveBuffer() {
+static dbool G_StartSaveBuffer(void)
+{
+  if (!savebuffer_lent)
+  {
+    savebuffer = savebuffer_kept ? savebuffer_kept : malloc(savegamesize);
+    savebuffer_kept = NULL;
+  }
+  save_p = savebuffer;
+  return savebuffer != NULL;
+}
+
+static int G_DoSaveGameToSaveBuffer(void) {
   char name2[VERSIONSIZE];
   char *description;
   int  length, i;
 
   description = savedescription;
 
-  if (!savebuffer_lent)
-  {
-    savebuffer = savebuffer_kept ? savebuffer_kept : malloc(savegamesize);
-    savebuffer_kept = NULL;
-  }
-  if (!savebuffer)
+  if (!G_StartSaveBuffer())
     return 0;
-  save_p = savebuffer;
 
   CheckSaveGame(SAVESTRINGSIZE+VERSIONSIZE+sizeof(uint64_t));
   memcpy (save_p, description, SAVESTRINGSIZE);
@@ -2664,6 +2674,7 @@ static int G_DoSaveGameToSaveBuffer() {
   P_ArchiveRNG();    // killough 1/18/98: save RNG information
   P_ArchiveMap();    // killough 1/22/98: save automap information
   P_ArchiveZDoom();  /* scripts and thing ids (nothing where there are none) */
+  P_ArchiveFlats();
 
   *save_p++ = 0xe6;   // consistancy marker
 
@@ -2711,18 +2722,10 @@ void G_FreeSaveBuffer(void)
   savebuffer_kept = NULL;
 }
 
-/* The bytes it took, or 0 */
-int G_DoSaveGameToBuffer(void *buf, size_t size) {
+/* What `write` makes, into the buffer: the bytes it took, or 0 */
+static int G_WriteToBuffer(int (*write)(void), void *buf, size_t size)
+{
   int length, ok;
-  char description_saved[SAVEDESCLEN];
-  // If no game is loaded we can't save
-  if (thinkercap.next == NULL)
-    return false;
-
-
-  memcpy(description_saved, savedescription, SAVEDESCLEN);
-  memset(savedescription, 0, SAVEDESCLEN);
-  strcpy(savedescription, "BUFFER");
 
   /* written where it is wanted, if it can be read back from there */
   if (!((uintptr_t)buf & 15))
@@ -2730,7 +2733,7 @@ int G_DoSaveGameToBuffer(void *buf, size_t size) {
     savebuffer      = buf;
     savebuffer_lent = size;
   }
-  length = G_DoSaveGameToSaveBuffer();
+  length = write();
 
   ok = (length > 0 && (size_t) length <= size);
 
@@ -2744,9 +2747,182 @@ int G_DoSaveGameToBuffer(void *buf, size_t size) {
     savebuffer_kept = savebuffer;
   savebuffer_lent = 0;
   savebuffer = save_p = NULL;
-  memcpy(savedescription, description_saved, SAVEDESCLEN);
 
   return ok ? length : 0;
+}
+
+int G_DoSaveGameToBuffer(void *buf, size_t size) {
+  int length;
+  char description_saved[SAVEDESCLEN];
+  // If no game is loaded we can't save
+  if (thinkercap.next == NULL)
+    return false;
+
+  memcpy(description_saved, savedescription, SAVEDESCLEN);
+  memset(savedescription, 0, SAVEDESCLEN);
+  strcpy(savedescription, "BUFFER");
+
+  length = G_WriteToBuffer(G_DoSaveGameToSaveBuffer, buf, size);
+
+  memcpy(savedescription, description_saved, SAVEDESCLEN);
+
+  return length;
+}
+
+/* ---- between two levels --------------------------------------------------
+ *
+ * A state of an intermission or a text has no savegame, as there is no level.
+ * What the next one begins with is this. */
+
+#define BETWEEN_MARK  0x4e545742        /* "BWTN" */
+/* the pictures between two levels, whichever game's */
+#define PICTURE_WORDS (IN_WORDS > WI_WORDS ? IN_WORDS : WI_WORDS)
+#define BETWEEN_WORDS (16 + 6 + F_WORDS + PICTURE_WORDS)
+
+/* What it says of them, which the wbstartstruct_t does not hold in a state.
+ * What it does hold is looked up tables with. */
+void G_FindMapinfo(wbstartstruct_t *w)
+{
+  if (w->epsd < 0 || w->epsd > 98) w->epsd = 0;
+  if (w->last < 0 || w->last > 98) w->last = 0;
+  if (w->next < 0 || w->next > 98) w->next = 0;
+  if (w->pnum < 0 || w->pnum >= MAXPLAYERS) w->pnum = 0;
+  if (w->maxkills < 0) w->maxkills = 0;
+  if (w->maxitems < 0) w->maxitems = 0;
+  w->lastmapinfo = gamemapinfo;
+  w->nextmapinfo = g_nextmapname[0]
+                   ? G_LookupMapinfoByName(g_nextmapname)
+                   : G_LookupMapinfo(w->nextep + 1, w->next + 1);
+}
+
+static int G_WriteBetween(void)
+{
+  wbstartstruct_t next = wminfo;
+  int             w[BETWEEN_WORDS], i;
+
+  if (!G_StartSaveBuffer())
+    return 0;
+  memset(w, 0, sizeof(w));
+  w[0]  = BETWEEN_MARK;
+  w[1]  = BETWEEN_WORDS;
+  w[2]  = (int)sizeof(player_t);
+  w[3]  = (int)sizeof(next);
+  w[4]  = gameskill;
+  w[5]  = gameepisode;
+  w[6]  = gamemap;
+  w[7]  = secretexit;
+  w[8]  = leveltime;
+  w[9]  = totalleveltimes;
+  w[10] = totalkills;
+  w[11] = totalitems;
+  w[12] = totalsecret;
+  w[13] = usergame;
+  w[14] = 0;
+  for (i = 0; i < MAXPLAYERS; i++)
+    w[14] |= (playeringame[i] != 0) << i;
+  if (gamemapinfo && gamemapinfo->mapname)
+    strncpy((char *)&w[16], gamemapinfo->mapname, 8);
+  strncpy((char *)&w[19], g_nextmapname, 8);
+  F_Save(w + 22);
+  if (heretic)
+    IN_Save(w + 22 + F_WORDS);
+  else if (!hexen && gamestate == GS_INTERMISSION)
+    WI_SaveMore(w + 22 + F_WORDS);
+  P_SaveWords(w, BETWEEN_WORDS);
+
+  next.lastmapinfo = next.nextmapinfo = NULL;
+  CheckSaveGame(sizeof(next) + GAME_OPTION_SIZE);
+  memcpy(save_p, &next, sizeof(next));
+  save_p += sizeof(next);
+  save_p = G_WriteOptions(save_p);
+  P_ArchivePlayers();
+  CheckSaveGame(8);
+  while ((save_p - savebuffer) & 3)
+    *save_p++ = 0;
+  if (hexen)
+  {
+    P_ArchiveACS();
+    SV_ArchiveMaps();
+  }
+  else if (!raven)
+    Z_ACSArchiveWorld();
+  return (int)(save_p - savebuffer);
+}
+
+int G_SaveBetween(void *buf, size_t size)
+{
+  if (gamestate != GS_INTERMISSION && gamestate != GS_FINALE)
+    return 0;
+  return G_WriteToBuffer(G_WriteBetween, buf, size);
+}
+
+/* `state` is the gamestate_t it was taken in, and nothing changes if this is
+ * not one that can be read. */
+void G_LoadBetween(const void *buf, size_t size, int state)
+{
+  int    w[BETWEEN_WORDS], i;
+  size_t n = 0;
+  char   name[9];
+
+  if (size < sizeof(w) + sizeof(wminfo) + GAME_OPTION_SIZE)
+    return;
+  memcpy(w, buf, sizeof(w));
+  for (i = 0; i < MAXPLAYERS; i++)
+    n += w[14] >> i & 1;
+  if (w[0] != BETWEEN_MARK || w[1] != BETWEEN_WORDS
+      || w[2] != (int)sizeof(player_t) || w[3] != (int)sizeof(wminfo)
+      || size < sizeof(w) + sizeof(wminfo) + GAME_OPTION_SIZE
+                + n * sizeof(player_t))
+    return;
+  savebuffer = (uint8_t *)buf;
+  save_p     = savebuffer + sizeof(w);
+  P_SetSaveBufferEnd(savebuffer + size);
+
+  gamestate       = (gamestate_t)state;
+  gameskill       = (skill_t)w[4];
+  gameepisode     = w[5];
+  gamemap         = w[6];
+  secretexit      = w[7] != 0;
+  leveltime       = w[8];
+  totalleveltimes = w[9];
+  totalkills      = w[10];
+  totalitems      = w[11];
+  totalsecret     = w[12];
+  usergame        = w[13] != 0;
+  for (i = 0; i < MAXPLAYERS; i++)
+    playeringame[i] = w[14] >> i & 1;
+  memcpy(name, &w[16], 8);
+  name[8] = 0;
+  gamemapinfo = name[0] ? G_LookupMapinfoByName(name) : NULL;
+  if (!gamemapinfo)
+    gamemapinfo = G_LookupMapinfo(gameepisode, gamemap);
+  memcpy(g_nextmapname, &w[19], 8);
+  g_nextmapname[8] = 0;
+
+  memcpy(&wminfo, save_p, sizeof(wminfo));
+  save_p += sizeof(wminfo);
+  G_FindMapinfo(&wminfo);
+  save_p += G_ReadOptions(save_p) - save_p;
+  G_SetFastParms(fastparm || gameskill == sk_nightmare);
+  respawnmonsters = gameskill == sk_nightmare || respawnparm;
+  P_UnArchivePlayers();
+  while ((save_p - savebuffer) & 3)
+    save_p++;
+  if (hexen)
+  {
+    P_UnArchiveACS();
+    SV_UnArchiveMaps();
+  }
+  else if (!raven)
+    Z_ACSUnArchiveWorld();
+
+  if (heretic)
+    IN_Load(w + 22 + F_WORDS, &wminfo);
+  else if (!hexen && gamestate == GS_INTERMISSION)
+    WI_LoadMore(w + 22 + F_WORDS, &wminfo);
+  F_Load(w + 22);
+  P_SetSaveBufferEnd(NULL);
+  savebuffer = save_p = NULL;
 }
 
 static skill_t d_skill;

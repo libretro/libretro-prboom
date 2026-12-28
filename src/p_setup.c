@@ -771,6 +771,7 @@ static void P_LoadSectors (int lump)
   numsectors = W_LumpLength (lump) / sizeof(mapsector_t);
   sectors = Z_Calloc (numsectors,sizeof(sector_t),PU_LEVEL,0);
   data = W_CacheLumpNum (lump); // cph - wad lump handling updated
+  R_StartSyntheticFlats();
 
   for (i=0; i<numsectors; i++)
     {
@@ -813,6 +814,7 @@ static void P_LoadSectors (int lump)
     }
 
   W_UnlockLumpNum(lump); // cph - release the data
+  R_LevelSyntheticFlats();
 }
 
 /*
@@ -2786,6 +2788,7 @@ static void P_LoadUDMFSectors(void)
 
   numsectors = (int)udmf.num_sectors;
   sectors = Z_Calloc(numsectors, sizeof(sector_t), PU_LEVEL, 0);
+  R_StartSyntheticFlats();
 
   for (i = 0; i < numsectors; i++)
   {
@@ -2859,6 +2862,7 @@ static void P_LoadUDMFSectors(void)
     ss->lightceiling_absolute = (ms->flags & UDMF_SECF_LIGHTCEILINGABSOLUTE) ? 1 : 0;
 
   }
+  R_LevelSyntheticFlats();
 }
 
 /* ------------------------------------------------------------------ */

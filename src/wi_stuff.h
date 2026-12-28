@@ -86,4 +86,8 @@ WI_Save(struct wi_state *save);
 void
 WI_Load(const struct wi_state *save);
 
+#define WI_WORDS (2 + MAXPLAYERS * (5 + MAXPLAYERS) + 2 * 10)
+void WI_SaveMore(int *words);
+void WI_LoadMore(const int *words, wbstartstruct_t *wbstartstruct);
+
 #endif

@@ -495,6 +495,18 @@ ever edited in this core.
 - **What a frame leaves for the next tic is in a state too:** the
   command being put together, an artifact or a special staged. Under
   run-ahead every frame ends in a load, and what is not there is lost.
+- **Between two levels there is no savegame,** so what the next level begins
+  with comes after the rest of a state (`G_SaveBetween`): the players, the
+  map that was left and the one ahead, the options, a hub's maps, scripts'
+  world variables, and the statics of the picture shown (`WI_SaveMore`,
+  `IN_Save`, `F_Save`). No address: a `mapentry_t` is looked up again. A
+  screen is drawn whole every frame from these, and counted by tics, not by
+  drawing. `STATE_REPLAY_PLAY=4` and `5` go through one, also in a process
+  that has played nothing (`STATE_REPLAY_FROM`).
+- **A wall texture used as a flat has a number for the level only,** given
+  as the level names it (`R_StartSyntheticFlats`), and a savegame has their
+  names (`P_ArchiveFlats`). A renderer keeps its picture by
+  `R_SyntheticPicture`.
 - **`retro_serialize_size` says at load what the largest map needs.** A
   frontend makes its rewind and run-ahead buffers once, then.
 - **A load finds its level as it is.** A state is loaded into its level

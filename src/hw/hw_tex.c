@@ -251,9 +251,7 @@ static void hw_make_flat(int n)
    out = hw_scratch((unsigned)(dim * dim * 4));
    if (n >= numflats)
    {
-      if (!R_IsSyntheticFlat(n))
-         return;
-      src = R_GetSyntheticFlat(n);
+      src = R_GetSyntheticPicture(n - numflats);
    }
    else
    {

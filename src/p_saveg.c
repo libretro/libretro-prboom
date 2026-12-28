@@ -2363,6 +2363,47 @@ void P_UnArchiveZDoom(void)
   free(things);
 }
 
+/* The names of the wall textures that are used as flats, by their numbers in
+ * this level: nothing where there are none. */
+#define FLATS_MARK 'F'
+
+void P_ArchiveFlats(void)
+{
+  const char *name;
+  int         i, count = R_SyntheticFlatNames(&name, -1);
+
+  if (!count)
+    return;
+  CheckSaveGame(16 + (size_t)count * 8);
+  *save_p++ = FLATS_MARK;
+  PADSAVEOUT();
+  P_SaveWords(&count, 1);
+  for (i = 0; i < count; i++)
+  {
+    R_SyntheticFlatNames(&name, i);
+    memcpy(save_p, name, 8);
+    save_p += 8;
+  }
+}
+
+void P_UnArchiveFlats(void)
+{
+  int count;
+
+  if (!P_WordsLeft() || *save_p != FLATS_MARK)
+  {
+    R_LoadSyntheticFlats(NULL, 0);
+    return;
+  }
+  save_p++;
+  PADSAVEP();
+  count = P_LoadWord();
+  if (count < 0 || (size_t)count > P_WordsLeft() / 2)
+    return;
+  R_LoadSyntheticFlats((const char *)save_p, count);
+  save_p += (size_t)count * 8;
+}
+
 /* ---- what a savegame has no place for ------------------------------------
  *
  * and a save state does: words, after its other tables.  A thing is named

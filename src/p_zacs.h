@@ -71,6 +71,9 @@ void Z_ACSReset(void);
  * those of the savegame, in order. */
 void Z_ACSArchive(void);
 void Z_ACSUnArchive(mobj_t **things, int count);
+/* what outlives a level: world and global variables, and their arrays */
+void Z_ACSArchiveWorld(void);
+void Z_ACSUnArchiveWorld(void);
 void Z_ACSForget(void);           /* none run: a savegame without them */
 
 /* The tables of colours scripts have made; -1 and NULL for no such. */

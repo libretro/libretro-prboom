@@ -317,6 +317,39 @@ static void IN_CheckForSkip(void)
   }
 }
 
+static int oldinterstate;                /* what the last frame drew */
+static int sounds;                       /* how many figures have been heard */
+
+/* --- save states --- */
+
+void IN_Save(int *w)
+{
+  w[0]  = prevmap;      w[1]  = nextmap;
+  w[2]  = intermission; w[3]  = skipintermission; w[4] = finalintermission;
+  w[5]  = interstate;   w[6]  = intertime;        w[7] = oldintertime;
+  w[8]  = gametype;     w[9]  = cnt;
+  w[10] = hours;        w[11] = minutes;          w[12] = seconds;
+  w[13] = totalHours;   w[14] = totalMinutes;     w[15] = totalSeconds;
+  w[16] = oldinterstate; w[17] = sounds;
+}
+
+void IN_Load(const int *w, wbstartstruct_t *wbstartstruct)
+{
+  IN_InitVariables(wbstartstruct);
+  IN_InitLumps();
+  if (w[0] > 0 && w[0] < 100)
+    prevmap    = w[0];
+  if (w[1] > 0 && w[1] < 100)
+    nextmap    = w[1];
+  intermission = w[2] != 0;  skipintermission = w[3] != 0;
+  finalintermission = w[4] != 0;
+  interstate   = w[5];       intertime        = w[6];  oldintertime = w[7];
+  gametype     = (in_gametype_t)w[8];         cnt          = w[9];
+  hours        = w[10];      minutes          = w[11]; seconds      = w[12];
+  totalHours   = w[13];      totalMinutes     = w[14]; totalSeconds = w[15];
+  oldinterstate = w[16];     sounds           = w[17];
+}
+
 /* --- public entry points (called from WI_* when heretic) --- */
 
 void IN_Start(wbstartstruct_t *wbstartstruct)
@@ -395,7 +428,6 @@ void IN_Ticker(void)
 
 static void IN_DrawSingleStats(void)
 {
-  static int sounds;
   const char *prev_level_name = NameForMap(prevmap);
   int x;
 
@@ -476,43 +508,26 @@ static void IN_DrawYAH(void)
 
 void IN_Drawer(void)
 {
-  static int oldinterstate;
-
   if (!intermission)
-    return;
-  if (interstate == 3)
     return;
 
   if (oldinterstate != 2 && interstate == 2)
     S_StartSound(NULL, heretic_sfx_pstop);
   oldinterstate = interstate;
 
-  switch (interstate)
+  /* The later episodes have no map to show: the figures stay.  Every frame
+   * is drawn whole, as the last one is not there after a state is loaded. */
+  if (interstate < 1 || gameepisode > 3)
   {
-    case -1:
-    case 0:
-      IN_DrawStatBack();
-      IN_DrawSingleStats();
-      break;
-    case 1:
-      if (gameepisode < 4)
-      {
-        IN_DrawInterpic();
-        IN_DrawOldLevel();
-      }
-      break;
-    case 2:
-      if (gameepisode < 4)
-      {
-        IN_DrawInterpic();
-        IN_DrawYAH();
-      }
-      break;
-    case 3:
-      if (gameepisode < 4)
-        IN_DrawInterpic();
-      break;
-    default:
-      break;
+    IN_DrawStatBack();
+    IN_DrawSingleStats();
+  }
+  else
+  {
+    IN_DrawInterpic();
+    if (interstate == 1)
+      IN_DrawOldLevel();
+    else
+      IN_DrawYAH();
   }
 }

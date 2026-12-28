@@ -323,6 +323,22 @@ static wbstartstruct_t *const wbs = &wbs_real;
 static wbplayerstruct_t plrs_real[MAXPLAYERS];
 static wbplayerstruct_t *const plrs = plrs_real;  // wbs->plyr[]
 
+/* A line of figures each: NULL, or WI_Counts() of it */
+static int *cnt_kills;
+static int *cnt_items;
+static int *cnt_secret;
+static int *cnt_frags;
+static int  cnt_of[4][MAXPLAYERS];
+
+static int *WI_Counts(int which, int from)
+{
+  int i;
+
+  for (i = 0; i < MAXPLAYERS; i++)
+    cnt_of[which][i] = from;
+  return cnt_of[which];
+}
+
 // used for general timing
 static int    cnt;
 
@@ -396,9 +412,6 @@ static const char *exitpic, *enterpic;
 // CODE
 //
 
-static void WI_endDeathmatchStats(void);
-static void WI_endNetgameStats(void);
-#define WI_endStats WI_endNetgameStats
 
 /* ====================================================================
  * WI_levelNameLump
@@ -988,12 +1001,7 @@ static void WI_drawTime(int x, int y, int t)
 void WI_End(void)
 {
   WI_FreeBackgroundCache();
-  if (deathmatch)
-    WI_endDeathmatchStats();
-  else if (netgame)
-    WI_endNetgameStats();
-  else
-    WI_endStats();
+  cnt_kills = cnt_items = cnt_secret = cnt_frags = NULL;
 }
 
 
@@ -1207,9 +1215,8 @@ int WI_fragSum(int playernum)
 }
 
 static int          dm_state;
-// CPhipps - short, dynamically allocated
-static short int  **dm_frags;  // frags matrix
-static short int   *dm_totals;  // totals by player
+static short int    dm_frags[MAXPLAYERS][MAXPLAYERS];  /* frags matrix */
+static short int    dm_totals[MAXPLAYERS];              /* totals by player */
 
 // ====================================================================
 // WI_initDeathmatchStats
@@ -1220,11 +1227,8 @@ static short int   *dm_totals;  // totals by player
 //
 void WI_initDeathmatchStats(void)
 {
-  int   i; // looping variables
-
-  // CPhipps - allocate data structures needed
-  dm_frags  = calloc(MAXPLAYERS, sizeof(*dm_frags));
-  dm_totals = calloc(MAXPLAYERS, sizeof(*dm_totals));
+  memset(dm_frags, 0, sizeof(dm_frags));
+  memset(dm_totals, 0, sizeof(dm_totals));
 
   state = StatCount;  // We're doing stats
   acceleratestage = 0;
@@ -1232,33 +1236,7 @@ void WI_initDeathmatchStats(void)
 
   cnt_pause = TICRATE;
 
-  for (i=0 ; i<MAXPLAYERS ; i++)
-  {
-    if (playeringame[i])
-    {
-      // CPhipps - allocate frags line
-      dm_frags[i] = calloc(MAXPLAYERS, sizeof(**dm_frags)); // set all counts to zero
-
-      dm_totals[i] = 0;
-    }
-  }
   WI_initAnimatedBack(FALSE);
-}
-
-// ====================================================================
-// CPhipps - WI_endDeathmatchStats
-// Purpose: Deallocate dynamically allocated DM stats data
-// Args:    none
-// Returns: void
-//
-
-void WI_endDeathmatchStats(void)
-{
-  int i;
-  for (i=0; i<MAXPLAYERS; i++)
-    free(dm_frags[i]);
-
-  free(dm_frags); free(dm_totals);
 }
 
 // ====================================================================
@@ -1474,26 +1452,8 @@ void WI_drawDeathmatchStats(void)
 // (0, 1, 2, ..., 32766, 32767, -32768, -32767, ..., -1, 0, 1, ...)
 // Negative numbers will not be displayed.
 
-static int *cnt_kills;
-static int *cnt_items;
-static int *cnt_secret;
-static int *cnt_frags;
 static int    dofrags;
 static int    ng_state;
-
-// ====================================================================
-// CPhipps - WI_endNetgameStats
-// Purpose: Clean up coop game stats
-// Args:    none
-// Returns: void
-//
-static void WI_endNetgameStats(void)
-{
-  free(cnt_frags); cnt_frags = NULL;
-  free(cnt_secret); cnt_secret = NULL;
-  free(cnt_items); cnt_items = NULL;
-  free(cnt_kills); cnt_kills = NULL;
-}
 
 // ====================================================================
 // WI_initNetgameStats
@@ -1511,11 +1471,11 @@ void WI_initNetgameStats(void)
 
   cnt_pause = TICRATE;
 
-  // CPhipps - allocate these dynamically, blank with calloc
-  cnt_kills = calloc(MAXPLAYERS, sizeof(*cnt_kills));
-  cnt_items = calloc(MAXPLAYERS, sizeof(*cnt_items));
-  cnt_secret= calloc(MAXPLAYERS, sizeof(*cnt_secret));
-  cnt_frags = calloc(MAXPLAYERS, sizeof(*cnt_frags));
+  cnt_kills  = WI_Counts(0, 0);
+  cnt_items  = WI_Counts(1, 0);
+  cnt_secret = WI_Counts(2, 0);
+  cnt_frags  = WI_Counts(3, 0);
+  dofrags    = 0;
 
   for (i=0 ; i<MAXPLAYERS ; i++)
     if (playeringame[i])
@@ -1784,10 +1744,10 @@ void WI_initStats(void)
   acceleratestage = 0;
   sp_state = 1;
 
-  // CPhipps - allocate (awful code, I know, but saves changing it all) and initialise
-  *(cnt_kills = malloc(sizeof(*cnt_kills))) =
-  *(cnt_items = malloc(sizeof(*cnt_items))) =
-  *(cnt_secret= malloc(sizeof(*cnt_secret))) = -1;
+  cnt_kills  = WI_Counts(0, -1);
+  cnt_items  = WI_Counts(1, -1);
+  cnt_secret = WI_Counts(2, -1);
+  cnt_frags  = NULL;
   cnt_time = cnt_par = cnt_total_time = -1;
   cnt_pause = TICRATE;
 
@@ -2206,15 +2166,13 @@ void WI_Start(wbstartstruct_t* wbstartstruct)
 
 #define NULL_SERIALIZE 0x77777777
 
-static int *
-intp_unpack(uint32_t val) {
-  int *ret;
+/* the other players' stay as WI_LoadMore put them */
+static int *intp_unpack(int which, uint32_t val)
+{
   if (val == NULL_SERIALIZE)
     return NULL;
-  ret     = malloc (sizeof(int) * MAXPLAYERS);
-  memset (ret, 0 , sizeof(int) * MAXPLAYERS);
-  ret[me] = val;
-  return ret;
+  cnt_of[which][me] = (int)val;
+  return cnt_of[which];
 }
 
 static uint32_t
@@ -2224,6 +2182,8 @@ intp_pack(int *val) {
 
 void
 WI_Save(struct wi_state *save) {
+  if (heretic)
+    return;                     /* IN_Save has its own */
   save->state = state;
   save->cnt = cnt;
   save->bcnt = bcnt;
@@ -2240,12 +2200,68 @@ WI_Save(struct wi_state *save) {
   memcpy (&save->plrs, &plrs_real, sizeof(save->plrs));
   save->dofrags = dofrags;
   save->ng_state = ng_state;
+  /* addresses: found again by G_FindMapinfo */
+  save->wbs.lastmapinfo = NULL;
+  save->wbs.nextmapinfo = NULL;
   if (hexen)
     Hexen_IN_Save(save);
 }
 
+/* The rest of it, for a state of an intermission */
+void WI_SaveMore(int *w)
+{
+  int i, j;
+
+  memset(w, 0, WI_WORDS * sizeof(*w));
+  *w++ = snl_pointeron;
+  *w++ = dm_state;
+  for (i = 0; i < MAXPLAYERS; i++)
+  {
+    for (j = 0; j < 4; j++)
+      *w++ = cnt_of[j][i];
+    for (j = 0; j < MAXPLAYERS; j++)
+      *w++ = dm_frags[i][j];
+    *w++ = dm_totals[i];
+  }
+  if (gamemode != commercial && wbs->epsd >= 0 && wbs->epsd < NUMEPISODES)
+    for (i = 0; i < (int)NUMANIMS[wbs->epsd]; i++)
+    {
+      *w++ = anims[wbs->epsd][i].ctr;
+      *w++ = anims[wbs->epsd][i].nexttic;
+    }
+}
+
+/* Before WI_Load, with the map that was left put back already */
+void WI_LoadMore(const int *w, wbstartstruct_t *wbstartstruct)
+{
+  int i, j;
+
+  WI_initVariables(wbstartstruct);
+  WI_loadData();
+  snl_pointeron = *w++ != 0;
+  dm_state      = *w++;
+  for (i = 0; i < MAXPLAYERS; i++)
+  {
+    for (j = 0; j < 4; j++)
+      cnt_of[j][i] = *w++;
+    for (j = 0; j < MAXPLAYERS; j++)
+      dm_frags[i][j] = (short)*w++;
+    dm_totals[i] = (short)*w++;
+  }
+  if (gamemode != commercial && wbs->epsd >= 0 && wbs->epsd < NUMEPISODES)
+    for (i = 0; i < (int)NUMANIMS[wbs->epsd]; i++)
+    {
+      anim_t *a = &anims[wbs->epsd][i];
+      a->ctr     = w[0] >= -1 && w[0] < a->nanims ? w[0] : -1;
+      a->nexttic = w[1];
+      w += 2;
+    }
+}
+
 void
 WI_Load(const struct wi_state *save) {
+  if (heretic)
+    return;
   if (hexen)
   {
     Hexen_IN_Load(save);
@@ -2260,12 +2276,17 @@ WI_Load(const struct wi_state *save) {
   cnt_pause = save->cnt_pause;
   sp_state = save->sp_state;
   memcpy (&wbs_real, &save->wbs, sizeof(wbs_real));
+  G_FindMapinfo(&wbs_real);
+  if (!wbs->maxkills)
+    wbs->maxkills = 1;
+  if (!wbs->maxitems)
+    wbs->maxitems = 1;
   memcpy (&plrs_real, &save->plrs, sizeof(plrs_real));
   me = wbs->pnum;
-  cnt_kills = intp_unpack(save->cnt_kills);
-  cnt_items = intp_unpack(save->cnt_items);
-  cnt_secret = intp_unpack(save->cnt_secret);
-  cnt_frags = intp_unpack(save->cnt_frags);
+  cnt_kills = intp_unpack(0, save->cnt_kills);
+  cnt_items = intp_unpack(1, save->cnt_items);
+  cnt_secret = intp_unpack(2, save->cnt_secret);
+  cnt_frags = intp_unpack(3, save->cnt_frags);
   dofrags = save->dofrags;
   ng_state = save->ng_state;
 }

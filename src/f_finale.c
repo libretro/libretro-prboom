@@ -40,6 +40,7 @@
 #include "s_sound.h"
 #include "sounds.h"
 #include "d_deh.h"  // Ty 03/22/98 - externalizations
+#include "dsda_hacked.h"
 #include "f_finale.h"
 #include "heretic/f_finale.h"
 #include "hexen/f_finale.h" // CPhipps - hmm...
@@ -64,6 +65,14 @@ static const char*   finaleflat; // made static const
 // Ty 03/22/98 - ... the new s_WHATEVER extern variables are used
 // in the code below instead.
 
+int             castnum;
+int             casttics;
+state_t*        caststate;
+dbool           castdeath;
+int             castframes;
+int             castonmelee;
+dbool           castattacking;
+
 void    F_StartCast (void);
 void    F_CastTicker (void);
 dbool   F_CastResponder (event_t *ev);
@@ -74,11 +83,20 @@ extern int acceleratestage;          // accelerate intermission screens
 extern dbool   secretexit;           // whether we've entered a secret map
 static int midstage;                 // whether we're in "mid-stage"
 
+/* The text is the map's that was left: which that was */
+static int finale_of = -1;
+
+static int F_FinaleMap(void)
+{
+  return gameepisode << 16 | gamemap << 1 | (secretexit != 0);
+}
+
 /*
  * F_StartFinale
 */
 void F_StartFinale (void)
 {
+  finale_of = F_FinaleMap();
   if (heretic) { Heretic_F_StartFinale(); return; }
   if (hexen) { Hexen_F_StartFinale(); return; }
   gameaction   = ga_nothing;
@@ -200,6 +218,50 @@ void F_StartFinale (void)
 
   FinaleStage = 0;
   FinaleCount = 0;
+}
+
+/* For a save state, with the map that was left put back already.  The stage
+ * and the count are the state's own. */
+void F_Save(int *w)
+{
+  w[0] = midstage;    w[1] = acceleratestage;
+  w[2] = castnum;     w[3] = casttics;
+  w[4] = caststate ? (int)(caststate - states) : 0;
+  w[5] = castdeath;   w[6] = castframes;
+  w[7] = castonmelee; w[8] = castattacking;
+  w[9] = w[10] = w[11] = 0;
+  if (gamestate == GS_FINALE && heretic)
+    Heretic_F_Save(w + 9);
+  if (gamestate == GS_FINALE && hexen)
+    Hexen_F_Save(w + 9);
+}
+
+/* a state from before F_Save: there is at least a text, and one of the cast */
+void F_LoadNone(void)
+{
+  if (finale_of < 0)
+    F_StartFinale();
+  if (!caststate)
+    caststate = &states[0];
+}
+
+void F_Load(const int *w)
+{
+  if (gamestate == GS_FINALE)
+  {
+    if (finale_of != F_FinaleMap())
+      F_StartFinale();
+    if (heretic)
+      Heretic_F_Load(w + 9);
+    if (hexen)
+      Hexen_F_Load(w + 9);
+  }
+  midstage      = w[0];
+  acceleratestage = w[1];
+  castnum       = w[2];       casttics    = w[3];
+  caststate     = &states[w[4] >= 0 && w[4] < (int)num_states ? w[4] : 0];
+  castdeath     = w[5] != 0;  castframes  = w[6];
+  castonmelee   = w[7];       castattacking = w[8] != 0;
 }
 
 dbool   F_Responder (event_t *event)
@@ -408,13 +470,6 @@ static const castinfo_t castorder[] = { // CPhipps - static const, initialised h
   { NULL,         0}
   };
 
-int             castnum;
-int             casttics;
-state_t*        caststate;
-dbool           castdeath;
-int             castframes;
-int             castonmelee;
-dbool           castattacking;
 
 
 //

@@ -69,6 +69,7 @@ static int hw_scale_option = 1;
 #include "../src/doomstat.h"
 #include "../src/m_cheat.h"
 #include "../src/g_game.h"
+#include "../src/f_finale.h"
 #include "../src/wi_stuff.h"
 #include "../src/p_tick.h"
 #include "../src/z_zone.h"
@@ -3827,7 +3828,8 @@ struct extra_serialize {
 #define STATE_MOBJ_WORDS 6
 /* a channel's five words, then what its sound comes from: 0 nothing,
  * 1 an object (its table entry), 2 a sector, 3 a polyobject, 4 a line
- * (a switch pressed), 5 a switch coming back out */
+ * (a switch pressed), 5 a switch coming back out, 6 something in the level
+ * that has ended */
 #define STATE_CHAN_WORDS (S_CHANNEL_WORDS + 2)
 
 static void state_put(void *table, size_t entry, int word, int32_t v)
@@ -3919,8 +3921,13 @@ static void state_name_origin(void *origin, int level, int32_t *out)
    thinker_t *th;
 
    out[0] = out[1] = 0;
-   if (!origin || !level)
+   if (!origin)
       return;
+   if (!level)
+   {
+      out[0] = 6;
+      return;
+   }
    if (sectors && (char *)origin >= (char *)sectors
          && (char *)origin < (char *)(sectors + numsectors))
    {
@@ -3976,8 +3983,11 @@ static void state_name_origin(void *origin, int level, int32_t *out)
 
 static void *state_find_origin(int32_t kind, int32_t idx, int level)
 {
+   static degenmobj_t gone;
    thinker_t *th;
 
+   if (kind == 6)
+      return &gone;
    if (!level || idx < 0)
       return NULL;
    if (kind == 2 && sectors && idx < numsectors)
@@ -4189,7 +4199,9 @@ static void state_restore_classes(const void *table, size_t n)
 bool retro_serialize(void *data_, size_t size)
 {
   unsigned i;
-  struct extra_serialize *extra = data_;
+  /* written from a copy, as it is read: the state may be at any address */
+  struct extra_serialize header;
+  struct extra_serialize *extra = &header;
   size_t head = sizeof(*extra) + D_LinkStateSize(), used;
   uint32_t prevs = 0;
 
@@ -4388,7 +4400,12 @@ bool retro_serialize(void *data_, size_t size)
   }
 
   else
+  {
      used = head;
+     head += (size_t)G_SaveBetween((char *) data_ + head, size - head);
+     if (head > used)
+        used = head;
+  }
 
   /* nor is the rest what the frontend's memory held */
   memset((char *) data_ + head, 0, size - head);
@@ -4450,7 +4467,9 @@ bool retro_serialize(void *data_, size_t size)
     extra->gamekeydown[i] = gamekeydown[i];
   for (i = 0; i < MAX_BUTTON_BINDS; i++)
 	extra->old_input[i] = old_input[i];
-  WI_Save(&extra->wi_state);
+  /* what an earlier intermission left is no part of a level's */
+  if (gamestate == GS_INTERMISSION)
+     WI_Save(&extra->wi_state);
 
   extra->demo_offset = G_DemoReadOffset();
   G_DemoStateSave(extra->demo_state, extra->demo_name);
@@ -4473,10 +4492,14 @@ bool retro_serialize(void *data_, size_t size)
      if (!environ_cb(RETRO_ENVIRONMENT_GET_SAVESTATE_CONTEXT, &context)
            || context == RETRO_SAVESTATE_CONTEXT_NORMAL)
      {
+        uint32_t crc;
         extra->used = (uint32_t)used;
-        extra->crc  = encoding_crc32(0, (const uint8_t *) data_, used);
+        memcpy(data_, extra, sizeof(*extra));
+        crc = encoding_crc32(0, (const uint8_t *) data_, used);
+        extra->crc = crc;
      }
   }
+  memcpy(data_, extra, sizeof(*extra));
   return true;
 }
 
@@ -4485,6 +4508,7 @@ bool retro_unserialize(const void *data_, size_t size)
   /* read through a copy: the state may be at any address */
   struct extra_serialize header;
   const struct extra_serialize *extra = &header;
+  char *save;
   int gameless = 0;
   size_t head, prev_at = 0, order_at = 0, interp_at = 0, flash_at = 0, rest_at = 0, chan_at = 0, sound_at = 0, music_at = 0, melt_at = 0, link_at = 0;
   if (size < sizeof(header))
@@ -4558,23 +4582,23 @@ bool retro_unserialize(const void *data_, size_t size)
   }
   if (size < head)
     return false;
+  save = (char *) data_ + head;
+  if (((uintptr_t)save & 15) && (!gameless || extra->used != head))
+  {
+     if (state_aligned_size < size - head)
+     {
+        free(state_aligned);
+        state_aligned      = malloc(size - head);
+        state_aligned_size = state_aligned ? size - head : 0;
+     }
+     if (!state_aligned)
+        return false;
+     memcpy(state_aligned, save, size - head);
+     save = (char *)state_aligned;
+  }
   if (!gameless)
   {
-     char *save = (char *) data_ + head;
      int ret;
-     if ((uintptr_t)save & 15)
-     {
-        if (state_aligned_size < size - head)
-        {
-           free(state_aligned);
-           state_aligned      = malloc(size - head);
-           state_aligned_size = state_aligned ? size - head : 0;
-        }
-        if (!state_aligned)
-           return false;
-        memcpy(state_aligned, save, size - head);
-        save = (char *)state_aligned;
-     }
      ret = G_DoLoadGameFromBuffer(save, size - head);
      if (!ret)
         return false;
@@ -4700,7 +4724,14 @@ bool retro_unserialize(const void *data_, size_t size)
            P_LightningStateSky();
      }
      if (gameless)
+     {
         memcpy(&rng, extra->rng, sizeof(rng));
+        /* no length is given in one made to run ahead; it has a mark */
+        if (extra->used > head || !extra->used)
+           G_LoadBetween(save, (extra->used ? extra->used : size) - head, extra->gamestate);
+        if (extra->gamestate == GS_FINALE)
+           F_LoadNone();
+     }
      else
      {
         int words[STATE_BUTTON_WORDS], k;
@@ -4728,7 +4759,8 @@ bool retro_unserialize(const void *data_, size_t size)
      gamestate = extra->gamestate;
      FinaleStage = extra->FinaleStage;
      FinaleCount = extra->FinaleCount;
-     WI_Load(&extra->wi_state);
+     if (gamestate == GS_INTERMISSION)
+        WI_Load(&extra->wi_state);
      itemOn = extra->itemOn;
      whichSkull = extra->whichSkull;
      currentMenu = menus[extra->currentMenu];

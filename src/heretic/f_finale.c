@@ -140,6 +140,19 @@ void Heretic_F_StartFinale(void)
   S_ChangeMusic(mus_victor, true);
 }
 
+/* for a save state, the finale having been started */
+void Heretic_F_Save(int *w)
+{
+  w[0] = finalestage;
+  w[1] = finalecount;
+}
+
+void Heretic_F_Load(const int *w)
+{
+  finalestage = w[0] != 0;
+  finalecount = w[1];
+}
+
 dbool Heretic_F_Responder(event_t *event)
 {
   (void)event;
@@ -214,19 +227,15 @@ static void Heretic_F_TextWrite(void)
 /* E3 demon scroll: FINAL1 scrolls up off the top while FINAL2 scrolls in
  * from the bottom.  yval is the scroll offset in 200-space rows: the bottom
  * yval rows of FINAL2 sit at the top, and the top (200 - yval) rows of
- * FINAL1 sit below them.  The offset advances every few tics until FINAL2
+ * FINAL1 sit below them.  The offset advances every third tic until FINAL2
  * fully covers the screen. */
 static void Heretic_F_DemonScroll(void)
 {
-  static int yval        = 0;
-  static int nextscroll  = 0;
+  /* a row every third tic */
+  int yval = finalecount <= 70 ? 0 : (finalecount - 68) / 3;
 
   if (finalecount < 70)
-  {
     V_DrawRawScreen("FINAL1");
-    yval       = 0;
-    nextscroll = finalecount;
-  }
   else if (yval < 200)
   {
     /* FINAL2's bottom yval rows at the top, FINAL1's top (200 - yval)
@@ -234,11 +243,6 @@ static void Heretic_F_DemonScroll(void)
      * separate clear is needed. */
     V_DrawRawScreenSection("FINAL2", 200 - yval, 0, yval);
     V_DrawRawScreenSection("FINAL1", 0, yval, 200 - yval);
-    if (finalecount >= nextscroll)
-    {
-      yval++;
-      nextscroll = finalecount + 3;
-    }
   }
   else
     V_DrawRawScreen("FINAL2");

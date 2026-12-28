@@ -69,6 +69,8 @@ struct line_s;
 void P_NoteLineArgs(struct line_s *line);
 extern int line_args_changed;       /* on how many lines */
 void P_UnArchiveZDoom(void);
+void P_ArchiveFlats(void);
+void P_UnArchiveFlats(void);
 /* words of it; past the end of the savegame they read as 0 */
 void P_SaveWords(const void *words, size_t count);
 void P_LoadWords(void *words, size_t count);

@@ -52,5 +52,9 @@ void F_Ticker (void);
 void F_Drawer (void);
 
 void F_StartFinale (void);
+#define F_WORDS 12
+void F_Save(int *words);
+void F_Load(const int *words);
+void F_LoadNone(void);
 
 #endif

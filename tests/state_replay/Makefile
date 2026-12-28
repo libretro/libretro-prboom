@@ -33,6 +33,11 @@ AHEAD  ?= 150 1000 12300
 SPAN   ?= 304
 # by hand: before the switch is pressed, while it is in, turning about
 HAND   ?= 220 270 340
+# the exit has been pressed: the figures being counted, all there, going on
+LEAVE  ?= 290 320 400
+TEXT   ?= 320 480 510
+# the same, and in the next level
+FRESH  ?= 290 400 500 680
 TWICE  ?= 150 1000 1500 5000
 
 all: state_replay_test
@@ -64,6 +69,24 @@ check: all
 	   STATE_REPLAY_PLAY=3 \
 	   ./state_replay_test $(CORE) $(IWAD) $$p 200 $$m || exit 1; \
 	done; done
+	@# the level has ended: what the next begins with is in the state
+	@for m in sound runahead rollback; do for p in $(LEAVE); do \
+	   echo "between two levels, $$m from frame $$p"; \
+	   STATE_REPLAY_PLAY=4 \
+	   ./state_replay_test $(CORE) $(IWAD) $$p 400 $$m || exit 1; \
+	done; done
+	@for m in sound runahead rollback; do for p in $(TEXT); do \
+	   echo "a text between two levels, $$m from frame $$p"; \
+	   STATE_REPLAY_PLAY=5 \
+	   ./state_replay_test $(CORE) $(IWAD) $$p 400 $$m || exit 1; \
+	done; done
+	@for p in $(FRESH); do \
+	   echo "loaded by another process, frame $$p"; \
+	   STATE_REPLAY_PLAY=5 STATE_REPLAY_KEEP=replay_a.bin \
+	   ./state_replay_test $(CORE) $(IWAD) $$p 200 sound || exit 1; \
+	   STATE_REPLAY_PLAY=5 STATE_REPLAY_FROM=replay_a.bin \
+	   ./state_replay_test $(CORE) $(IWAD) $$p 200 sound || exit 1; \
+	done
 	@echo "a level with no start for the player"
 	@STATE_REPLAY_PLAY=2 \
 	   ./state_replay_test $(CORE) $(IWAD) 200 50 sound

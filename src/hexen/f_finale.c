@@ -71,6 +71,25 @@ void Hexen_F_StartFinale(void)
   S_ChangeMusicByName("hall", FALSE);   /* don't loop the song */
 }
 
+/* for a save state, the finale having been started */
+void Hexen_F_Save(int *w)
+{
+  w[0] = HexFinaleStage;
+  w[1] = HexFinaleCount;
+  w[2] = HexFinaleEndCount;
+}
+
+void Hexen_F_Load(const int *w)
+{
+  int stage = w[0] < 0 || w[0] > 5 ? 0 : w[0];
+
+  HexFinaleStage    = stage;
+  HexFinaleCount    = w[1];
+  HexFinaleEndCount = w[2];
+  HexFinaleText     = GetFinaleText(stage < 2 ? 0 : stage < 5 ? 1 : 2);
+  HexFinaleLumpName = stage < 2 ? "FINALE1" : stage < 4 ? "FINALE2" : "FINALE3";
+}
+
 dbool Hexen_F_Responder(event_t *event)
 {
   (void) event;

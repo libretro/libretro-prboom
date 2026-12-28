@@ -14,7 +14,10 @@
  * frames there and stops: two processes, given memory filled in two
  * ways (MALLOC_PERTURB_), must write the same file.  Nor may a state
  * need more than retro_serialize_size() said when the game was loaded:
- * that is when a frontend makes its room for them. */
+ * that is when a frontend makes its room for them.
+ * STATE_REPLAY_KEEP=<path> writes the state and what the first run gave
+ * there, and with STATE_REPLAY_FROM=<path> another process loads it from
+ * there, having played nothing, and has to play on the same. */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -113,7 +116,12 @@ static void input_poll(void) { }
  * core keeps between frames and leaves out of its state shows. */
 #define PLAY_USE  240
 #define PLAY_TURN 330
-static int playing, now;
+/* STATE_REPLAY_PLAY=4: the switch ends the level, and these go on past the
+ * intermission, into the next one, and leave that one alone.
+ * STATE_REPLAY_PLAY=5: with a text to read between the two, and a next one
+ * written here.  Both have wall textures for floors, the other way about. */
+#define PLAY_ON   330
+static int playing, leaving, now;
 static int16_t input_state(unsigned p, unsigned d, unsigned i, unsigned id)
 {
    static const struct { int at; unsigned id; } keys[] = {
@@ -129,12 +137,19 @@ static int16_t input_state(unsigned p, unsigned d, unsigned i, unsigned id)
       for (k = 0; k < sizeof(keys) / sizeof(keys[0]); k++)
          if (id == keys[k].id && now >= keys[k].at && now < keys[k].at + 3)
             return 1;
+      if (leaving && id == RETRO_DEVICE_ID_JOYPAD_Y && now >= PLAY_ON
+            && (now < PLAY_ON + 120 || (leaving == 2 && now > PLAY_ON + 210
+                  && now < PLAY_ON + 330)) && (now - PLAY_ON) % 30 < 3)
+         return 1;
    }
    else if (d == RETRO_DEVICE_ANALOG && i == RETRO_DEVICE_INDEX_ANALOG_RIGHT
          && id == RETRO_DEVICE_ID_ANALOG_X && now >= PLAY_TURN)
       return (int16_t)(((now * 7919) % 17 - 6) * 2500);
    return 0;
 }
+
+/* what the states are for, as the frontend that makes them would say */
+static int context;
 
 static bool environ_cb(unsigned cmd, void *data)
 {
@@ -152,6 +167,10 @@ static bool environ_cb(unsigned cmd, void *data)
       case RETRO_ENVIRONMENT_GET_SYSTEM_DIRECTORY:
       case RETRO_ENVIRONMENT_GET_SAVE_DIRECTORY:
          *(const char **)data = sysdir;
+         return true;
+      case RETRO_ENVIRONMENT_GET_SAVESTATE_CONTEXT:
+         if (data)
+            *(int *)data = context;
          return true;
       case RETRO_ENVIRONMENT_GET_CAN_DUPE:
          *(bool *)data = true;
@@ -298,8 +317,13 @@ static int write_room_wad(const char *path)
       "SIDEDEFS", "VERTEXES", "SEGS", "SSECTORS", "NODES", "SECTORS",
       "REJECT", "BLOCKMAP", "UMAPINFO" };
    /* what a map entry owns is to be given back with it */
-   static const char info[] =
+   static const char plain[] =
       "map E1M1 { levelname = \"Room\" bossaction = BaronOfHell, 23, 666 }\n";
+   static const char told[] =
+      "map E1M1 { levelname = \"Room\" intertext = \"The room is behind you.\", "
+      "\"Another one is ahead.\" interbackdrop = \"FLOOR4_8\" }\n";
+   const char *info = atoi(getenv("STATE_REPLAY_PLAY")) == 5 ? told : plain;
+   int m, maps = leaving == 2 ? 2 : 1;
    unsigned char things[10], lines[56], sides[120], verts[16], segs[48],
                  ssect[4], sector[26], reject[1];
    const unsigned char *data[12];
@@ -312,7 +336,7 @@ static int write_room_wad(const char *path)
    memset(sector, 0, sizeof(sector)); memset(reject, 0, sizeof(reject));
    put16(things, 128); put16(things + 2, 210); put16(things + 4, 90);
    /* STATE_REPLAY_PLAY=2: a start for the second player alone */
-   put16(things + 6, atoi(getenv("STATE_REPLAY_PLAY"))); put16(things + 8, 7);
+   put16(things + 6, leaving ? 1 : atoi(getenv("STATE_REPLAY_PLAY"))); put16(things + 8, 7);
    for (i = 0; i < 4; i++)
    {
       put16(verts + i * 4, vx[i][0]); put16(verts + i * 4 + 2, vx[i][1]);
@@ -324,11 +348,16 @@ static int write_room_wad(const char *path)
       put16(segs + i * 12, i);        put16(segs + i * 12 + 2, (i + 1) & 3);
       put16(segs + i * 12 + 4, angle[i]); put16(segs + i * 12 + 6, i);
    }
-   put16(lines + 3 * 14 + 6, 138);        /* SR: the light turned on to 255 */
+   put16(lines + 3 * 14 + 6, leaving ? 11 /* S1: the exit */
+                                     : 138 /* SR: the light turned on to 255 */);
    put16(lines + 3 * 14 + 8, 1);
    put16(ssect, 4); put16(ssect + 2, 0);
    put16(sector + 2, 128);
    memcpy(sector + 4, "FLOOR4_8", 8); memcpy(sector + 12, "CEIL3_5", 7);
+   if (maps == 2)
+   {
+      memcpy(sector + 4, "STARTAN3", 8); memcpy(sector + 12, "SW1BRN1", 7);
+   }
    put16(sector + 20, 192); put16(sector + 24, 1);
 
    memset(len, 0, sizeof(len));
@@ -337,26 +366,38 @@ static int write_room_wad(const char *path)
    data[3] = sides;  len[3] = sizeof(sides);  data[4] = verts;  len[4] = sizeof(verts);
    data[5] = segs;   len[5] = sizeof(segs);   data[6] = ssect;  len[6] = sizeof(ssect);
    data[8] = sector; len[8] = sizeof(sector); data[9] = reject; len[9] = sizeof(reject);
-   data[11] = (const unsigned char *)info; len[11] = sizeof(info) - 1;
+   data[11] = (const unsigned char *)info; len[11] = strlen(info);
    if (!(o = fopen(path, "wb")))
       return 0;
    for (i = 0; i < 12; i++)
-      off += len[i];
+      off += len[i] * (unsigned long)maps;
    fwrite("PWAD", 1, 4, o);
-   put32(o, 12);
+   put32(o, 12 * (unsigned long)maps);
    put32(o, off);
-   for (i = 0; i < 12; i++)
-      if (len[i])
-         fwrite(data[i], 1, len[i], o);
-   for (off = 12, i = 0; i < 12; off += len[i++])
+   for (m = 0; m < maps; m++)
    {
-      char name[8];
-      memset(name, 0, sizeof(name));
-      memcpy(name, names[i], strlen(names[i]));
-      put32(o, off);
-      put32(o, len[i]);
-      fwrite(name, 1, 8, o);
+      if (m)
+      {
+         memset(sector + 4, 0, 16);
+         memcpy(sector + 4, "SW1BRN1", 7); memcpy(sector + 12, "STARTAN3", 8);
+         put16(lines + 3 * 14 + 6, 0);
+      }
+      for (i = 0; i < 12; i++)
+         if (len[i])
+            fwrite(data[i], 1, len[i], o);
    }
+   for (off = 12, m = 0; m < maps; m++)
+      for (i = 0; i < 12; off += len[i++])
+      {
+         char name[8];
+         memset(name, 0, sizeof(name));
+         memcpy(name, names[i], strlen(names[i]));
+         if (!i)
+            name[3] = (char)('1' + m);
+         put32(o, off);
+         put32(o, len[i]);
+         fwrite(name, 1, 8, o);
+      }
    fclose(o);
    return 1;
 }
@@ -553,6 +594,7 @@ static int go_back(int k)
 
 int main(int argc, char **argv)
 {
+   FILE *from;
    void (*retro_set_environment)(retro_environment_t);
    void (*retro_set_video_refresh)(retro_video_refresh_t);
    void (*retro_set_audio_sample)(retro_audio_sample_t);
@@ -577,6 +619,10 @@ int main(int argc, char **argv)
    long first = -1, differ = 0;
    void *h;
    char *slash;
+
+   context = runahead ? RETRO_SAVESTATE_CONTEXT_RUNAHEAD_SAME_INSTANCE
+      : rollback ? RETRO_SAVESTATE_CONTEXT_ROLLBACK_NETPLAY
+      : RETRO_SAVESTATE_CONTEXT_NORMAL;
 
    if (argc < 3)
       return 2;
@@ -628,6 +674,9 @@ int main(int argc, char **argv)
       }
       if (getenv("STATE_REPLAY_PLAY"))
       {
+         leaving = atoi(getenv("STATE_REPLAY_PLAY")) - 3;
+         if (leaving < 0)
+            leaving = 0;
          if (!(atoi(getenv("STATE_REPLAY_PLAY")) == 3 ? write_zdoom_wad("replay_room.wad")
                                                       : write_room_wad("replay_room.wad")))
             return 2;
@@ -666,7 +715,8 @@ int main(int argc, char **argv)
    }
 
    size_loaded = retro_serialize_size();
-   for (f = 0; f < warm; f++, now++)
+   from = getenv("STATE_REPLAY_FROM") ? fopen(getenv("STATE_REPLAY_FROM"), "rb") : NULL;
+   for (f = 0; f < (from ? 5 : warm); f++, now++)
       retro_run();
    size = retro_serialize_size();
    s1 = (unsigned char *)calloc(1, size);
@@ -683,7 +733,19 @@ int main(int argc, char **argv)
       free(s1); free(s2);
       return 0;
    }
-   for (pass = 0; pass < 2; pass++)
+   if (getenv("STATE_REPLAY_FROM"))
+   {
+      if (!from || fread(s1, 1, size, from) != size
+            || fread(vhash[0], sizeof(vhash[0]), 1, from) != 1
+            || fread(ahash[0], sizeof(ahash[0]), 1, from) != 1
+            || fread(shash[0], sizeof(shash[0]), 1, from) != 1)
+      {
+         printf("FAIL: read\n");
+         return 2;
+      }
+      fclose(from);
+   }
+   for (pass = from ? 1 : 0; pass < 2; pass++)
    {
       /* "runahead": the plain run starts from a load too, and one from
        * as far on as the other run's, so that the two differ by the
@@ -706,6 +768,16 @@ int main(int argc, char **argv)
       {
          if (!retro_unserialize(s1, size)) { printf("FAIL: load state\n"); return 2; }
          if (!retro_serialize(s2, size)) { printf("FAIL: save after load\n"); return 2; }
+         /* a buffer may be at any address, and hold anything */
+         {
+            unsigned char *odd = (unsigned char *)malloc(size + 1);
+            int same;
+            memset(odd, 0x5A, size + 1);
+            same = retro_serialize(odd + 1, size) && !memcmp(odd + 1, s2, size)
+               && retro_unserialize(odd + 1, size);
+            free(odd);
+            if (!same) { printf("FAIL: at an odd address\n"); return 2; }
+         }
       }
       if (getenv("STATE_REPLAY_AUDIO"))
       {
@@ -788,6 +860,19 @@ int main(int argc, char **argv)
                   }
          }
       }
+   }
+   if (getenv("STATE_REPLAY_KEEP"))
+   {
+      FILE *o = fopen(getenv("STATE_REPLAY_KEEP"), "wb");
+      if (!o || fwrite(s1, 1, size, o) != size
+            || fwrite(vhash[0], sizeof(vhash[0]), 1, o) != 1
+            || fwrite(ahash[0], sizeof(ahash[0]), 1, o) != 1
+            || fwrite(shash[0], sizeof(shash[0]), 1, o) != 1)
+      {
+         printf("FAIL: write\n");
+         return 2;
+      }
+      fclose(o);
    }
    for (i = 0; i < size; i++)
       if (s1[i] != s2[i])

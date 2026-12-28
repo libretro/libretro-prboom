@@ -2862,7 +2862,7 @@ void P_UpdateSpecials (void)
 void P_SpawnSpecials (void)
 {
   sector_t*   sector;
-  int         i;
+  int         i, n;
   int         episode;
 
   episode = 1;
@@ -3020,7 +3020,7 @@ void P_SpawnSpecials (void)
 
   P_SpawnPushers();   // phares 3/20/98: New pusher model using linedefs
 
-  for (i=0; i<numlines; i++)
+  EACH_SPECIAL_LINE(n, i)
     switch (lines[i].special)
     {
       int s, sec;
@@ -3084,7 +3084,7 @@ void P_SpawnSpecials (void)
      * level load; arg0 zero means the line itself, otherwise the lines
      * carrying that Line_SetIdentification id.  The blend is the renderer's
      * 50/50 regardless of amount. */
-    for (i = 0; i < numlines; i++)
+    EACH_SPECIAL_LINE(n, i)
       if (lines[i].special == 208)
       {
         if (!lines[i].args[0])
@@ -3282,11 +3282,11 @@ static void Add_WallScroller(fixed_t dx, fixed_t dy, const line_t *l,
 // Initialize the scrollers
 static void P_SpawnScrollers(void)
 {
-  int i;
-  line_t *l = lines;
+  int i, n;
 
-  for (i=0;i<numlines;i++,l++)
+  EACH_SPECIAL_LINE(n, i)
     {
+      line_t *l = &lines[i];
       fixed_t dx = l->dx >> SCROLL_SHIFT;  // direction and speed of scrolling
       fixed_t dy = l->dy >> SCROLL_SHIFT;
       int control = -1, accel = 0;         // no control sector or acceleration
@@ -3512,8 +3512,8 @@ void T_Friction(friction_t *f)
 
 static void P_SpawnFriction(void)
 {
-  int i;
-  line_t *l = lines;
+  int i, n;
+  line_t *l;
 
   // killough 8/28/98: initialize all sectors to normal friction first
   for (i = 0; i < numsectors; i++)
@@ -3522,8 +3522,8 @@ static void P_SpawnFriction(void)
       sectors[i].movefactor = ORIG_FRICTION_FACTOR;
     }
 
-  for (i = 0 ; i < numlines ; i++,l++)
-    if (l->special == 223)
+  EACH_SPECIAL_LINE(n, i)
+    if ((l = &lines[i])->special == 223)
       {
         int length = P_AproxDistance(l->dx,l->dy)>>FRACBITS;
         int friction = (0x1EB8*length)/0x80 + 0xD000;
@@ -3867,13 +3867,13 @@ mobj_t* P_GetPushThing(int s)
 
 static void P_SpawnPushers(void)
 {
-    int i;
-    line_t *l = lines;
+    int i, n;
+    line_t *l;
     register int s;
     mobj_t* thing;
 
-    for (i = 0 ; i < numlines ; i++,l++)
-        switch(l->special)
+    EACH_SPECIAL_LINE(n, i)
+        switch((l = &lines[i])->special)
             {
           case 224: // wind
             for (s = -1; (s = P_FindSectorFromLineTag(l,s)) >= 0 ; )

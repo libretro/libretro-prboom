@@ -11,6 +11,7 @@
 #include <string.h>
 #include <stdio.h>
 
+#include "p_saveg.h"
 #include "doomtype.h"
 #include "doomstat.h"
 #include "hexen/p_mapinfo.h"
@@ -931,7 +932,7 @@ static int CmdSetLineSpecial(void)
     line->args[2] = (unsigned char) arg3;
     line->args[3] = (unsigned char) arg4;
     line->args[4] = (unsigned char) arg5;
-    line->args_changed = 1;
+    P_NoteLineArgs(line);
   }
   return SCRIPT_CONTINUE;
 }

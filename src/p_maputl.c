@@ -355,11 +355,117 @@ void P_UnsetThingPosition (mobj_t *thing)
 //
 // killough 5/3/98: reformatted, cleaned up
 
-void P_SetThingPosition(mobj_t *thing)
-{                                                      // link into subsector
-  subsector_t *ss = thing->subsector =
-    found_subsector && found_x == thing->x && found_y == thing->y ?
-    found_subsector : R_PointInSubsector(thing->x, thing->y);
+/* Where a thing of the last state that was loaded was, and what was found out
+ * of it: loads come one after another, and most things are where they were.
+ * The table is of one map (P_ForgetPlaces), and in the things' order. */
+typedef struct
+{
+  fixed_t x, y, radius;
+  int     subsector;
+  int     sector;             /* the first of its own in the list, or -1 */
+  int     sectors;
+} place_t;
+
+typedef struct
+{
+  place_t *place;
+  int     *sector;
+  int      count, room;
+  int      sectors, sector_room;
+} places_t;
+
+static places_t places[2];          /* of the last load, and of this one */
+static int      places_at;          /* how far the last one is read */
+
+void P_ForgetPlaces(void)
+{
+  int i;
+
+  for (i = 0; i < 2; i++)
+  {
+    free(places[i].place);
+    free(places[i].sector);
+  }
+  memset(places, 0, sizeof(places));
+}
+
+void P_StartPlaces(int count)
+{
+  places_t was = places[0];
+
+  places[0] = places[1];
+  places[1] = was;
+  places[1].count = places[1].sectors = 0;
+  places_at = 0;
+  if (count > places[1].room)
+  {
+    place_t *grown = realloc(places[1].place, count * sizeof(*grown));
+    if (!grown)
+      return;
+    places[1].place = grown;
+    places[1].room  = count;
+  }
+}
+
+/* A few may have gone since, and new ones come at the end. */
+static const place_t *P_LastPlace(const mobj_t *thing)
+{
+  int i;
+
+  for (i = places_at; i < places[0].count && i < places_at + 8; i++)
+    if (places[0].place[i].x == thing->x && places[0].place[i].y == thing->y
+        && places[0].place[i].radius == thing->radius)
+    {
+      places_at = i + 1;
+      return &places[0].place[i];
+    }
+  places_at++;
+  return NULL;
+}
+
+static void P_NotePlace(const mobj_t *thing)
+{
+  places_t   *now = &places[1];
+  place_t    *place;
+  msecnode_t *node;
+
+  if (now->count >= now->room)
+    return;
+  place            = &now->place[now->count++];
+  place->x         = thing->x;
+  place->y         = thing->y;
+  place->radius    = thing->radius;
+  place->subsector = (int)(thing->subsector - subsectors);
+  place->sector    = -1;
+  place->sectors   = 0;
+  /* a polyobject's lines are not always where they were */
+  if ((thing->flags & MF_NOSECTOR) || (map_format.polyobjs && po_NumPolyobjs))
+    return;
+  place->sector    = now->sectors;
+  for (node = thing->touching_sectorlist; node; node = node->m_tnext)
+  {
+    if (now->sectors == now->sector_room)
+    {
+      int  room  = now->sector_room ? now->sector_room * 2 : 1024;
+      int *grown = realloc(now->sector, room * sizeof(*grown));
+      if (!grown)
+      {
+        now->sectors  = place->sector;
+        place->sector = -1;
+        return;
+      }
+      now->sector      = grown;
+      now->sector_room = room;
+    }
+    now->sector[now->sectors++] = (int)(node->m_sector - sectors);
+    place->sectors++;
+  }
+}
+
+static void P_LinkThing(mobj_t *thing, const place_t *place)
+{
+  subsector_t *ss = thing->subsector;
+
   if (!(thing->flags & MF_NOSECTOR))
     {
       // invisible things don't go into the sector links
@@ -387,7 +493,16 @@ void P_SetThingPosition(mobj_t *thing)
       // at sector_t->touching_thinglist) are broken. When a node is
       // added, new sector links are created.
 
-      P_CreateSecNodeList(thing,thing->x,thing->y);
+      if (place && place->sector >= 0 && !sector_list)
+        {
+          /* the head of the list is the last that was found */
+          int i;
+          for (i = place->sectors - 1; i >= 0; i--)
+            sector_list = P_AddSecnode(&sectors[places[0].sector[place->sector + i]],
+                                       thing, sector_list);
+        }
+      else
+        P_CreateSecNodeList(thing,thing->x,thing->y);
       thing->touching_sectorlist = sector_list; // Attach to Thing's mobj_t
       sector_list = NULL; // clear for next time
     }
@@ -413,6 +528,29 @@ void P_SetThingPosition(mobj_t *thing)
       else        // thing is off the map
         thing->bnext = NULL, thing->bprev = NULL;
     }
+}
+
+void P_SetThingPosition(mobj_t *thing)
+{                                                      // link into subsector
+  thing->subsector =
+    found_subsector && found_x == thing->x && found_y == thing->y ?
+    found_subsector : R_PointInSubsector(thing->x, thing->y);
+  P_LinkThing(thing, NULL);
+}
+
+/* the next thing of a state */
+void P_PlaceThing(mobj_t *thing)
+{
+  const place_t *place = P_LastPlace(thing);
+
+  if (!place)
+    P_SetThingPosition(thing);
+  else
+  {
+    thing->subsector = &subsectors[place->subsector];
+    P_LinkThing(thing, place);
+  }
+  P_NotePlace(thing);
 }
 
 //

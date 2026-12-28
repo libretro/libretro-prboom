@@ -327,7 +327,7 @@ static void UnarchiveWorld(void)
     {
       int arg = SV_ReadLong();
       if (arg != li->args[j])
-        li->args_changed = 1;
+        P_NoteLineArgs(li);
       li->args[j] = arg;
     }
     for (j = 0; j < 2; j++)

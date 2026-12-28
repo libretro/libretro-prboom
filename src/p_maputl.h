@@ -77,6 +77,11 @@ void    P_LineOpening (const line_t *linedef);
 void    P_LineOpeningAt(const line_t *linedef, fixed_t x, fixed_t y);
 void    P_UnsetThingPosition(mobj_t *thing);
 void    P_SetThingPosition(mobj_t *thing);
+/* The things of a state, `count` at most: where they were is remembered for
+ * the next, until the map is another. */
+void    P_StartPlaces(int count);
+void    P_PlaceThing(mobj_t *thing);
+void    P_ForgetPlaces(void);
 dbool P_BlockLinesIterator (int x, int y, dbool func(line_t *));
 dbool P_BlockThingsIterator(int x, int y, dbool func(mobj_t *));
 dbool P_PathTraverse(fixed_t x1, fixed_t y1, fixed_t x2, fixed_t y2,

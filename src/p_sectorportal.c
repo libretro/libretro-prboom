@@ -6,6 +6,7 @@
 #include "r_main.h"
 #include "lprintf.h"
 #include "p_sectorportal.h"
+#include "hexen/p_spec_hexen.h"
 #include "map_format.h"
 
 secportal_t *floorportals   = NULL;
@@ -84,6 +85,15 @@ void P_AddStackPoint(int upper, int tid, fixed_t x, fixed_t y, int alpha)
 }
 
 
+/* The next sector after s a portal line is for: those of the tag, or with
+ * none its own.  -1 is before the first, and after the last. */
+static int P_NextTarget(const line_t *ln, int tag, int s)
+{
+  if (tag)
+    return P_FindSectorFromTag(tag, s);
+  return s < 0 && ln->frontsector ? (int)(ln->frontsector - sectors) : -1;
+}
+
 /* ---------------------------------------------------------------------------
  * Sector_SetPortal (line special 57), type 0: normal view portal
  *
@@ -102,24 +112,33 @@ void P_AddStackPoint(int upper, int tid, fixed_t x, fixed_t y, int alpha)
 
 static void P_SpawnLinePortals(int *pairs)
 {
-  int i, first = -1;                     /* of the lines with this special */
-  for (i = 0; i < numlines; i++)
+  int i, n, count = 0;
+  int *with = NULL;                      /* the lines with this special */
+
+  EACH_SPECIAL_LINE(n, i)
+    count += lines[i].special == 57;
+  if (!count || !(with = malloc(count * sizeof(*with))))
+    return;
+  count = 0;
+  EACH_SPECIAL_LINE(n, i)
+    if (lines[i].special == 57)
+      with[count++] = i;
+
+  for (n = 0; n < count; n++)
   {
-    const line_t *seen = &lines[i];
+    const line_t *seen = &lines[with[n]];
     const line_t *view = NULL;
     fixed_t dx, dy, dz;
     int plane, alpha, tag, j, s;
 
-    if (seen->special == 57 && first < 0)
-      first = i;
-    if (seen->special != 57 || seen->args[1] != 0 || seen->args[3] != 0)
+    if (seen->args[1] != 0 || seen->args[3] != 0)
       continue;                          /* not a "seen" view-portal line */
 
     /* its partner: same tag/type/plane, misc = 1 */
-    for (j = first; j < numlines; j++)
+    for (j = 0; j < count; j++)
     {
-      const line_t *ln = &lines[j];
-      if (j == i || ln->special != 57)
+      const line_t *ln = &lines[with[j]];
+      if (j == n)
         continue;
       if (ln->args[0] == seen->args[0] && ln->args[1] == 0 &&
           ln->args[2] == seen->args[2] && ln->args[3] == 1)
@@ -143,13 +162,10 @@ static void P_SpawnLinePortals(int *pairs)
     dy = view->v1->y - seen->v1->y;
 
     /* Sector search by the special's own tag argument (Hexen lines keep the
-     * editor id separate from args[0]), scanned directly: the tag hash
-     * lists are not built until P_SpawnSpecials, which runs after this. */
-    for (s = 0; s < numsectors; s++)
+     * editor id separate from args[0]). */
+    for (s = -1; (s = P_NextTarget(seen, tag, s)) >= 0; )
     {
-      sector_t *sec = &sectors[s];
-      if (tag ? sec->tag != tag : sec != seen->frontsector)
-        continue;
+      const sector_t *sec = &sectors[s];
       if (plane == 0 || plane == 2)      /* floor window: looking down, the
                                           * seen floor meets the viewed
                                           * sector's ceiling */
@@ -176,6 +192,7 @@ static void P_SpawnLinePortals(int *pairs)
       }
     }
   }
+  free(with);
 }
 
 
@@ -191,8 +208,8 @@ static void P_SpawnLinePortals(int *pairs)
  * which is the one thing the descriptor has to carry differently. */
 static void P_SpawnSkyboxPortals(int *pairs)
 {
-  int i;
-  for (i = 0; i < numlines; i++)
+  int i, n;
+  EACH_SPECIAL_LINE(n, i)
   {
     const line_t *ln = &lines[i];
     const skycam_t *cam = NULL;
@@ -217,10 +234,8 @@ static void P_SpawnSkyboxPortals(int *pairs)
     if (alpha >= 255)
       continue;
 
-    for (s = 0; s < numsectors; s++)
+    for (s = -1; (s = P_NextTarget(ln, tag, s)) >= 0; )
     {
-      if (tag ? sectors[s].tag != tag : &sectors[s] != ln->frontsector)
-        continue;
       if (s == fsec)
         continue;                        /* the skybox never looks at itself */
       if (plane == 0 || plane == 2)
@@ -288,12 +303,12 @@ static void P_TranslateEternityPortalLines(void)
     { 346, 0, 1, 0 },   /* Portal_AnchorLine      (alt) */
     { 347, 0, 0, 0 }    /* Portal_AnchorLineFloor (alt) */
   };
-  int i, k, n = (int)(sizeof(conv) / sizeof(conv[0]));
+  int i, k, at, n = (int)(sizeof(conv) / sizeof(conv[0]));
 
   if (map_format.hexen)
     return;                              /* args come from the map already */
 
-  for (i = 0; i < numlines; i++)
+  EACH_SPECIAL_LINE(at, i)
   {
     line_t *ln = &lines[i];
     if (ln->special < 283 || ln->special > 347)
@@ -323,8 +338,8 @@ static void P_TranslateEternityPortalLines(void)
  * identical from anywhere in the level. */
 static void P_SpawnHorizonPortals(int *pairs)
 {
-  int i;
-  for (i = 0; i < numlines; i++)
+  int i, n;
+  EACH_SPECIAL_LINE(n, i)
   {
     const line_t *ln = &lines[i];
     int tag, plane, alpha, s, fsec, fixedplane;
@@ -342,10 +357,8 @@ static void P_SpawnHorizonPortals(int *pairs)
     if (alpha >= 255)
       continue;
 
-    for (s = 0; s < numsectors; s++)
+    for (s = -1; (s = P_NextTarget(ln, tag, s)) >= 0; )
     {
-      if (tag ? sectors[s].tag != tag : &sectors[s] != ln->frontsector)
-        continue;
       if (s == fsec)
         continue;
       if (plane == 0 || plane == 2)
@@ -382,8 +395,8 @@ static void P_SpawnHorizonPortals(int *pairs)
  * Runs after the view-portal pass so the descriptors it copies exist. */
 static void P_CopyLinePortals(int *pairs)
 {
-  int i;
-  for (i = 0; i < numlines; i++)
+  int i, n;
+  EACH_SPECIAL_LINE(n, i)
   {
     const line_t *ln = &lines[i];
     const secportal_t *srcf = NULL, *srcc = NULL;
@@ -398,10 +411,8 @@ static void P_CopyLinePortals(int *pairs)
 
     /* the portal being copied: the first tagged sector that carries one on
      * a plane this copy wants */
-    for (s = 0; s < numsectors; s++)
+    for (s = -1; (s = P_FindSectorFromTag(srctag, s)) >= 0; )
     {
-      if (sectors[s].tag != srctag)
-        continue;
       if (!srcf && (plane == 0 || plane == 2 || plane == 3) &&
           floorportals[s].active)
         srcf = &floorportals[s];
@@ -412,12 +423,10 @@ static void P_CopyLinePortals(int *pairs)
     if (!srcf && !srcc)
       continue;                          /* nothing to copy */
 
-    for (s = 0; s < numsectors; s++)
+    for (s = -1; (s = P_NextTarget(ln, tag, s)) >= 0; )
     {
       /* a sector may not copy onto itself, and the source sectors keep
        * their own descriptors */
-      if (tag ? sectors[s].tag != tag : &sectors[s] != ln->frontsector)
-        continue;
       if (sectors[s].tag == srctag)
         continue;
       if (srcf && !floorportals[s].active)

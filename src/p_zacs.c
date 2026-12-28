@@ -4378,7 +4378,7 @@ static void T_ZACSThinker(zacs_inst_t *inst)
           lines[i].args[0] = a1; lines[i].args[1] = a2;
           lines[i].args[2] = a3; lines[i].args[3] = a4;
           lines[i].args[4] = a5;
-          lines[i].args_changed = 1;
+          P_NoteLineArgs(&lines[i]);
         }
       break;
     }

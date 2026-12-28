@@ -44,6 +44,7 @@
 #include "p_tick.h"
 #include "p_spec.h"
 #include "map_format.h"
+#include "p_setup.h"
 #include "u_decorate.h"
 #include "u_zsecact.h"
 #include "dsda_hacked.h"
@@ -2267,6 +2268,7 @@ void P_SpawnMapThing (const mapthing_t* mthing)
   int options = mthing->options; /* cph 2001/07/07 - make writable copy */
   short thingtype = mthing->type;
   int iden_num = 0;
+  int is_friend;
 
   // killough 2/26/98: Ignore type-0 things as NOPs
   // phares 5/14/98: Ignore Player 5-8 starts (for now)
@@ -2620,6 +2622,26 @@ void P_SpawnMapThing (const mapthing_t* mthing)
   if (nomonsters && (mobjinfo[i].flags & MF_ISMONSTER))
     return;
 
+  is_friend = mbf_features &&
+    (map_format.hexen ? (map_format.zdoom && (options & MTF_ZDOOM_FRIENDLY))
+                      : (options & MTF_FRIEND));
+
+  /* The things of a state take the place of these: they are only counted. */
+  if (p_loading_state)
+  {
+    uint64_t flags = mobjinfo[i].flags;
+
+    if (!mbf_features)
+      flags &= ~(uint64_t)MF_FRIEND;
+    else if (is_friend || i == MT_PLAYER)
+      flags |= MF_FRIEND;
+    if (!((flags ^ MF_COUNTKILL) & (MF_FRIEND | MF_COUNTKILL)))
+      totalkills++;
+    if (flags & MF_COUNTITEM)
+      totalitems++;
+    return;
+  }
+
   // spawn it
 
   x = mthing->x * FRACUNIT;
@@ -2671,11 +2693,7 @@ void P_SpawnMapThing (const mapthing_t* mthing)
    * spawned MBF-friendly, allied with the player and excluded from the
    * kill count, and the friendly look path acquired the player sight-free
    * at spawn.  ZDoom's hexen-format friendly bit is 0x2000. */
-  if (!(mobj->flags & MF_FRIEND) &&
-      (map_format.hexen ? (map_format.zdoom &&
-                           (options & MTF_ZDOOM_FRIENDLY))
-                        : (options & MTF_FRIEND)) &&
-      mbf_features)
+  if (!(mobj->flags & MF_FRIEND) && is_friend)
   {
     mobj->flags |= MF_FRIEND;            // killough 10/98:
     P_UpdateThinker(&mobj->thinker);     // transfer friendliness flag

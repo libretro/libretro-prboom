@@ -37,6 +37,7 @@
 #include "p_spec.h"
 #include "p_tick.h"
 #include "p_saveg.h"
+#include "p_setup.h"
 #include "p_user.h"
 #include "p_map.h"
 #include "hu_stuff.h"
@@ -180,17 +181,9 @@ void P_ArchiveWorld (void)
   // killough 10/98: adjust size for changes below
   size_t size =
     (sizeof(short)*5 + sizeof sec->floorheight + sizeof sec->ceilingheight)
-    * numsectors + sizeof(short)*3*numlines + 4;
-
-  for (i=0; i<numlines; i++)
-    {
-      if (lines[i].sidenum[0] != NO_INDEX)
-        size +=
-    sizeof(short)*3 + sizeof si->textureoffset + sizeof si->rowoffset;
-      if (lines[i].sidenum[1] != NO_INDEX)
-  size +=
-    sizeof(short)*3 + sizeof si->textureoffset + sizeof si->rowoffset;
-    }
+    * numsectors + sizeof(short)*3*numlines + 4
+    + (sizeof(short)*3 + sizeof si->textureoffset + sizeof si->rowoffset)
+      * numlinesides;
 
   CheckSaveGame(size); // killough
 
@@ -704,6 +697,7 @@ void P_UnArchiveThinkers (void)
   }
 
   // read in saved thinkers
+  P_StartPlaces((int)size);
   for (size = 1; *save_p++ == tc_mobj; size++)    // killough 2/14/98
     {
       mobj_t *mobj = Z_Malloc(sizeof(mobj_t), PU_LEVEL, NULL);
@@ -770,7 +764,7 @@ void P_UnArchiveThinkers (void)
       mobj->PrevY = mobj->y;
       mobj->PrevZ = mobj->z;
 
-      P_SetThingPosition (mobj);
+      P_PlaceThing (mobj);
       mobj->info = &mobjinfo[mobj->type];
 
       // killough 2/28/98:
@@ -2189,18 +2183,17 @@ static int P_ZDoomThing(const mobj_t *mo, int *w)
 }
 
 /* lines a script gave other arguments: Hexen's do as well */
-static int P_LineArgsChanged(void)
-{
-  int i, count = 0;
+int line_args_changed;
 
-  for (i = 0; i < numlines; i++)
-    count += lines[i].args_changed;
-  return count;
+void P_NoteLineArgs(line_t *line)
+{
+  line_args_changed += !line->args_changed;
+  line->args_changed = 1;
 }
 
-static void P_ArchiveLineArgs(int count)
+static void P_ArchiveLineArgs(void)
 {
-  int i;
+  int i, count = line_args_changed;
 
   P_SaveWords(&count, 1);
   for (i = 0; i < numlines && count; i++)
@@ -2208,6 +2201,7 @@ static void P_ArchiveLineArgs(int count)
     {
       P_SaveWords(&i, 1);
       P_SaveWords(lines[i].args, 5);
+      count--;
     }
 }
 
@@ -2221,7 +2215,7 @@ static void P_UnArchiveLineArgs(void)
     if (w[0] >= 0 && w[0] < numlines)
     {
       memcpy(lines[w[0]].args, w + 1, 5 * sizeof(int));
-      lines[w[0]].args_changed = 1;
+      P_NoteLineArgs(&lines[w[0]]);
     }
   }
 }
@@ -2231,12 +2225,12 @@ void P_ArchiveZDoom(void)
   thinker_t *th;
   int        w[ZDOOM_THING], i, count = 0, any;
 
-  if (hexen && (count = P_LineArgsChanged()) > 0)
+  if (hexen && line_args_changed)
   {
     CheckSaveGame(8);
     *save_p++ = ZDOOM_MARK;
     PADSAVEOUT();
-    P_ArchiveLineArgs(count);
+    P_ArchiveLineArgs();
   }
   if (raven)
     return;
@@ -2278,7 +2272,7 @@ void P_ArchiveZDoom(void)
     P_SaveWords(&any, 1);
   }
 
-  P_ArchiveLineArgs(P_LineArgsChanged());
+  P_ArchiveLineArgs();
   P_SaveWords(&skytexture, 1);
 
   count = map_format.polyobjs ? po_NumPolyobjs : 0;

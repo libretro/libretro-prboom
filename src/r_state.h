@@ -82,6 +82,13 @@ extern int              numnodes;
 extern node_t           *nodes;
 
 extern int              numlines;
+
+/* The lines the map gives a special, in order: what looks for some as the
+ * level begins has no need of the rest.  n goes through them, i is the line. */
+extern int              *speciallines;
+extern int              numspeciallines;
+#define EACH_SPECIAL_LINE(n, i) \
+  for (n = 0; n < numspeciallines && (i = speciallines[n], 1); n++)
 extern line_t           *lines;
 
 extern int              numsides;

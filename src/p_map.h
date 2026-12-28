@@ -89,6 +89,7 @@ dbool P_ChangeSector(sector_t* sector,dbool crunch);
 dbool P_CheckSector(sector_t *sector, dbool crunch);
 void    P_DelSeclist(msecnode_t*);                          // phares 3/16/98
 void    P_CreateSecNodeList(mobj_t*,fixed_t,fixed_t);       // phares 3/14/98
+msecnode_t *P_AddSecnode(sector_t *s, mobj_t *thing, msecnode_t *nextnode);
 dbool Check_Sides(mobj_t *, int, int);                    // phares
 
 int     P_GetMoveFactor(mobj_t *mo, int *friction);         // killough 8/28/98

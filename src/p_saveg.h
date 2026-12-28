@@ -34,6 +34,9 @@
 #ifndef __P_SAVEG__
 #define __P_SAVEG__
 
+#include <stddef.h>
+#include <stdint.h>
+
 /* Persistent storage/archiving.
  * These are the load / save game routines. */
 void P_ArchivePlayers(void);
@@ -61,6 +64,10 @@ int P_UnArchiveSpecials(void);
 /* what a ZDoom map adds: scripts, thing ids, polyobjects.  Nothing is
  * written where there is none, and a savegame from before reads the same. */
 void P_ArchiveZDoom(void);
+/* a script gave the line other arguments than the map's */
+struct line_s;
+void P_NoteLineArgs(struct line_s *line);
+extern int line_args_changed;       /* on how many lines */
 void P_UnArchiveZDoom(void);
 /* words of it; past the end of the savegame they read as 0 */
 void P_SaveWords(const void *words, size_t count);

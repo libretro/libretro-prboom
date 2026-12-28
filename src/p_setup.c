@@ -36,6 +36,7 @@
 #include <stdarg.h>
 #include <ctype.h>
 
+#include "p_saveg.h"
 #include "config.h"
 #include "doomstat.h"
 #include "hexen/sn_sonix.h"
@@ -3173,7 +3174,29 @@ static void P_DropMap(void)
   free(kept.copy);
   memset(&kept, 0, sizeof(kept));
   PO_DropMap();
+  P_ForgetPlaces();
   Z_FreeTags(PU_MAP, PU_MAP);
+}
+
+int *speciallines;
+int  numspeciallines;
+int  numlinesides;
+
+static void P_ListSpecialLines(void)
+{
+  int i, n = 0;
+
+  numlinesides = 0;
+  for (i = 0; i < numlines; i++)
+  {
+    n            += lines[i].special != 0;
+    numlinesides += (lines[i].sidenum[0] != NO_INDEX) + (lines[i].sidenum[1] != NO_INDEX);
+  }
+  speciallines    = Z_Malloc((n + 1) * sizeof(*speciallines), PU_LEVEL, 0);
+  numspeciallines = n;
+  for (i = n = 0; i < numlines; i++)
+    if (lines[i].special)
+      speciallines[n++] = i;
 }
 
 /* Once the lumps are read, and before anything is spawned.  The things of a
@@ -3266,6 +3289,7 @@ void P_SetupLevel(int episode, int map, int playermask, skill_t skill)
 
    /* a new level invalidates any ACS view camera from the previous one */
    zacs_view_camera = NULL;
+   line_args_changed = 0;
    skyview.active = 0;   /* and any 3D skybox (SkyViewpoint) from the previous map */
 
    /* Select the per-game map format before any linedefs/specials are
@@ -3573,6 +3597,7 @@ void P_SetupLevel(int episode, int map, int playermask, skill_t skill)
 
    P_InitSight();
    P_InitTagLists();
+   P_ListSpecialLines();
 
    if (p_loading_state)
       P_KeepMap();

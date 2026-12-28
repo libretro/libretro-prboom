@@ -140,9 +140,9 @@ static void P_AlignPlane(sector_t *sec, const sector_t *refsec,
 
 void P_SpawnZDoomSlopes(void)
 {
-  int i, n = 0;
+  int i, k, n = 0;
 
-  for (i = 0; i < numlines; i++)
+  EACH_SPECIAL_LINE(k, i)
   {
     line_t *l = &lines[i];
     int fa, ca;

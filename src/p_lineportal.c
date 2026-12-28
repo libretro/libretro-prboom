@@ -29,7 +29,7 @@ void P_ClearLinePortals(void)
  * format it is vanilla's "start light strobing", so the scan is gated. */
 void P_SpawnLinePortals(void)
 {
-  int i, j, k, pairs = 0;
+  int i, j, k, n, any = 0, pairs = 0;
   int *named, numnamed = 0;     /* the lines whose special tells their id */
   line_t junk;
 
@@ -38,21 +38,28 @@ void P_SpawnLinePortals(void)
   if (numlines <= 0 || !map_format.hexen)
     return;
 
+  EACH_SPECIAL_LINE(n, i)
+  {
+    numnamed += lines[i].special == 156 || lines[i].special == 121;
+    any      |= lines[i].special == 156 || lines[i].special == 9;
+  }
+  if (!any)
+    return;
+
   lineportals = (lineportal_t *)calloc((size_t)numlines,
                                        sizeof(lineportal_t));
   if (!lineportals)
     return;
 
-  for (i = 0; i < numlines; i++)
-    numnamed += lines[i].special == 156 || lines[i].special == 121;
   named = (int *)malloc((numnamed + 1) * sizeof(*named));
   if (!named)
     return;
-  for (i = numnamed = 0; i < numlines; i++)
+  numnamed = 0;
+  EACH_SPECIAL_LINE(n, i)
     if (lines[i].special == 156 || lines[i].special == 121)
       named[numnamed++] = i;
 
-  for (i = 0; i < numlines; i++)
+  EACH_SPECIAL_LINE(n, i)
   {
     const line_t *ln = &lines[i];
     const line_t *tg = NULL;
@@ -130,7 +137,7 @@ void P_SpawnLinePortals(void)
    * window machinery: same wall claim, different fill.  Special 9 is
    * Line_Horizon only in the ZDoom line-special namespace; in Doom format
    * it is vanilla's S1 donut, so this shares the format gate above. */
-  for (i = 0; i < numlines; i++)
+  EACH_SPECIAL_LINE(n, i)
   {
     const line_t *ln = &lines[i];
     if (ln->special != 9 || !ln->frontsector)

@@ -18,7 +18,7 @@ int P_FindSectorFromTag(int tag, int start);
 
 void P_AttachFFloors(void)
 {
-  int i, attached = 0;
+  int i, n, attached = 0;
 
   /* sectors are reallocated per level; make every list explicitly
    * empty rather than trusting loader zeroing */
@@ -28,7 +28,7 @@ void P_AttachFFloors(void)
   if (!map_format.zdoom)
     return;
 
-  for (i = 0; i < numlines; i++)
+  EACH_SPECIAL_LINE(n, i)
   {
     line_t *l = &lines[i];
     int s, type, alpha;

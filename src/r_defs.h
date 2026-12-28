@@ -235,7 +235,7 @@ typedef struct line_s
                             of the 2s midtexture); 2 = additive ("Add"
                             renderstyle) light beam.  Weight is `alpha`. */
   unsigned char alpha;   /* blend weight 0..32 (=alpha*32) for translucent != 0 */
-  unsigned char args_changed;  /* args[] is no longer the map's */
+  unsigned char args_changed;  /* args[] is no longer the map's: P_NoteLineArgs */
   enum {                 // cph:
     RF_TOP_TILE  = 1,     // Upper texture needs tiling
     RF_MID_TILE = 2,     // Mid texture needs tiling

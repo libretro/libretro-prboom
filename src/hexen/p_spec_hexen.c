@@ -29,6 +29,7 @@
 
 #include <string.h>
 
+#include "p_saveg.h"
 #include "doomstat.h"
 #include "doomdef.h"
 #include "r_state.h"
@@ -1905,7 +1906,7 @@ int EV_SetLineSpecial(int *args)
       lines[i].args[2] = args[4];
       lines[i].args[3] = 0;
       lines[i].args[4] = 0;
-      lines[i].args_changed = 1;
+      P_NoteLineArgs(&lines[i]);
       success = 1;
     }
   return success;
@@ -2233,10 +2234,10 @@ static int TaggedLineCount;
 
 void P_InitHexenTaggedLines(void)
 {
-  int i;
+  int i, n;
 
   TaggedLineCount = 0;
-  for (i = 0; i < numlines; i++)
+  EACH_SPECIAL_LINE(n, i)
   {
     if (lines[i].special == 121)
     {                           /* Line_SetIdentification */

@@ -507,7 +507,13 @@ ever edited in this core.
   look through a whole map for each thing or line. Whatever comes after the
   `spawn` label is done each time. A renderer keeps what it made too
   (`HW_LevelAgain`). `tests/memory` (`again`) and the lane (`made=`)
-  fail when either is made anew. UDMF maps are read again.
+  fail when either is made anew.
+- **A load looks at what is special, not at every line.** The lines with a
+  special are listed when the map is made (`EACH_SPECIAL_LINE`), the last
+  load's things are put back into the sectors they were in then if they
+  have not moved (`P_PlaceThing`), and the map's own things are only
+  counted. A line that is given other arguments is told to
+  `P_NoteLineArgs`. The savegame is written into the frontend's buffer.
 - **What is made from the palette is keyed on `V_PaletteSerial`,**
   never on the palette's address: the blended palette's two blocks
   come round again with other contents.

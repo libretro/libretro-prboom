@@ -149,6 +149,8 @@ static uint8_t     *savebuffer;          // CPhipps - static
 /* The last one written, savegamesize long, for the next: a state may be
  * asked for in every frame. */
 static uint8_t     *savebuffer_kept;
+/* savebuffer is the frontend's, and so long: it cannot grow */
+static size_t       savebuffer_lent;
 int             autorun = TRUE;      // always running?          // phares
 int             totalleveltimes;      // CPhipps - total time for all completed levels
 int		longtics;
@@ -2475,6 +2477,24 @@ void (CheckSaveGame)(size_t size, const char* file, int line)
   size_t pos = save_p - savebuffer;
 
   size += 1024;  // breathing room
+  if (savebuffer_lent)
+  {
+    uint8_t *own;
+
+    if (pos + size <= savebuffer_lent)
+      return;
+    /* it may still fit, or it is found not to at the end */
+    if (savegamesize < pos + size)
+      savegamesize = pos + size;
+    if (!(own = realloc(savebuffer_kept, savegamesize)))
+      I_Error("CheckSaveGame: no memory for the savegame");
+    savebuffer_kept = NULL;
+    memcpy(own, savebuffer, pos);
+    savebuffer      = own;
+    save_p          = own + pos;
+    savebuffer_lent = 0;
+    return;
+  }
   if (pos+size > savegamesize)
     save_p = (savebuffer = realloc(savebuffer,
            savegamesize += (size+1023) & ~1023)) + pos;
@@ -2506,8 +2526,11 @@ static int G_DoSaveGameToSaveBuffer() {
 
   description = savedescription;
 
-  savebuffer = savebuffer_kept ? savebuffer_kept : malloc(savegamesize);
-  savebuffer_kept = NULL;
+  if (!savebuffer_lent)
+  {
+    savebuffer = savebuffer_kept ? savebuffer_kept : malloc(savegamesize);
+    savebuffer_kept = NULL;
+  }
   if (!savebuffer)
     return 0;
   save_p = savebuffer;
@@ -2701,16 +2724,25 @@ int G_DoSaveGameToBuffer(void *buf, size_t size) {
   memset(savedescription, 0, SAVEDESCLEN);
   strcpy(savedescription, "BUFFER");
 
+  /* written where it is wanted, if it can be read back from there */
+  if (!((uintptr_t)buf & 15))
+  {
+    savebuffer      = buf;
+    savebuffer_lent = size;
+  }
   length = G_DoSaveGameToSaveBuffer();
 
   ok = (length > 0 && (size_t) length <= size);
 
   if (ok) {
-    memcpy(buf, savebuffer, length);
+    if (!savebuffer_lent)
+      memcpy(buf, savebuffer, length);
     memset(((char*)buf)+length, 0, size - length);
   }
 
-  savebuffer_kept = savebuffer;
+  if (!savebuffer_lent)
+    savebuffer_kept = savebuffer;
+  savebuffer_lent = 0;
   savebuffer = save_p = NULL;
   memcpy(savedescription, description_saved, SAVEDESCLEN);
 

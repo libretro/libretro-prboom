@@ -760,7 +760,7 @@ static int sub_close(weld_t *w, const int *vid, const int *fr,
          n = fin_edge(w, a, b, 250);
          along_count[k] = n < 250 ? n : -1;
          along_first[k] = along_n;
-         if (n < 250)
+         if (n > 0 && n < 250)
          {
             if (along_n + n > along_cap)
             {

@@ -132,7 +132,7 @@ void host_hdr_row(unsigned char *rgb, const void *row, unsigned w)
       rgb[x * 3 + 2] = hdr_to8[(p >> 20) & 1023];
    }
 }
-static unsigned dumps[32], num_dumps;
+static unsigned dumps[128], num_dumps;
 static const char *out_prefix = "frame";
 static unsigned reported_misses, reported_spills;
 /* rows=N: the most rows of the 2D layer the core may send per frame, on
@@ -1071,7 +1071,8 @@ static int64_t yard_tree(int x0, int y0, int x1, int y1, int make)
 
 /* mkswitch=<path>: a room of one sector in two halves, the player before a
  * switch on its east wall (138, which no sector answers to: the texture is
- * all that changes, and changes back); in the half behind a wall scrolls. */
+ * all that changes, and changes back); in the half behind a wall scrolls.
+ * The light flashes, a second dark and a seventh of one bright. */
 static int make_switch(const char *path)
 {
    static const char *const names[11] = { "E1M1", "THINGS", "LINEDEFS", "SIDEDEFS", "VERTEXES", "SEGS",
@@ -1114,6 +1115,7 @@ static int make_switch(const char *path)
    memcpy(sector + 4, "FLOOR4_8", 8);
    memcpy(sector + 12, "CEIL3_5", 7);
    sector[20] = 200;
+   sector[22] = 3;
    lump[0] = NULL;   len[0] = 0;
    lump[1] = thing;  len[1] = sizeof(thing);
    lump[2] = line;   len[2] = sizeof(line);
@@ -1864,7 +1866,7 @@ int main(int argc, char **argv)
       else if (!strncmp(argv[i], "dump=", 5))
       {
          char *p = argv[i] + 5;
-         while (*p && num_dumps < 32)
+         while (*p && num_dumps < sizeof(dumps) / sizeof(dumps[0]))
          {
             dumps[num_dumps++] = (unsigned)strtoul(p, &p, 10);
             if (*p == ',')

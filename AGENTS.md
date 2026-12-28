@@ -187,11 +187,14 @@ and nothing of Doom.
   segs). **Anything new that `hw_seg`, `hw_wall` or `hw_plane` reads must
   be in those counts**, or turn the store off (`HW_KeepBegin`) or the
   subsector away (`odd`), as portals,
-  polyobjects and colormaps do. The segs are looked at once a tic
-  (`keep_tic`), as a side changes in one or as a state is loaded, and at
-  each frame where the texture moves between two (`R_NextMovingSide`):
-  anything new that changes a side, a line or a wall's texture elsewhere
-  moves `keep_tic` on. A
+  polyobjects and colormaps do. The sides are looked at once a tic
+  (`keep_tic`, `keep_walls`), as one changes in a tic or as a state is
+  loaded, and at each frame where the texture moves between two
+  (`R_NextMovingSide`); a line's looks only as a level is set up. One that
+  is another than it was tells its subsectors (`keep_tell`). Anything new
+  that changes a side, a line or a wall's texture elsewhere moves
+  `keep_tic` on. With much of the level in view the sectors are gone
+  through first and tell theirs the same way (`keep_ahead`, `near_sub`). A
   frame writes the store only by copies from its own stream, made on the
   GPU after its draws, so no frame in flight sees it change and nothing
   waits. The lane draws the demos with and without it and the frames must
@@ -251,7 +254,10 @@ and nothing of Doom.
   mesh's corners along its seg (`seg_split`) and has a vertex at every
   height the sectors at its ends have (`hw_heights`), so no surface has a
   vertex in the middle of another's edge. The walk tests boxes made from
-  the polygons (`node_box`), never `node->bbox`. A round of closing
+  the polygons (`walk_part`), never `node->bbox`. The angles it goes by hold
+  while the view stays where it is (`ang_stamp`), and it is left out for a
+  view that has not moved over a level that has not (`walk_same`): what the
+  walk comes to go by later is asked about there. A round of closing
   it goes over what the last one moved and no more, and one that finds
   nothing new to do is the last: a fix made before is not a new one
   (`force_a`). A change for speed there leaves the mesh the same to the bit:

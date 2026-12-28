@@ -47,6 +47,11 @@
 #include "../p_skybox.h"
 #include "../u_zanimdefs.h"
 
+#if defined(__SSE2__) || defined(_M_X64)
+#define HW_SSE2
+#include <emmintrin.h>
+#endif
+
 extern fixed_t focallength;
 
 #ifndef M_PI
@@ -88,6 +93,7 @@ static int *vs_first, *vs_sec;
 static float *vert_xy;
 static int    sub_xy_n, sub_xy_cap;
 static unsigned *sec_stamp;
+static int      *vis_secs, num_vis_secs;       /* the sectors those are in, as they came */
 static unsigned  stamp;
 
 int hw_scene_skybox;
@@ -161,6 +167,37 @@ static walk_sec_t    *walk_sec;
 static unsigned char *walk_seen;       /* its line is on the automap */
 
 static hw_vertang_t *vert_ang;         /* of the level's vertices, from where the scene is seen */
+/* Those are good for as long as that is the same place: a view that only
+ * turns, or stands, has them all from the last. */
+static unsigned ang_stamp;
+static fixed_t  ang_x, ang_y;
+/* A node as the walk has it.  What it comes to from one place is together,
+ * and what that is worked out from is apart. */
+typedef struct
+{
+   unsigned child[2];       /* the one the view is on the side of, and the other */
+   unsigned stamp;          /* ang_stamp these are as of */
+   unsigned from, to;       /* the other's box */
+   int      in;             /* the view is inside it */
+} walk_node_t;
+typedef struct
+{
+   fixed_t  x, y, dx, dy;
+   fixed_t  box[2][4];
+   unsigned child[2];
+} walk_part_t;
+static walk_node_t *walk_node;
+static walk_part_t *walk_part;
+/* The last walk, and what it came from.  It comes to the same again while
+ * that is the same: a view that stands still is drawn many times a tic. */
+static struct
+{
+   unsigned gen, shapes, tells;   /* keep_gen, 0: not to be had again */
+   fixed_t  x, y, z;
+   unsigned angle;
+   float    pitch, tan_h, tan_v;
+   int      skybox;
+} walk_done;
 int  hw_num_vis_things;
 static int vis_things_cap;
 /* the sky the view shows: 0 for the level's, or the PL_SKYFLAT transfer of
@@ -1692,8 +1729,6 @@ joined:
  * its segs wherever a partition bounds it, so the walk tests boxes made
  * from the polygons instead. */
 
-static fixed_t *node_box;
-
 static void box_add(fixed_t *box, fixed_t x, fixed_t y)
 {
    if (x < box[BOXLEFT])   box[BOXLEFT]   = x;
@@ -1733,7 +1768,7 @@ static void box_fill(unsigned child, fixed_t *box, int depth)
       return;
    for (i = 0; i < 2; i++)
    {
-      fixed_t *b = node_box + (size_t)child * 8 + (size_t)i * 4;
+      fixed_t *b = walk_part[child].box[i];
       box_fill(nodes[child].children[i], b, depth + 1);
       if (b[BOXLEFT] <= b[BOXRIGHT])
       {
@@ -1899,7 +1934,8 @@ static void sub_boxes(void)
 void HW_SceneFree(void)
 {
    free(sub_xy);       sub_xy = NULL; sub_xy_n = sub_xy_cap = 0;
-   free(node_box);     node_box = NULL;
+   free(walk_node);    walk_node = NULL;
+   free(walk_part);    walk_part = NULL;
    free(sub_first);    sub_first = NULL;
    free(sub_extra);    sub_extra = NULL;
    free(xf_first);     xf_first = NULL;
@@ -1915,6 +1951,8 @@ void HW_SceneFree(void)
    free(split_xy);     split_xy = NULL; split_n = split_cap = 0;
    free(sub_count);    sub_count = NULL;
    free(sec_stamp);    sec_stamp = NULL;
+   free(vis_secs);     vis_secs = NULL; num_vis_secs = 0;
+   walk_done.gen = 0;
    keep_free();
    free(sub_box);      sub_box = NULL;
    free(sub_plane);    sub_plane = NULL;
@@ -2286,6 +2324,7 @@ void HW_SceneLevel(void)
    for (i = 0; i <= numsubsectors; i++)
       sub_extra[i] = -1;
    sec_stamp   = (unsigned *)calloc((size_t)numsectors + 1, sizeof(unsigned));
+   vis_secs    = (int *)malloc(sizeof(int) * ((size_t)numsectors + 1));
    hw_vis_subs = (int *)malloc(sizeof(int) * ((size_t)numsubsectors + 1));
    stamp = 0;
    level_top = -32768.0f;
@@ -2369,7 +2408,16 @@ void HW_SceneLevel(void)
    if (numnodes > 0)
    {
       fixed_t all[4];
-      node_box = (fixed_t *)malloc(sizeof(fixed_t) * 8 * (size_t)numnodes);
+      walk_node = (walk_node_t *)calloc((size_t)numnodes, sizeof(*walk_node));
+      walk_part = (walk_part_t *)malloc(sizeof(*walk_part) * (size_t)numnodes);
+      for (i = 0; i < numnodes; i++)
+      {
+         walk_part_t *w = &walk_part[i];
+         w->x  = nodes[i].x;  w->y  = nodes[i].y;
+         w->dx = nodes[i].dx; w->dy = nodes[i].dy;
+         w->child[0] = nodes[i].children[0];
+         w->child[1] = nodes[i].children[1];
+      }
       box_fill((unsigned)(numnodes - 1), all, 0);
    }
 
@@ -2409,6 +2457,8 @@ typedef struct
    const secplane_t *fslope, *cslope;   /* they stay as the level made them */
    int fpic, cpic, ftrans, ctrans, bcpic;
    int light, flight, clight;
+   int rlight, rcpic;                   /* deep water's own, for hw_marks */
+   fixed_t rcx, rcy;
    int odd;                 /* 1: not kept, nor what is around it; 2: not kept */
    unsigned shape, look;    /* counts */
    unsigned slabs;          /* what its 3D floors add up to */
@@ -2427,8 +2477,7 @@ typedef struct
 {
    fixed_t xo, yo;
    int tt, bt, mt;          /* translated */
-   int flags;
-} keep_seg_t;
+} keep_side_t;
 
 typedef struct
 {
@@ -2436,10 +2485,15 @@ typedef struct
    unsigned seen;           /* the sum it was last drawn at */
    unsigned made;           /* the frame it was last drawn unkept in */
    unsigned sum;            /* of its sectors' counts, as last collected */
+   unsigned summed;         /* keep_gen then, 0: to be added up again */
+   int sec_odd;             /* what they make of odd */
    unsigned sides;          /* its segs' count */
-   unsigned looked;         /* keep_tic when they were last looked at */
-   unsigned char pans;      /* one moves between tics, too: at each frame */
+   unsigned looks;          /* of all its sectors, as last collected */
+   unsigned skies;          /* looks when its skies were last looked at, and one */
+   unsigned looked;         /* keep_tic when line portals were looked for */
+   unsigned told;           /* and when its sides were looked at */
    unsigned char sides_odd;
+   unsigned char moves;     /* it has a polyobject's segs */
    int odd;
    unsigned gaps;           /* walls without a texture, to look at each frame: a bit
                              * for each, the last for all from there */
@@ -2453,16 +2507,26 @@ typedef struct
 
 unsigned hw_keep_drawn, hw_keep_made;
 static keep_sec_t *keep_sec;
-static keep_seg_t *keep_seg;
-/* A side changes in a tic, or as a state is loaded: its segs are looked at
- * once for each (keep_tic), and those of the sides that moved between tics
- * since the level began at every frame. */
-static unsigned       keep_tic = 1;
-static int            keep_gametic = -1, keep_skies;
-static unsigned char *side_pans;
+/* A side changes in a tic, or as a state is loaded: once for each (keep_tic)
+ * all are gone through in the order they lie in, where much of the level is
+ * in view, and else those of the subsectors that are.  Those that moved
+ * between tics since the level began are at every frame.  The subsectors with
+ * segs of one that has changed are told: side_sub[side_first[n]] on.  What
+ * of a line shows is only another as the level is set up. */
+static unsigned       keep_tic = 1, keep_walls_tic;
+static int            keep_gametic = -1, keep_lines;
+static int            keep_seen_subs;       /* in the last scene */
+static unsigned       keep_gen, keep_last_gen;     /* see keep_ahead */
+static unsigned       keep_reshaped;        /* how many times a sector was another shape */
+static unsigned       keep_tells;           /* how many times one had another texture */
+static keep_side_t   *side_was;
+static int           *line_was, *side_first, *side_sub;
+static int           *side_moves, num_moves;    /* those that did */
+static unsigned char *side_pans, *seg_sky;
 static keep_slab_t *keep_slab;
 static keep_sub_t *keep_sub;
 static int        *dep_first, *dep_sec;
+static int        *near_first, *near_sub;      /* the other way about: by sector */
 /* 1: an animation whose pictures are alike in all but what is on them.  It
  * is kept by its own number, and what it shows is looked up as it is drawn. */
 static unsigned char *wall_moves, *flat_moves;
@@ -2498,6 +2562,8 @@ void HW_SceneAgain(void)
    static const secplane_t none;
    int i;
    keep_tic++;
+   keep_lines = 1;
+   walk_done.gen = 0;
    if (walk_seen)
       memset(walk_seen, 0, (size_t)numsegs + 1);
    for (i = 0; keep_sec && i < numsectors; i++)
@@ -2509,14 +2575,22 @@ void HW_SceneAgain(void)
 static void keep_free(void)
 {
    free(side_pans);  side_pans = NULL;
+   free(side_was);   side_was = NULL;
+   free(line_was);   line_was = NULL;
+   free(side_first); side_first = NULL;
+   free(side_sub);   side_sub = NULL;
+   free(side_moves); side_moves = NULL; num_moves = 0;
+   free(seg_sky);    seg_sky = NULL;
    free(keep_sec);   keep_sec = NULL;
-   free(keep_seg);   keep_seg = NULL;
    free(keep_slab);  keep_slab = NULL;
    free(keep_sub);   keep_sub = NULL;
    free(dep_first);  dep_first = NULL;
    free(wall_moves); wall_moves = NULL;
    free(flat_moves); flat_moves = NULL;
    free(dep_sec);    dep_sec = NULL;
+   free(near_first); near_first = NULL;
+   free(near_sub);   near_sub = NULL;
+   keep_gen = 0;
    free(keep_prims); keep_prims = NULL;
    free(keep_kp);    keep_kp = NULL;
    free(keep_built); keep_built = NULL;
@@ -2564,6 +2638,11 @@ static void keep_moves(int istexture, const int *frames, int base, int num)
       moves[frames ? frames[i] : base + i] = alike ? 1 : 2;
 }
 
+static int keep_has_side(const seg_t *seg)
+{
+   return !seg->miniseg && seg->linedef && seg->sidedef;
+}
+
 static void keep_level(int nctx)
 {
    int i, k, e, q, n = 0, slabs = 0;
@@ -2602,18 +2681,24 @@ static void keep_level(int nctx)
       for (ff = sectors[i].ffloors; ff; ff = ff->next)
          slabs++;
    keep_sec   = (keep_sec_t *)calloc((size_t)numsectors + 1, sizeof(*keep_sec));
-   keep_seg   = (keep_seg_t *)calloc((size_t)numsegs + 1, sizeof(*keep_seg));
+   side_was   = (keep_side_t *)calloc((size_t)numsides + 1, sizeof(*side_was));
+   line_was   = (int *)calloc((size_t)numlines + 1, sizeof(int));
+   side_first = (int *)calloc((size_t)numsides + 2, sizeof(int));
+   side_sub   = (int *)malloc(sizeof(int) * ((size_t)numsegs + 1));
+   side_moves = (int *)malloc(sizeof(int) * ((size_t)numsides + 1));
+   seg_sky    = (unsigned char *)calloc((size_t)numsegs + 1, 1);
    keep_slab  = (keep_slab_t *)calloc((size_t)slabs + 1, sizeof(*keep_slab));
    keep_sub   = (keep_sub_t *)calloc((size_t)numsubsectors + 1, sizeof(*keep_sub));
    side_pans  = (unsigned char *)calloc((size_t)numsides + 1, 1);
    keep_tic++;
+   keep_lines = 1;
    dep_first  = (int *)calloc((size_t)numsubsectors + 1, sizeof(int));
    dep_sec    = (int *)malloc(room * sizeof(int));
    keep_prims = (hw_kprim_t *)malloc(sizeof(hw_kprim_t) * keep_pcap);
    keep_kp    = (hw_kprim_t *)malloc(sizeof(hw_kprim_t) * KEEP_CTX_PRIMS * (size_t)nctx);
    keep_built = (hw_built_t *)malloc(sizeof(hw_built_t) * KEEP_CTX_BUILT * (size_t)nctx);
    keep_list  = (hw_keep_t *)malloc(sizeof(hw_keep_t) * KEEP_COPIES);
-   if (!keep_sec || !keep_seg || !keep_slab || !keep_sub || !side_pans || !dep_first || !dep_sec || !keep_prims
+   if (!keep_sec || !side_was || !line_was || !side_first || !side_sub || !side_moves || !seg_sky || !keep_slab || !keep_sub || !side_pans || !dep_first || !dep_sec || !keep_prims
          || !keep_kp || !keep_built || !keep_list)
    {
       keep_free();
@@ -2658,12 +2743,92 @@ static void keep_level(int nctx)
       }
    }
    dep_first[numsubsectors] = n;
+   near_first = (int *)calloc((size_t)numsectors + 2, sizeof(int));
+   near_sub   = (int *)malloc(sizeof(int) * ((size_t)n + 1));
+   if (!near_first || !near_sub)
+   {
+      keep_free();
+      return;
+   }
+   for (i = 0; i < n; i++)
+      near_first[dep_sec[i] + 2]++;
+   for (i = 1; i <= numsectors; i++)
+      near_first[i + 1] += near_first[i];
+   for (i = 0; i < numsubsectors; i++)
+      for (k = dep_first[i]; k < dep_first[i + 1]; k++)
+         near_sub[near_first[dep_sec[k] + 1]++] = i;
+   for (i = 0; i < numsubsectors; i++)
+      for (k = subsectors[i].firstline; k < (int)subsectors[i].firstline + (int)subsectors[i].numlines; k++)
+         if (keep_has_side(&segs[k]))
+         {
+            side_first[segs[k].sidedef - sides + 2]++;
+            keep_sub[i].moves |= seg_po[k] != 0;
+         }
+   for (i = 1; i <= numsides; i++)
+      side_first[i + 1] += side_first[i];
+   for (i = 0; i < numsubsectors; i++)
+      for (k = subsectors[i].firstline; k < (int)subsectors[i].firstline + (int)subsectors[i].numlines; k++)
+         if (keep_has_side(&segs[k]))
+            side_sub[side_first[segs[k].sidedef - sides + 1]++] = i;
 }
 
 unsigned HW_KeepSize(void) { return keep_size; }
 
 /* this frame's dynamic lights: where they are, and the radius squared */
 static float dyn_light[DL_MAX_ACTIVE][4];
+
+static void keep_tell(int n)
+{
+   int k;
+   if (n >= 0 && n < numsides)
+      for (k = side_first[n]; k < side_first[n + 1]; k++)
+         keep_sub[side_sub[k]].sides++;
+}
+
+/* a side as it is now, against what it was */
+static void keep_side(int n)
+{
+   const side_t *side = &sides[n];
+   keep_side_t *k = &side_was[n];
+   const int tt = keep_wall(side->toptexture), bt = keep_wall(side->bottomtexture),
+         mt = keep_wall(side->midtexture);
+   if (k->xo == side->textureoffset && k->yo == side->rowoffset
+         && k->tt == tt && k->bt == bt && k->mt == mt)
+      return;
+   /* a wall with no texture may hide less */
+   keep_tells += k->tt != tt || k->bt != bt;
+   k->xo = side->textureoffset; k->yo = side->rowoffset;
+   k->tt = tt; k->bt = bt; k->mt = mt;
+   keep_tell(n);
+}
+
+static void keep_walls(void)
+{
+   int i;
+   if (keep_walls_tic != keep_tic && keep_seen_subs > numsides / 8)
+   {
+      keep_walls_tic = keep_tic;
+      for (i = 0; i < numsides; i++)
+         keep_side(i);
+   }
+   else
+      for (i = 0; i < num_moves; i++)
+         keep_side(side_moves[i]);
+   if (!keep_lines)
+      return;
+   keep_lines = 0;
+   for (i = 0; i < numlines; i++)
+   {
+      const line_t *line = &lines[i];
+      const int flags = (line->flags & (ML_DONTPEGTOP | ML_DONTPEGBOTTOM))
+         | ((int)line->translucent << 16) | ((int)line->alpha << 20);
+      if (line_was[i] == flags)
+         continue;
+      line_was[i] = flags;
+      keep_tell(line->sidenum[0]);
+      keep_tell(line->sidenum[1]);
+   }
+}
 
 /* main thread, before the frame's first collect */
 void HW_KeepBegin(hw_ctx_t *c, int nctx, int on)
@@ -2682,14 +2847,17 @@ void HW_KeepBegin(hw_ctx_t *c, int nctx, int on)
       const side_t *side;
       int at = 0, skies = 0;
       while ((side = R_NextMovingSide(&at, &skies)))
-         if (side >= sides && side < sides + numsides)
+         if (side >= sides && side < sides + numsides && !side_pans[side - sides])
+         {
             side_pans[side - sides] = 1;
-      if (keep_gametic != gametic || skies != keep_skies)
+            side_moves[num_moves++] = (int)(side - sides);
+         }
+      if (keep_gametic != gametic)
       {
          keep_gametic  = gametic;
-         keep_skies = skies;
          keep_tic++;
       }
+      keep_walls();
    }
    for (i = 0; i < nctx; i++)
    {
@@ -2745,13 +2913,21 @@ static keep_sec_t *keep_count(int id)
       s = R_FakeFlat(raw, &tempsec, NULL, NULL, TRUE);
       if (k->rfh != raw->floorheight || k->rch != raw->ceilingheight
             || k->bfh != s->floorheight || k->bch != s->ceilingheight
-            || k->bcpic != s->ceilingpic)
+            || k->bcpic != s->ceilingpic || k->rcpic != raw->ceilingpic)
       {
+         k->rcpic = raw->ceilingpic;
          k->rfh = raw->floorheight; k->rch = raw->ceilingheight;
          k->bfh = s->floorheight;   k->bch = s->ceilingheight;
          k->bcpic = s->ceilingpic;
          k->shape++;
       }
+   }
+   if (raw->heightsec != -1 && (k->rlight != raw->lightlevel
+            || k->rcx != raw->ceiling_xoffs || k->rcy != raw->ceiling_yoffs))
+   {
+      k->rlight = raw->lightlevel;
+      k->rcx = raw->ceiling_xoffs; k->rcy = raw->ceiling_yoffs;
+      k->look++;
    }
    s  = R_FakeFlat(raw, &tempsec, &fl, &cl, FALSE);
    ft = s->floorpic;
@@ -2812,6 +2988,43 @@ static void keep_slabs(keep_sec_t *k, const sector_t *s)
    k->slabs = sum + k->slab_sides;
 }
 
+/* Where most of the level is in view its sectors are gone through before the
+ * walk, and the subsectors one has a say in are told if it is another than
+ * it was (near_sub): the rest have nothing to add up.  keep_gen is for how
+ * long that has been so, 0 where sectors are looked at as they come. */
+
+static void keep_ahead(void)
+{
+   int i, j;
+   const int whole = keep_on && keep_seen_subs > numsectors;
+   if (!whole)
+   {
+      keep_gen = 0;
+      return;
+   }
+   if (!keep_gen)
+   {
+      if (!++keep_last_gen)
+         keep_last_gen = 1;
+      keep_reshaped++;
+   }
+   keep_gen = keep_last_gen;
+   for (i = 0; i < numsectors; i++)
+   {
+      keep_sec_t *k = &keep_sec[i];
+      const unsigned shape = k->shape, look = k->look, slabs = k->slabs;
+      const int odd = k->odd;
+      keep_count(i);
+      if (sectors[i].ffloors && !k->slabs && k->odd != 1)
+         keep_slabs(k, &sectors[i]);
+      if (shape == k->shape && look == k->look && slabs == k->slabs && odd == k->odd)
+         continue;
+      keep_reshaped += shape != k->shape;
+      for (j = near_first[i]; j < near_first[i + 1]; j++)
+         keep_sub[near_sub[j]].summed = 0;
+   }
+}
+
 /* main thread, as a subsector is collected: what its sectors add up to */
 static void keep_visit(int num)
 {
@@ -2819,7 +3032,22 @@ static void keep_visit(int num)
    int i;
    int planes = sub_plane ? sub_plane[num] : -1;
    const sector_t *own = subsectors[num].sector;
+   if (keep_walls_tic != keep_tic && ks->told != keep_tic)
+   {
+      const seg_t *seg = &segs[subsectors[num].firstline];
+      ks->told = keep_tic;
+      for (i = subsectors[num].numlines; i > 0; i--, seg++)
+         if (keep_has_side(seg))
+            keep_side((int)(seg->sidedef - sides));
+   }
+   if (keep_gen && ks->summed == keep_gen)
+   {
+      ks->odd = ks->sec_odd;
+      return;
+   }
+   ks->summed = keep_gen;
    ks->sum = 1;
+   ks->looks = 0;
    ks->odd = 0;
    for (i = dep_first[num]; i < dep_first[num + 1]; i++)
    {
@@ -2835,56 +3063,44 @@ static void keep_visit(int num)
       }
       ks->odd |= k->odd & 1;
       ks->sum += k->shape + k->slabs;
+      ks->looks += k->look + k->shape;
    }
+   ks->sec_odd = ks->odd;
 }
 
-/* any thread: the subsector's segs, against what they were */
+/* any thread: what of a subsector's segs is not their sides' */
 static void keep_sides(const subsector_t *sub, keep_sub_t *ks)
 {
    const sector_t *own = sub->sector;
-   int i, sky;
-   if (ks->looked == keep_tic && !ks->pans)
+   int i;
+   if (line_portals_active && ks->looked != keep_tic)
    {
-      if (ks->sides_odd)
-         ks->odd = 2;
-      return;
+      ks->looked    = keep_tic;
+      ks->sides_odd = 0;
+      for (i = 0; i < sub->numlines; i++)
+         if (keep_has_side(&segs[sub->firstline + i]) && hw_line_portal(&segs[sub->firstline + i]))
+            ks->sides_odd = 1;
    }
-   sky = own->ceilingpic == skyflatnum;
-   ks->looked    = keep_tic;
-   ks->sides_odd = 0;
-   ks->pans      = (unsigned char)(sky && keep_skies);
+   if (ks->moves || (line_portals_active && ks->sides_odd))
+      ks->odd = 2;
+   /* what of the sector behind has a say in whether one sky ends here
+    * and is not in its shape (hw_marks) */
+   if (ks->skies == ks->looks + 1u)
+      return;
+   ks->skies = ks->looks + 1u;
    for (i = 0; i < sub->numlines; i++)
    {
       const seg_t *seg = &segs[sub->firstline + i];
-      const side_t *side = seg->sidedef;
-      const line_t *line = seg->linedef;
-      keep_seg_t *k = &keep_seg[sub->firstline + i];
-      int tt, bt, mt, flags;
-      if (seg->miniseg || !line || !side)
+      const sector_t *back = seg->backsector;
+      unsigned char ends;
+      if (!keep_has_side(seg) || !back)
          continue;
-      if (seg_po[sub->firstline + i] || (line_portals_active && hw_line_portal(seg)))
+      ends = own->ceilingpic == skyflatnum && back->ceilingpic == skyflatnum
+         && (back->lightlevel != own->lightlevel || back->ceiling_xoffs != own->ceiling_xoffs
+               || back->ceiling_yoffs != own->ceiling_yoffs);
+      if (seg_sky[sub->firstline + i] != ends)
       {
-         ks->odd = 2;
-         ks->sides_odd = 1;
-      }
-      ks->pans |= side_pans[side - sides];
-      tt = keep_wall(side->toptexture);
-      bt = keep_wall(side->bottomtexture);
-      mt = keep_wall(side->midtexture);
-      flags = (line->flags & (ML_DONTPEGTOP | ML_DONTPEGBOTTOM))
-         | ((int)line->translucent << 16) | ((int)line->alpha << 20);
-      /* what of the sector behind has a say in whether one sky ends here
-       * and is not in its shape (hw_marks) */
-      if (sky && seg->backsector && (seg->backsector->lightlevel != own->lightlevel
-               || seg->backsector->ceiling_xoffs != own->ceiling_xoffs
-               || seg->backsector->ceiling_yoffs != own->ceiling_yoffs)
-            && seg->backsector->ceilingpic == skyflatnum)
-         flags |= 1 << 30;
-      if (k->xo != side->textureoffset || k->yo != side->rowoffset
-            || k->tt != tt || k->bt != bt || k->mt != mt || k->flags != flags)
-      {
-         k->xo = side->textureoffset; k->yo = side->rowoffset;
-         k->tt = tt; k->bt = bt; k->mt = mt; k->flags = flags;
+         seg_sky[sub->firstline + i] = ends;
          ks->sides++;
       }
    }
@@ -3267,6 +3483,57 @@ static unsigned hw_angle(fixed_t x, fixed_t y)
    return (unsigned)(a * (4294967296.0 / (2.0 * M_PI)));
 }
 
+/* both ends of something, together where that is one division */
+static void hw_two_angles(fixed_t x1, fixed_t y1, fixed_t x2, fixed_t y2, unsigned *a1, unsigned *a2)
+{
+#ifdef HW_SSE2
+   /* hw_angle, step for step, so that it comes to the same number */
+   const __m128d zero = _mm_setzero_pd(), sign = _mm_set1_pd(-0.0);
+   __m128d dx = _mm_sub_pd(_mm_cvtepi32_pd(_mm_set_epi32(0, 0, x2, x1)), _mm_set1_pd((double)viewx));
+   __m128d dy = _mm_sub_pd(_mm_cvtepi32_pd(_mm_set_epi32(0, 0, y2, y1)), _mm_set1_pd((double)viewy));
+   __m128d ax = _mm_andnot_pd(sign, dx), ay = _mm_andnot_pd(sign, dy);
+   __m128d hi = _mm_max_pd(ax, ay), lo = _mm_min_pd(ax, ay);
+   __m128d z  = _mm_div_pd(lo, hi), a, m;
+   double  out[2];
+   a = _mm_mul_pd(z, _mm_add_pd(_mm_set1_pd(0.25 * M_PI),
+            _mm_mul_pd(_mm_set1_pd(0.273), _mm_sub_pd(_mm_set1_pd(1.0), z))));
+   m = _mm_cmplt_pd(ax, ay);
+   a = _mm_or_pd(_mm_andnot_pd(m, a), _mm_and_pd(m, _mm_sub_pd(_mm_set1_pd(0.5 * M_PI), a)));
+   m = _mm_cmplt_pd(dx, zero);
+   a = _mm_or_pd(_mm_andnot_pd(m, a), _mm_and_pd(m, _mm_sub_pd(_mm_set1_pd(M_PI), a)));
+   m = _mm_cmplt_pd(dy, zero);
+   a = _mm_or_pd(_mm_andnot_pd(m, a), _mm_and_pd(m, _mm_sub_pd(_mm_set1_pd(2.0 * M_PI), a)));
+   /* a whole turn is none, and neither is where the view is */
+   a = _mm_and_pd(a, _mm_and_pd(_mm_cmplt_pd(a, _mm_set1_pd(2.0 * M_PI)), _mm_cmpgt_pd(hi, zero)));
+   _mm_storeu_pd(out, _mm_mul_pd(a, _mm_set1_pd(4294967296.0 / (2.0 * M_PI))));
+   *a1 = (unsigned)out[0];
+   *a2 = (unsigned)out[1];
+#else
+   *a1 = hw_angle(x1, y1);
+   *a2 = hw_angle(x2, y2);
+#endif
+}
+
+/* R_PointOnSide of the view */
+static int walk_side(const walk_part_t *n)
+{
+   int64_t dx, dy;
+   if (!n->dx)
+      return viewx <= n->x ? n->dy > 0 : n->dy < 0;
+   if (!n->dy)
+      return viewy <= n->y ? n->dx < 0 : n->dx > 0;
+   dx = (int64_t)viewx - n->x;
+   dy = (int64_t)viewy - n->y;
+   if (dx == (fixed_t)dx && dy == (fixed_t)dy)
+   {
+      if ((n->dy ^ n->dx ^ (fixed_t)dx ^ (fixed_t)dy) < 0)
+         return (n->dy ^ (fixed_t)dx) < 0;
+      return FixedMul((fixed_t)dy, n->dx >> FRACBITS) >= FixedMul(n->dy >> FRACBITS, (fixed_t)dx);
+   }
+   return (dy >> FRACBITS) * (int64_t)(n->dx >> FRACBITS)
+       >= (int64_t)(n->dy >> FRACBITS) * (dx >> FRACBITS);
+}
+
 /* --- what is in view --------------------------------------------------- */
 
 static int hw_closed_from(const seg_t *seg, const sector_t *f)
@@ -3307,13 +3574,13 @@ static int hw_closed(const seg_t *seg)
 /* a seg of a subsector in view: seen from its front and not hidden, its
  * line goes on the automap, as a wall the software renderer draws does;
  * shut, it hides what is behind it */
-/* of a wall's end, which others have as well: worked out once a scene */
+/* of a wall's end, which others have as well: worked out once a place */
 static unsigned walk_angle(size_t i)
 {
    hw_vertang_t *a = &vert_ang[i];
-   if (a->stamp != stamp)
+   if (a->stamp != ang_stamp)
    {
-      a->stamp = stamp;
+      a->stamp = ang_stamp;
       a->angle = hw_angle(vertexes[i].x, vertexes[i].y);
    }
    return a->angle;
@@ -3390,6 +3657,27 @@ static void walk_clip(int num, int secnum)
    }
 }
 
+/* a sector the view is into: its sky, and what is in it */
+static void walk_into(const sector_t *s)
+{
+   mobj_t *mo;
+   if (s->ceilingpic == skyflatnum)
+   {
+      const int sky = (s->sky & PL_SKYFLAT) ? s->sky : 0;
+      if (!sky_found)
+      {
+         sky_found    = 1;
+         sky_box      = s->skybox;
+         sky_transfer = sky;
+      }
+      else if (sky_transfer != sky)
+         sky_many = 1;
+   }
+   for (mo = s->thinglist; mo; mo = mo->snext)
+      if (hw_num_vis_things < vis_things_cap)
+         hw_vis_things[hw_num_vis_things++] = mo;
+}
+
 static void hw_visit(int num)
 {
    const subsector_t *sub = &subsectors[num];
@@ -3402,20 +3690,9 @@ static void hw_visit(int num)
       keep_visit(num);
    if (sec_stamp[secnum] != stamp)
    {
-      mobj_t *mo;
       sec_stamp[secnum] = stamp;
-      if (!sky_found && sub->sector->ceilingpic == skyflatnum)
-      {
-         sky_found    = 1;
-         sky_box      = sub->sector->skybox;
-         sky_transfer = (sub->sector->sky & PL_SKYFLAT) ? sub->sector->sky : 0;
-      }
-      else if (sub->sector->ceilingpic == skyflatnum
-            && sky_transfer != ((sub->sector->sky & PL_SKYFLAT) ? sub->sector->sky : 0))
-         sky_many = 1;
-      for (mo = sub->sector->thinglist; mo; mo = mo->snext)
-         if (hw_num_vis_things < vis_things_cap)
-            hw_vis_things[hw_num_vis_things++] = mo;
+      vis_secs[num_vis_secs++] = secnum;
+      walk_into(sub->sector);
    }
    /* a polyobject reaches out of the subsector it is in, before what is
     * nearer than it: it hides nothing by its place in the order */
@@ -3433,7 +3710,8 @@ static void hw_visit(int num)
          hw_seg_clip(&segs[sub->firstline + i], sub->sector);
 }
 
-static int hw_box_visible(const fixed_t *bspcoord)
+/* where a node's further side is, as seen from here */
+static void walk_look(walk_node_t *n, const walk_part_t *w)
 {
    static const int checkcoord[12][4] =
    {
@@ -3441,36 +3719,67 @@ static int hw_box_visible(const fixed_t *bspcoord)
       {2,0,2,1}, {0,0,0,0}, {3,1,3,0}, {0,0,0,0},
       {2,0,3,1}, {2,1,3,1}, {2,1,3,0}, {0,0,0,0}
    };
-   int boxpos;
+   int boxpos, side;
    const int *check;
-   unsigned a1, a2;
+   const fixed_t *box;
 
-   boxpos = (viewx <= bspcoord[BOXLEFT] ? 0 : viewx < bspcoord[BOXRIGHT] ? 1 : 2) +
-            (viewy >= bspcoord[BOXTOP] ? 0 : viewy > bspcoord[BOXBOTTOM] ? 4 : 8);
-   if (boxpos == 5)
-      return 1;
+   side        = walk_side(w);
+   box         = w->box[side ^ 1];
+   n->stamp    = ang_stamp;
+   n->child[0] = w->child[side];
+   n->child[1] = w->child[side ^ 1];
+   boxpos = (viewx <= box[BOXLEFT] ? 0 : viewx < box[BOXRIGHT] ? 1 : 2) +
+            (viewy >= box[BOXTOP] ? 0 : viewy > box[BOXBOTTOM] ? 4 : 8);
+   n->in = boxpos == 5;
+   if (n->in)
+      return;
    check = checkcoord[boxpos];
-   a1 = hw_angle(bspcoord[check[0]], bspcoord[check[1]]);
-   a2 = hw_angle(bspcoord[check[2]], bspcoord[check[3]]);
-   return clip_visible(a2, a1);
+   hw_two_angles(box[check[0]], box[check[1]], box[check[2]], box[check[3]], &n->to, &n->from);
 }
 
 static void hw_walk(unsigned bspnum)
 {
    while (!(bspnum & NF_SUBSECTOR))
    {
-      const node_t *node;
-      int side;
+      walk_node_t *n;
       if ((int)bspnum >= numnodes)
          return;
-      node = &nodes[bspnum];
-      side = R_PointOnSide(viewx, viewy, node);
-      hw_walk(node->children[side]);
-      if (!hw_box_visible(node_box + (size_t)bspnum * 8 + (size_t)(side ^ 1) * 4))
+      n = &walk_node[bspnum];
+      if (n->stamp != ang_stamp)
+         walk_look(n, &walk_part[bspnum]);
+      hw_walk(n->child[0]);
+      if (!n->in && !clip_visible(n->from, n->to))
          return;
-      bspnum = node->children[side ^ 1];
+      bspnum = n->child[1];
    }
    hw_visit(bspnum == 0xffffffffu ? 0 : (int)(bspnum & ~NF_SUBSECTOR));
+}
+
+/* whether the last walk is this one, with everything it went by as it was */
+static int walk_same(void)
+{
+   if (!walk_done.gen || walk_done.gen != keep_gen || walk_done.shapes != keep_reshaped
+         || keep_walls_tic != keep_tic || walk_done.tells != keep_tells || po_NumPolyobjs || line_portals_active)
+      return 0;
+   return walk_done.x == viewx && walk_done.y == viewy && walk_done.z == viewz
+      && walk_done.angle == (unsigned)viewangle && walk_done.pitch == hw_view.pitch
+      && walk_done.tan_h == hw_view.tan_h && walk_done.tan_v == hw_view.tan_v
+      && walk_done.skybox == hw_scene_skybox;
+}
+
+static void walk_note(void)
+{
+   walk_done.gen    = keep_gen;
+   walk_done.shapes = keep_reshaped;
+   walk_done.tells  = keep_tells;
+   walk_done.x      = viewx;
+   walk_done.y      = viewy;
+   walk_done.z      = viewz;
+   walk_done.angle  = (unsigned)viewangle;
+   walk_done.pitch  = hw_view.pitch;
+   walk_done.tan_h  = hw_view.tan_h;
+   walk_done.tan_v  = hw_view.tan_v;
+   walk_done.skybox = hw_scene_skybox;
 }
 
 void HW_SceneCollect(void)
@@ -3478,16 +3787,37 @@ void HW_SceneCollect(void)
    double p = fabs(hw_view.pitch);
    double den = cos(p) - hw_view.tan_v * sin(p);
 
-   hw_num_vis_subs   = 0;
    hw_num_vis_things = 0;
    sky_transfer = 0;
    sky_found    = 0;
    sky_many     = 0;
    sky_box      = -1;
-   clip_n = 0;
    if (!sub_first || !numsubsectors)
+   {
+      hw_num_vis_subs = 0;
       return;
+   }
    stamp++;
+   /* a polyobject's own vertices move */
+   if (!ang_stamp || ang_x != viewx || ang_y != viewy || po_NumPolyobjs)
+   {
+      ang_stamp++;
+      ang_x = viewx;
+      ang_y = viewy;
+   }
+   keep_ahead();
+   if (walk_same())
+   {
+      /* the same subsectors: how they look, and what is in them, may not be */
+      int i;
+      for (i = 0; i < hw_num_vis_subs; i++)
+         keep_visit(hw_vis_subs[i]);
+      for (i = 0; i < num_vis_secs; i++)
+         walk_into(&sectors[vis_secs[i]]);
+      return;
+   }
+   hw_num_vis_subs = num_vis_secs = 0;
+   clip_n = 0;
    /* everything outside the horizontal extent of the view is shut */
    if (den > 0.05)
    {
@@ -3503,6 +3833,8 @@ void HW_SceneCollect(void)
       hw_walk((unsigned)(numnodes - 1));
    else
       hw_visit(0);
+   keep_seen_subs = hw_num_vis_subs;
+   walk_note();
 }
 
 /* the portal a sector's floor or ceiling is a window of, if it is one */

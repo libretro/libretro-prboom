@@ -159,8 +159,10 @@ STORE_KEPT   ?= 40
 # that scrolls: a wall is looked at once a tic, or at each frame where it
 # moves between two.  At 120 frames a second (11 of the menu's list), or a
 # tic has too few to tell; with either left out some of these are another's.
-SWITCH_ARGS  ?= frames=1120 \
-	dump=600,650,670,680,690,700,710,730,760,790,820,861,862,863,864,920,1000,1100 \
+# From 880 on the view is still and into more subsectors than there are
+# sectors, so the level is not walked again: the light must flash there too.
+SWITCH_ARGS  ?= frames=1240 \
+	dump=600,650,670,680,690,700,710,730,760,790,820,861,862,863,864,$(shell seq -s, 900 5 1235) \
 	press=3@200+8,8@280+8,8@360+8,8@440+8,6@480+20,8@660+8,6@800+80
 # and where there are dynamic lights or things that glow, which used to
 # turn the store off for the whole frame, some 65

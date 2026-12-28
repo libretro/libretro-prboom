@@ -90,6 +90,13 @@ typedef uint64_t      GLuint64;
 #define GL_COLOR_ARRAY 0x8076
 #define GL_TEXTURE_COORD_ARRAY 0x8078
 #define GL_RGBA8 0x8058
+#define GL_RED 0x1903
+#define GL_GREEN 0x1904
+#define GL_RG 0x8227
+#define GL_RG8 0x822B
+#define GL_LUMINANCE_ALPHA 0x190A
+#define GL_LUMINANCE8_ALPHA8 0x8045
+#define GL_TEXTURE_SWIZZLE_R 0x8E42
 #define GL_CLAMP_TO_EDGE 0x812F
 #define GL_NUM_EXTENSIONS 0x821D
 #define GL_TEXTURE0 0x84C0
@@ -965,6 +972,8 @@ static void gl_deinit(void)
    memset(&gl, 0, sizeof(gl));
 }
 
+static int gl_pairs(void);
+
 static unsigned gl_tex_create(unsigned w, unsigned h, const unsigned char *rgba,
       unsigned flags)
 {
@@ -990,8 +999,25 @@ static unsigned gl_tex_create(unsigned w, unsigned h, const unsigned char *rgba,
    qglTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, filter);
    qglTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, wrap);
    qglTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, wrap);
-   qglTexImage2D(GL_TEXTURE_2D, 0, gl.es ? GL_RGBA : GL_RGBA8, (GLsizei)w, (GLsizei)h, 0,
-         GL_RGBA, GL_UNSIGNED_BYTE, rgba);
+   if (flags & HW_TEX_PAIRS)
+   {
+      GLenum fmt = GL_LUMINANCE_ALPHA;
+      GLint  in  = gl.es ? GL_LUMINANCE_ALPHA : GL_LUMINANCE8_ALPHA8;
+      if (gl_pairs() == 1)
+      {
+         int i;
+         for (i = 0; i < 4; i++)
+            qglTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_R + i, i < 3 ? GL_RED : GL_GREEN);
+         fmt = GL_RG;
+         in  = GL_RG8;
+      }
+      qglPixelStorei(GL_UNPACK_ALIGNMENT, 2);
+      qglTexImage2D(GL_TEXTURE_2D, 0, in, (GLsizei)w, (GLsizei)h, 0, fmt, GL_UNSIGNED_BYTE, rgba);
+      qglPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+   }
+   else
+      qglTexImage2D(GL_TEXTURE_2D, 0, gl.es ? GL_RGBA : GL_RGBA8, (GLsizei)w, (GLsizei)h, 0,
+            GL_RGBA, GL_UNSIGNED_BYTE, rgba);
    return ++gl.ntex;
 }
 
@@ -1008,6 +1034,15 @@ static void gl_tex_update(unsigned tex, const unsigned char *rgba,
    qglPixelStorei(GL_UNPACK_ALIGNMENT, 4);
    qglTexSubImage2D(GL_TEXTURE_2D, 0, 0, (GLint)y0, (GLsizei)t->w, (GLsizei)rows,
          GL_RGBA, GL_UNSIGNED_BYTE, rgba);
+}
+
+/* How this version takes HW_TEX_PAIRS: 1 as red and green, told to a shader
+ * otherwise, 2 as luminance and alpha, which are just that, 0 not at all. */
+static int gl_pairs(void)
+{
+   if (gl.es ? gl.major >= 3 : gl.major > 3 || (gl.major == 3 && gl.minor >= 3))
+      return 1;
+   return gl.core ? 0 : 2;
 }
 
 /* --- the frame --------------------------------------------------------- */
@@ -1452,6 +1487,8 @@ static unsigned gl_caps(void)
       caps |= HW_CAP_VERTEX_LIGHT;
    if (gl.major >= (gl.es ? 3 : 2))
       caps |= HW_CAP_NPOT_REPEAT;
+   if (gl_pairs())
+      caps |= HW_CAP_PAIRS;
    if (gl.mode != HW_R_GL1 && (!gl.core || qglCopyBufferSubData))
       caps |= HW_CAP_STORE;
    if (gl.mode == HW_R_ARB2)

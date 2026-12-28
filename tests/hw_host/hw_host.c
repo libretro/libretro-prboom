@@ -151,6 +151,8 @@ static unsigned lists, lists_held, held_wanted;
  * state that is loaded finds the one it is of as it is */
 static unsigned levels_made, made_allowed = ~0u;
 static int saw_report;
+/* texels=<KiB>: what the textures may take, ~0 for no report */
+static unsigned long texels = ~0ul, texels_allowed;
 /* a level whose floor mesh did not close: fails a run given misses= */
 static int saw_open_mesh;
 static unsigned up_w, up_h;
@@ -199,6 +201,8 @@ static void core_log(enum retro_log_level level, const char *fmt, ...)
       sscanf(p, "2D lists: %u frames, %u of", &lists, &lists_held);
    if ((p = strstr(buf, "levels: ")) != NULL)
       sscanf(p, "levels: %u made", &levels_made);
+   if ((p = strstr(buf, "texels: ")) != NULL)
+      sscanf(p, "texels: %lu KiB", &texels);
    if (strstr(buf, "floor mesh: "))
       saw_open_mesh = 1;
    if ((p = strstr(buf, "2D layer: ")) != NULL)
@@ -1798,6 +1802,8 @@ int main(int argc, char **argv)
          again = atoi(argv[i] + 6);
       else if (!strncmp(argv[i], "made=", 5))
          made_allowed = (unsigned)strtoul(argv[i] + 5, NULL, 10);
+      else if (!strncmp(argv[i], "texels=", 7))
+         texels_allowed = strtoul(argv[i] + 7, NULL, 10);
       else if (!strncmp(argv[i], "kept=", 5))
          kept_wanted = (unsigned)strtoul(argv[i] + 5, NULL, 10);
       else if (!strncmp(argv[i], "held=", 5))
@@ -2074,6 +2080,12 @@ int main(int argc, char **argv)
    {
       fprintf(stderr, "hw_host: a level was made %u times, more than the %u it may\n",
             levels_made, made_allowed);
+      rc = 3;
+   }
+   if (texels_allowed && (!texels || texels > texels_allowed))
+   {
+      fprintf(stderr, "hw_host: the textures take %lu KiB (wanted some, and at most %lu)\n",
+            texels, texels_allowed);
       rc = 3;
    }
    if (held_wanted && (!lists || lists_held * 100u / lists < held_wanted))

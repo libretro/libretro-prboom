@@ -107,6 +107,7 @@ typedef struct hw_keep
 #define HW_CAP_UPSCALER       (1 << 4) /* depth and motion vectors can be handed over */
 #define HW_CAP_STORE          (1 << 5) /* has a store (hw_keep_t) */
 
+#define HW_CAP_PAIRS          (1 << 10) /* takes HW_TEX_PAIRS */
 #define HW_CAP_LIGHT4         (1 << 8) /* light.frag there takes four sources at a time */
 #define HW_CAP_LIGHT2         (1 << 9) /* or two */
 #define HW_CAP_SHOWN          (1 << 7) /* can take the last frame handed over as a still */
@@ -120,6 +121,9 @@ typedef struct hw_keep
 
 #define HW_TEX_REPEAT 1
 #define HW_TEX_LINEAR 2   /* the 2D layer when it is scaled by a fraction */
+#define HW_TEX_PAIRS  4   /* two bytes a texel: a number, which a shader is to
+                           * find in all three colours, and the alpha.  Never
+                           * given to tex_update */
 
 typedef struct hw_frame
 {

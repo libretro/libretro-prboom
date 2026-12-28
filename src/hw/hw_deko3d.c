@@ -131,6 +131,7 @@ typedef struct dk_tex
    DkImage image;
    DkResHandle handle;
    unsigned w, h;
+   unsigned bytes;               /* of a texel */
 } dk_tex_t;
 
 typedef struct dk_stage
@@ -363,11 +364,16 @@ static int dk_image_make(DkImage *image, dk_mem_t *m, DkImageFormat format,
 }
 
 /* made here and copied: the set is memory the CPU only writes well */
-static void dk_describe(unsigned desc, const DkImage *image)
+static void dk_describe(unsigned desc, const DkImage *image, int pairs)
 {
    DkImageDescriptor d;
    DkImageView v;
    dkImageViewDefaults(&v, image);
+   if (pairs)
+   {
+      v.swizzle[0] = v.swizzle[1] = v.swizzle[2] = DkImageSwizzle_Red;
+      v.swizzle[3] = DkImageSwizzle_Green;
+   }
    dkImageDescriptorInitialize(&d, &v, false, false);
    memcpy((char *)dk.desc.map + desc * sizeof(DkImageDescriptor), &d, sizeof(d));
 }
@@ -579,9 +585,9 @@ static void dk_queue_copy(unsigned tex, const unsigned char *rgba, unsigned y0, 
    if (!rows || y0 >= t->h || rows > t->h - y0)
       return;
    if (!(c = (dk_copy_t *)dk_grow((void **)&dk.copies, &dk.copy_cap, dk.num_copies, sizeof(dk_copy_t)))
-         || !(dst = dk_stage_alloc(t->w * rows * 4u, &stage, &off)))
+         || !(dst = dk_stage_alloc(t->w * rows * t->bytes, &stage, &off)))
       return;
-   memcpy(dst, rgba, (size_t)t->w * rows * 4);
+   memcpy(dst, rgba, (size_t)t->w * rows * t->bytes);
    c->tex    = tex;
    c->stage  = stage;
    c->offset = off;
@@ -601,7 +607,7 @@ static unsigned dk_tex_create(unsigned w, unsigned h, const unsigned char *rgba,
    if (!w || !h || w > 16384 || h > 16384 || dk.ntex == DK_TEX_MAX
          || !(t = (dk_tex_t *)dk_grow((void **)&dk.tex, &dk.tex_cap, dk.ntex, sizeof(dk_tex_t))))
       return 0;
-   dk_layout(&l, DkImageFormat_RGBA8_Unorm, w, h, 0);
+   dk_layout(&l, flags & HW_TEX_PAIRS ? DkImageFormat_RG8_Unorm : DkImageFormat_RGBA8_Unorm, w, h, 0);
    size = (uint32_t)dkImageLayoutGetSize(&l);
    at   = DK_ALIGN(dk.block_used, dkImageLayoutGetAlignment(&l));
    /* a piece of a block shared by many textures */
@@ -620,9 +626,10 @@ static unsigned dk_tex_create(unsigned w, unsigned h, const unsigned char *rgba,
    dk.block_used = at + size;
    t->w = w;
    t->h = h;
+   t->bytes = flags & HW_TEX_PAIRS ? 2 : 4;
    desc = DK_DESC_STILLS + dk.desc_next;
    dk.desc_next = (dk.desc_next + 1) % (DK_DESC_COUNT - DK_DESC_STILLS);
-   dk_describe(desc, &t->image);
+   dk_describe(desc, &t->image, flags & HW_TEX_PAIRS);
    t->handle = dkMakeTextureHandle(desc, flags & (HW_TEX_REPEAT | HW_TEX_LINEAR));
    dk.ntex++;
    if (rgba)
@@ -689,7 +696,7 @@ static int dk_set_stills(unsigned w, unsigned h)
          dk_stills_bury();
          return 0;
       }
-      dk_describe(desc + i, &dk.still[i]);
+      dk_describe(desc + i, &dk.still[i], 0);
       dk.still_handle[i] = dkMakeTextureHandle(desc + i, 0);
    }
    dk.still_w = w;
@@ -1192,7 +1199,8 @@ static void dk_frame_end(const hw_frame_t *f)
 const hw_backend_t hw_backend_deko3d =
 {
    "deko3d",
-   HW_CAP_DEPTH_ZERO_ONE | HW_CAP_NPOT_REPEAT | HW_CAP_STORE | HW_CAP_SHOWN,
+   HW_CAP_DEPTH_ZERO_ONE | HW_CAP_NPOT_REPEAT | HW_CAP_STORE | HW_CAP_SHOWN
+      | HW_CAP_PAIRS,
    dk_init,
    dk_deinit,
    dk_tex_create,

@@ -49,6 +49,7 @@ enum
 typedef struct
 {
   char         *string;
+  unsigned int  room;     /* the bytes there are for it */
   int           number;
   double        decimal;
   dbool      boolean;
@@ -61,6 +62,7 @@ typedef struct
 {
   /* current (expanded) token -- the public fields callers read */
   char         *string;
+  unsigned int  room;
   int           number;
   double        decimal;
   dbool      boolean;
@@ -69,7 +71,7 @@ typedef struct
   /* lookahead / bookkeeping */
   scanner_state_t nextState;
 
-  char         *data;
+  const char   *data;     /* the caller's: it stays there until scanner_free */
   unsigned int  length;
 
   unsigned int  line;

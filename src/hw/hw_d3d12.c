@@ -772,7 +772,7 @@ static void dx12_queue_copy(unsigned tex, const unsigned char *rgba,
       unsigned y0, unsigned rows)
 {
    dx12_tex_t *t = &dx.tex[tex - 1];
-   UINT64 pitch = ((UINT64)t->w * 4 + 255) & ~(UINT64)255;
+   UINT64 row = (UINT64)t->w * (t->flags & HW_TEX_PAIRS ? 2 : 4), pitch = (row + 255) & ~(UINT64)255;
    ID3D12Resource *res;
    UINT64 off;
    unsigned y;
@@ -783,7 +783,7 @@ static void dx12_queue_copy(unsigned tex, const unsigned char *rgba,
    if (!dst)
       return;
    for (y = 0; y < rows; y++)
-      memcpy(dst + pitch * y, rgba + (size_t)y * t->w * 4, (size_t)t->w * 4);
+      memcpy(dst + pitch * y, rgba + (size_t)y * (size_t)row, (size_t)row);
    dx.copies = (dx12_copy_t *)dx12_grow(dx.copies, &dx.copy_cap, dx.num_copies + 1, sizeof(dx12_copy_t));
    dx.copies[dx.num_copies].tex    = tex;
    dx.copies[dx.num_copies].src    = res;
@@ -808,7 +808,8 @@ static unsigned dx12_tex_create(unsigned w, unsigned h, const unsigned char *rgb
       return 0;
    t = &dx.tex[dx.ntex];
    memset(t, 0, sizeof(*t));
-   dx12_tex2d_desc(&rd, w, h, DXGI_FORMAT_R8G8B8A8_UNORM, D3D12_RESOURCE_FLAG_NONE);
+   dx12_tex2d_desc(&rd, w, h, flags & HW_TEX_PAIRS ? DXGI_FORMAT_R8G8_UNORM : DXGI_FORMAT_R8G8B8A8_UNORM,
+         D3D12_RESOURCE_FLAG_NONE);
    /* small textures pack at 4 KiB where the device allows it */
    rd.Alignment = D3D12_SMALL_RESOURCE_PLACEMENT_ALIGNMENT;
    dx12_alloc_info(&info, &rd);
@@ -843,9 +844,11 @@ static unsigned dx12_tex_create(unsigned w, unsigned h, const unsigned char *rgb
    if (info.SizeInBytes <= DX12_HEAP_SIZE)
       dx.heap_used = at + info.SizeInBytes;
    memset(&srv, 0, sizeof(srv));
-   srv.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+   srv.Format = rd.Format;
    srv.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
-   srv.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+   srv.Shader4ComponentMapping = flags & HW_TEX_PAIRS
+      ? D3D12_ENCODE_SHADER_4_COMPONENT_MAPPING(0, 0, 0, 1)
+      : D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
    srv.Texture2D.MipLevels = 1;
    ID3D12Device_CreateShaderResourceView(dx.dev, t->res, &srv, dx12_cpu(dx.srv_heap, dx.srv_size, dx.ntex));
    t->w = w;
@@ -1003,11 +1006,11 @@ static void dx12_frame_end(const hw_frame_t *f)
       src.pResource = dx.copies[i].src;
       src.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
       src.PlacedFootprint.Offset = dx.copies[i].offset;
-      src.PlacedFootprint.Footprint.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+      src.PlacedFootprint.Footprint.Format = t->flags & HW_TEX_PAIRS ? DXGI_FORMAT_R8G8_UNORM : DXGI_FORMAT_R8G8B8A8_UNORM;
       src.PlacedFootprint.Footprint.Width = t->w;
       src.PlacedFootprint.Footprint.Height = dx.copies[i].rows;
       src.PlacedFootprint.Footprint.Depth = 1;
-      src.PlacedFootprint.Footprint.RowPitch = (t->w * 4 + 255) & ~255u;
+      src.PlacedFootprint.Footprint.RowPitch = (t->w * (t->flags & HW_TEX_PAIRS ? 2 : 4) + 255) & ~255u;
       ID3D12GraphicsCommandList_CopyTextureRegion(list, &dst, 0, dx.copies[i].y0, 0, &src, NULL);
       dx12_transition(list, t->res, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
       t->uploaded = 1;
@@ -1254,7 +1257,7 @@ const hw_backend_t hw_backend_d3d12 =
 {
    "Direct3D 12",
    HW_CAP_DEPTH_ZERO_ONE | HW_CAP_NPOT_REPEAT | HW_CAP_UPSCALER | HW_CAP_STORE
-      | HW_CAP_SHOWN,
+      | HW_CAP_SHOWN | HW_CAP_PAIRS,
    dx12_init,
    dx12_deinit,
    dx12_tex_create,

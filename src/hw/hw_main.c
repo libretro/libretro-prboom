@@ -436,7 +436,10 @@ void HW_Shutdown(void)
       hw_log("prboom: store: %u subsectors drawn from it, %u made for it\n",
             hw_keep_drawn, hw_keep_made);
    if (hw_be)
+   {
       hw_log("prboom: levels: %u made\n", levels_made);
+      hw_log("prboom: texels: %lu KiB\n", HW_TexBytes() >> 10);
+   }
    levels_made = 0;
    if (hw_be)
       hw_log("prboom: 2D layer: %u rows sent in %u frames, %u rows drawn\n",

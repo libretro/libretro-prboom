@@ -82,6 +82,9 @@ typedef struct {
 
 const rpatch_t *R_CachePatchNum(int id);
 const rpatch_t *R_PeekPatchNum(int id);
+/* for a hardware renderer; fills the sizes in info alone */
+int R_DecodePatch(int lump, rpatch_t *info, uint16_t *(*room)(unsigned texels),
+                  const uint16_t *pair);
 void R_UnlockPatchNum(int id);
 #define R_CachePatchName(name) R_CachePatchNum(W_GetNumForName(name))
 #define R_UnlockPatchName(name) R_UnlockPatchNum(W_GetNumForName(name))

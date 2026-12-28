@@ -241,7 +241,7 @@ static void dx9_deinit(void)
    memset(&dx, 0, sizeof(dx));
 }
 
-/* pixels go up as B,G,R,A */
+/* pixels go up as B,G,R,A, and pairs as they are */
 static void dx9_fill(dx9_tex_t *t, const unsigned char *rgba,
       unsigned y0, unsigned rows)
 {
@@ -256,7 +256,11 @@ static void dx9_fill(dx9_tex_t *t, const unsigned char *rgba,
    if (FAILED(IDirect3DTexture9_LockRect(t->tex, 0, &lr, whole ? NULL : &rc,
                whole ? D3DLOCK_DISCARD : 0)))
       return;
-   for (y = 0; y < rows; y++)
+   if (t->flags & HW_TEX_PAIRS)
+      for (y = 0; y < rows; y++)
+         memcpy((unsigned char *)lr.pBits + (size_t)y * (size_t)lr.Pitch,
+               rgba + (size_t)y * t->w * 2, (size_t)t->w * 2);
+   else for (y = 0; y < rows; y++)
    {
       unsigned char *d = (unsigned char *)lr.pBits + (size_t)y * (size_t)lr.Pitch;
       const unsigned char *s = rgba + (size_t)y * t->w * 4;
@@ -287,8 +291,8 @@ static unsigned dx9_tex_create(unsigned w, unsigned h, const unsigned char *rgba
    t->flags = flags;
    DX9_LOCK();
    /* dynamic and in the default pool: lockable on a Direct3D9Ex device too */
-   hr = IDirect3DDevice9_CreateTexture(dx.dev, w, h, 1, D3DUSAGE_DYNAMIC, D3DFMT_A8R8G8B8,
-         D3DPOOL_DEFAULT, &t->tex, NULL);
+   hr = IDirect3DDevice9_CreateTexture(dx.dev, w, h, 1, D3DUSAGE_DYNAMIC,
+         flags & HW_TEX_PAIRS ? D3DFMT_A8L8 : D3DFMT_A8R8G8B8, D3DPOOL_DEFAULT, &t->tex, NULL);
    if (SUCCEEDED(hr) && rgba)
       dx9_fill(t, rgba, 0, t->h);
    DX9_UNLOCK();
@@ -649,10 +653,18 @@ static void dx9_frame_end(const hw_frame_t *f)
 static unsigned dx9_caps(void)
 {
    D3DCAPS9 caps;
+   IDirect3DTexture9 *one = NULL;
    unsigned c = 0;
    memset(&caps, 0, sizeof(caps));
    DX9_LOCK();
    IDirect3DDevice9_GetDeviceCaps(dx.dev, &caps);
+   /* a luminance and an alpha are just that */
+   if (SUCCEEDED(IDirect3DDevice9_CreateTexture(dx.dev, 1, 1, 1, D3DUSAGE_DYNAMIC, D3DFMT_A8L8,
+               D3DPOOL_DEFAULT, &one, NULL)) && one)
+   {
+      IDirect3DTexture9_Release(one);
+      c |= HW_CAP_PAIRS;
+   }
    DX9_UNLOCK();
    /* any size repeats unless the device is power-of-two only */
    if (!(caps.TextureCaps & D3DPTEXTURECAPS_POW2))

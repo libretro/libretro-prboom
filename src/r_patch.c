@@ -228,6 +228,52 @@ static void donePatch(int lump, patch_t *made)
   W_DoneLumpNum(lump);
 }
 
+/* A picture as a hardware renderer has it, straight from the lump: a pair of
+ * bytes a texel (hw_tex.c), 0 where there is none.  room() gives the place
+ * for them, once it is known how many there are; pair[] has what each palette
+ * number becomes. */
+int R_DecodePatch(int lump, rpatch_t *info, uint16_t *(*room)(unsigned texels),
+                  const uint16_t *pair)
+{
+  patch_t       *made;
+  const patch_t *patch = getPatch(lump, &made);
+  const int      w = SHORT(patch->width), h = SHORT(patch->height);
+  uint16_t      *out;
+  int            x;
+
+  info->width      = w;
+  info->height     = h;
+  info->leftoffset = SHORT(patch->leftoffset);
+  info->topoffset  = SHORT(patch->topoffset);
+  out = room((unsigned)w * (unsigned)h);
+  if (out)
+  {
+    memset(out, 0, (size_t)w * h * sizeof(*out));
+    for (x = 0; x < w; x++)
+    {
+      const column_t *column = (const column_t *)((const uint8_t *)patch + LONG(patch->columnofs[x]));
+      int             top    = -1;
+      for (; column->topdelta != 0xff;
+           column = (const column_t *)((const uint8_t *)column + column->length + 4))
+      {
+        const uint8_t *in = (const uint8_t *)column + 3;
+        uint16_t      *to;
+        int            n = column->length;
+        /* a tall patch's posts go on from one another */
+        top = column->topdelta <= top ? top + column->topdelta : column->topdelta;
+        if (top >= h)
+          continue;
+        if (n > h - top)
+          n = h - top;
+        for (to = out + (size_t)top * w + x; n > 0; n--, to += w)
+          *to = pair[*in++];
+      }
+    }
+  }
+  donePatch(lump, made);
+  return out != NULL;
+}
+
 //---------------------------------------------------------------------------
 static int getPatchIsNotTileable(const patch_t *patch) {
   int x=0, numPosts, lastColumnDelta = 0;

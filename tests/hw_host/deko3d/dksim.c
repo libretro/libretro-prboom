@@ -61,7 +61,7 @@ struct tag_DkMemBlock
 typedef struct { uint32_t magic, flags; DkImageFormat format; uint32_t w, h, align; uint64_t size; } layout_t;
 typedef struct { layout_t l; surf_t *surf; } image_t;
 typedef struct { uint32_t magic; DkStage stage; const mx_prog_t *prog; const unsigned char *cb1; uint32_t cb1_size; } shader_t;
-typedef struct { uint32_t magic, serial; surf_t *surf; } desc_t;
+typedef struct { uint32_t magic, serial; surf_t *surf; unsigned char swizzle[4]; } desc_t;
 typedef struct { uint32_t magic, repeat, linear; } sampler_t;
 typedef struct { uint32_t type, queue; uint64_t value; } fence_t;
 
@@ -289,7 +289,7 @@ uint32_t dkMemBlockGetSize(DkMemBlock m) { return m->size; }
 
 static unsigned pixel_size(DkImageFormat f)
 {
-   return f == DkImageFormat_RGBA8_Unorm || f == DkImageFormat_ZF32 ? 4 : 0;
+   return f == DkImageFormat_RGBA8_Unorm || f == DkImageFormat_ZF32 ? 4 : f == DkImageFormat_RG8_Unorm ? 2 : 0;
 }
 
 /* dk_image.cpp's, for one level of a 2D image */
@@ -405,11 +405,14 @@ const unsigned char *dksim_pixels(const DkImage *image)
 void dkImageDescriptorInitialize(DkImageDescriptor *obj, DkImageView const *v, bool ls, bool ms)
 {
    desc_t d;
+   int i;
    (void)ls; (void)ms;
    memset(&d, 0, sizeof(d));
    d.magic  = MAGIC_IMAGE;
    d.serial = ++desc_serial;
    d.surf   = surf_of(v, "dkImageDescriptorInitialize");
+   for (i = 0; i < 4; i++)
+      d.swizzle[i] = (unsigned char)v->swizzle[i];
    memset(obj, 0, sizeof(*obj));
    memcpy(obj, &d, sizeof(d));
 }
@@ -778,7 +781,7 @@ void dkCmdBufCopyBufferToImage(DkCmdBuf b, DkCopyBuf const *src, DkImageView con
    c->u.img.to    = surf_of(dv, "dkCmdBufCopyBufferToImage");
    c->u.img.r     = *dr;
    c->u.img.addr  = src->addr;
-   c->u.img.pitch = src->rowLength ? src->rowLength : dr->width * 4;
+   c->u.img.pitch = src->rowLength ? src->rowLength : dr->width * (c->u.img.to ? pixel_size(c->u.img.to->format) : 4);
    if (!rect_ok(c->u.img.to, dr) || flags || !find(src->addr, (uint64_t)c->u.img.pitch * dr->height, NULL))
    {
       dksim_error("dkCmdBufCopyBufferToImage: rows %u to %u, %u wide", dr->y, dr->y + dr->height, dr->width);
@@ -1100,12 +1103,24 @@ typedef struct vert { float p[4]; float a[64]; } vert_t;      /* a: the words fr
 
 static const surf_t *bound[2];
 static sampler_t bound_samp[2];
+static unsigned char bound_swz[2][4];
+
+/* a texel as the view has it: what the format has none of is 0, or 1 for alpha */
+static float channel(const surf_t *s, const unsigned char *p, const unsigned char *swz, int c)
+{
+   unsigned n = pixel_size(s->format), from = swz[c];
+   if (from < DkImageSwizzle_Red)
+      return from == DkImageSwizzle_One ? 255.0f : 0.0f;
+   from -= DkImageSwizzle_Red;
+   return from < n ? (float)p[from] : from == 3 ? 255.0f : 0.0f;
+}
 
 static void sample(void *user, unsigned t, unsigned mask, const float *u, const float *v, mx_reg_t o[4])
 {
    int l, c;
    const surf_t *s;
-   const unsigned char *px;
+   const unsigned char *px, *swz;
+   unsigned n;
    (void)user;
    memset(o, 0, 4 * sizeof(*o));
    if (t > 1 || !bound[t])
@@ -1113,8 +1128,10 @@ static void sample(void *user, unsigned t, unsigned mask, const float *u, const 
       dksim_error("the shader reads texture %u, which is not there", t);
       return;
    }
-   s  = bound[t];
-   px = texels(s);
+   s   = bound[t];
+   px  = texels(s);
+   n   = pixel_size(s->format);
+   swz = bound_swz[t];
    for (l = 0; l < MX_LANES; l++)
    {
       float x, y;
@@ -1130,9 +1147,9 @@ static void sample(void *user, unsigned t, unsigned mask, const float *u, const 
          const unsigned char *p;
          if (ix > (int)s->w - 1) ix = (int)s->w - 1;
          if (iy > (int)s->h - 1) iy = (int)s->h - 1;
-         p = px + ((size_t)iy * s->w + ix) * 4;
+         p = px + ((size_t)iy * s->w + ix) * n;
          for (c = 0; c < 4; c++)
-            o[c].f[l] = (float)p[c] / 255.0f;
+            o[c].f[l] = channel(s, p, swz, c) / 255.0f;
       }
       else
       {
@@ -1154,8 +1171,10 @@ static void sample(void *user, unsigned t, unsigned mask, const float *u, const 
          }
          for (c = 0; c < 4; c++)
          {
-            float a = px[((size_t)iy[0] * s->w + ix[0]) * 4 + c], b = px[((size_t)iy[0] * s->w + ix[1]) * 4 + c];
-            float d = px[((size_t)iy[1] * s->w + ix[0]) * 4 + c], e = px[((size_t)iy[1] * s->w + ix[1]) * 4 + c];
+            float a = channel(s, px + ((size_t)iy[0] * s->w + ix[0]) * n, swz, c);
+            float b = channel(s, px + ((size_t)iy[0] * s->w + ix[1]) * n, swz, c);
+            float d = channel(s, px + ((size_t)iy[1] * s->w + ix[0]) * n, swz, c);
+            float e = channel(s, px + ((size_t)iy[1] * s->w + ix[1]) * n, swz, c);
             o[c].f[l] = ((a + (b - a) * tx) * (1.0f - ty) + (d + (e - d) * tx) * ty) / 255.0f;
          }
       }
@@ -1476,6 +1495,7 @@ static void draw(DkQueue q, const cmd_t *c, int real)
          continue;
       memcpy(&ds, d, sizeof(ds));
       memcpy(&bound_samp[i], samp, sizeof(sampler_t));
+      memcpy(bound_swz[i], ds.swizzle, sizeof(bound_swz[i]));
       if (ds.magic != MAGIC_IMAGE || bound_samp[i].magic != MAGIC_SHADER)
          continue;
       s = ds.surf;
@@ -1613,8 +1633,8 @@ static void run_cmd(DkQueue q, const cmd_t *c, int real)
             const DkImageRect *r = &c->u.img.r;
             copy_order(q, NULL, t);
             for (y = 0; y < r->height; y++)
-               memcpy(texels(t) + ((size_t)(r->y + y) * t->w + r->x) * 4,
-                     m->cpu + a + (size_t)y * c->u.img.pitch, (size_t)r->width * 4);
+               memcpy(texels(t) + ((size_t)(r->y + y) * t->w + r->x) * pixel_size(t->format),
+                     m->cpu + a + (size_t)y * c->u.img.pitch, (size_t)r->width * pixel_size(t->format));
             t->wr      = st->clock;
             t->wr_copy = 1;
             t->written = t->drawn = 1;

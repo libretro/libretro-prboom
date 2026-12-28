@@ -93,7 +93,7 @@ void scanner_set_error_callback(void (*cb)(const char *msg, ...))
 }
 
 /* forward decls (block-top style; C89 needs these before first use) */
-static void     scanner_set_string(char **ptr, const char *start, int length);
+static void     scanner_set_string(char **ptr, unsigned int *room, const char *start, int length);
 static void     scanner_check_for_whitespace(scanner_t *s);
 static void     scanner_expand_state(scanner_t *s);
 static void     scanner_increment_line(scanner_t *s);
@@ -116,9 +116,7 @@ void scanner_init(scanner_t *s, const char *data, int length)
   if (length < 0)
     length = (int)strlen(data);
   s->length = (unsigned int)length;
-  s->data   = (char *)malloc((size_t)length ? (size_t)length : 1);
-  if (length)
-    memcpy(s->data, data, (size_t)length);
+  s->data   = data;
   s->string           = NULL;
   s->nextState.string = NULL;
 
@@ -129,16 +127,22 @@ void scanner_free(scanner_t *s)
 {
   if (s->string != NULL)           { free(s->string);           s->string = NULL; }
   if (s->nextState.string != NULL) { free(s->nextState.string); s->nextState.string = NULL; }
-  if (s->data != NULL)             { free(s->data);             s->data = NULL; }
+  s->data = NULL;
 }
 
-static void scanner_set_string(char **ptr, const char *start, int length)
+/* into the memory the last one was in, where it fits */
+static void scanner_set_string(char **ptr, unsigned int *room, const char *start, int length)
 {
+  if (!start)
+    start = "";       /* there was no token yet */
   if (length < 0)
     length = (int)strlen(start);
-  if (*ptr != NULL)
+  if ((unsigned int)length + 1 > *room)
+  {
     free(*ptr);
-  *ptr = (char *)malloc((size_t)length + 1);
+    *room = (unsigned int)length + 64;
+    *ptr  = (char *)malloc(*room);
+  }
   if (length)
     memcpy(*ptr, start, (size_t)length);
   (*ptr)[length] = 0;
@@ -218,7 +222,7 @@ static void scanner_expand_state(scanner_t *s)
   s->logicalPosition = s->scanPos;
   scanner_check_for_whitespace(s);
 
-  scanner_set_string(&s->string, s->nextState.string, -1);
+  scanner_set_string(&s->string, &s->room, s->nextState.string, -1);
   s->number            = s->nextState.number;
   s->decimal           = s->nextState.decimal;
   s->boolean           = s->nextState.boolean;
@@ -256,11 +260,13 @@ static void scanner_save_state(scanner_t *s, scanner_t *saved)
   saved->string           = (s->string           ? strdup_local(s->string)           : NULL);
   saved->nextState.string = (s->nextState.string ? strdup_local(s->nextState.string) : NULL);
   saved->data = NULL;
+  /* nothing is known of the copies' */
+  saved->room = saved->nextState.room = 0;
 }
 
 static void scanner_restore_state(scanner_t *s, scanner_t *saved)
 {
-  char *kept_data = s->data;
+  const char *kept_data = s->data;
   unsigned int kept_len = s->length;
   /* free the strings we are about to overwrite */
   if (s->string != NULL)           free(s->string);
@@ -447,7 +453,7 @@ dbool scanner_get_next_token(scanner_t *s, dbool expandState)
 
   if (end - start > 0 || stringFinished)
   {
-    scanner_set_string(&s->nextState.string, s->data + start, end - start);
+    scanner_set_string(&s->nextState.string, &s->nextState.room, s->data + start, end - start);
     if (s->nextState.token == TK_FloatConst)
     {
       s->nextState.decimal = atof(s->nextState.string);

@@ -52,8 +52,10 @@ static unsigned char pal_rgb[256][3];
 static unsigned char texel[256][3];              /* what a palette number is in a texture */
 static unsigned char pal_all[14][256][3];
 static int pal_count;
-static unsigned char *scratch, *scratch2;
-static unsigned scratch_size;
+static uint16_t *scratch;
+static unsigned scratch_size;                      /* in texels */
+static unsigned char *wider;
+static unsigned wider_size;
 static unsigned long tex_bytes;
 static int in_level_load;
 static unsigned white_tex, none_tex;             /* white, and what stands for a missing one */
@@ -62,17 +64,27 @@ static int map_rows, map_n;
 static const char *making_kind = "texture";
 static int making_num;
 
-static unsigned char *hw_scratch(unsigned bytes)
+/* A texture is put together as pairs of bytes, a palette number and how
+ * solid it is, in scratch; see hw_upload for the rest. */
+static uint16_t *hw_scratch(unsigned texels)
 {
-   if (bytes > scratch_size)
+   if (texels > scratch_size)
    {
       free(scratch);
-      free(scratch2);
-      scratch_size = bytes + (bytes >> 1);
-      scratch  = (unsigned char *)malloc(scratch_size);
-      scratch2 = (unsigned char *)malloc(scratch_size * 4);
+      scratch_size = texels + (texels >> 1);
+      scratch      = (uint16_t *)malloc(scratch_size * sizeof(*scratch));
    }
    return scratch;
+}
+
+static uint16_t hw_pair(int number, int solid)
+{
+   unsigned char two[2];
+   uint16_t pair;
+   two[0] = (unsigned char)number;
+   two[1] = solid ? 255 : 0;
+   memcpy(&pair, two, 2);
+   return pair;
 }
 
 static void hw_load_palette(void)
@@ -143,33 +155,70 @@ static unsigned hw_pot(unsigned v)
    return p;
 }
 
-/* hands the pixels in scratch to the renderer; a repeating texture goes
- * up at a power of two where the renderer needs that */
+static unsigned char *hw_wider(unsigned bytes)
+{
+   if (bytes > wider_size)
+   {
+      free(wider);
+      wider_size = bytes + (bytes >> 1);
+      wider      = (unsigned char *)malloc(wider_size);
+   }
+   return wider;
+}
+
+/* Hands what is in scratch to the renderer, as it is where it takes pairs.
+ * Any other gets four bytes a texel (texel[]), and a repeating texture goes up
+ * at a power of two where the renderer needs that. */
 static unsigned hw_upload(unsigned w, unsigned h, unsigned flags)
 {
-   const unsigned char *src = scratch;
-   unsigned handle;
+   unsigned handle, x, y, tw = w, th = h, bytes = 2;
 
    if ((flags & HW_TEX_REPEAT) && !(hw_caps & HW_CAP_NPOT_REPEAT))
    {
-      unsigned pw = hw_pot(w), ph = hw_pot(h);
-      if (pw != w || ph != h)
-      {
-         unsigned x, y;
-         for (y = 0; y < ph; y++)
-         {
-            const unsigned char *row = scratch + (size_t)(y * h / ph) * w * 4;
-            unsigned char *dst = scratch2 + (size_t)y * pw * 4;
-            for (x = 0; x < pw; x++)
-               memcpy(dst + x * 4, row + (size_t)(x * w / pw) * 4, 4);
-         }
-         src = scratch2;
-         w = pw;
-         h = ph;
-      }
+      tw = hw_pot(w);
+      th = hw_pot(h);
    }
-   handle = hw_be->tex_create(w, h, src, flags);
-   tex_bytes += (unsigned long)w * h * 4;
+   if ((hw_caps & (HW_CAP_PAIRS | HW_CAP_VERTEX_LIGHT)) != HW_CAP_PAIRS)
+   {
+      uint32_t word[256], solid;
+      unsigned char one[4], *to = hw_wider(tw * th * 4), *d = to;
+      bytes = 4;
+      one[0] = one[1] = one[2] = 0; one[3] = 255;
+      memcpy(&solid, one, 4);
+      for (x = 0; x < 256; x++)
+      {
+         memcpy(one, texel[x], 3);
+         one[3] = 0;
+         memcpy(&word[x], one, 4);
+      }
+      for (y = 0; y < th; y++)
+      {
+         const unsigned char *row = (const unsigned char *)(scratch + (size_t)(y * h / th) * w);
+         for (x = 0; x < tw; x++, d += 4)
+         {
+            const unsigned char *in = row + (size_t)(tw == w ? x : x * w / tw) * 2;
+            uint32_t v = in[1] ? word[in[0]] | solid : word[in[0]];
+            memcpy(d, &v, 4);
+         }
+      }
+      handle = hw_be->tex_create(tw, th, to, flags);
+   }
+   else if (tw != w || th != h)
+   {
+      uint16_t *to = (uint16_t *)hw_wider(tw * th * 2), *d = to;
+      for (y = 0; y < th; y++)
+      {
+         const uint16_t *row = scratch + (size_t)(y * h / th) * w;
+         for (x = 0; x < tw; x++)
+            *d++ = row[x * w / tw];
+      }
+      handle = hw_be->tex_create(tw, th, (const unsigned char *)to, flags | HW_TEX_PAIRS);
+   }
+   else
+      handle = hw_be->tex_create(w, h, (const unsigned char *)scratch, flags | HW_TEX_PAIRS);
+   w = tw;
+   h = th;
+   tex_bytes += (unsigned long)w * h * bytes;
    if (!in_level_load)
    {
       /* said once each, so the load that should have made it can be found */
@@ -180,21 +229,44 @@ static unsigned hw_upload(unsigned w, unsigned h, unsigned flags)
    return handle;
 }
 
+/* the pairs of a picture's solid texels, through a translation or not */
+static const uint16_t *hw_solid_pairs(const unsigned char *xlat)
+{
+   static uint16_t pair[256];
+   int i;
+   for (i = 0; i < 256; i++)
+      pair[i] = hw_pair(xlat ? xlat[i] : i, 1);
+   return pair;
+}
+
+static unsigned hw_from_lump(int lump, hw_texinfo_t *info, const unsigned char *xlat)
+{
+   rpatch_t p;
+   if (!R_DecodePatch(lump, &p, hw_scratch, hw_solid_pairs(xlat)) || p.width <= 0 || p.height <= 0)
+      return 0;
+   info->w    = (short)p.width;
+   info->h    = (short)p.height;
+   info->left = (short)p.leftoffset;
+   info->top  = (short)p.topoffset;
+   return info->handle = hw_upload((unsigned)p.width, (unsigned)p.height, 0);
+}
+
 static unsigned hw_from_rpatch(const rpatch_t *p, unsigned flags, const unsigned char *xlat)
 {
    int x, y, i;
    int w = p->width, h = p->height;
-   unsigned char *out = hw_scratch((unsigned)(w * h * 4));
+   uint16_t *out = hw_scratch((unsigned)(w * h));
+   uint16_t pair[256], solid = hw_pair(0, 1);
 
+   for (i = 0; i < 256; i++)
+      pair[i] = hw_pair(xlat ? xlat[i] : i, 0);
    for (x = 0; x < w; x++)
    {
       const rcolumn_t *col = &p->columns[x];
-      for (y = 0; y < h; y++)
-      {
-         const unsigned char *rgb = texel[xlat ? xlat[col->pixels[y]] : col->pixels[y]];
-         unsigned char *d = out + ((size_t)y * w + x) * 4;
-         d[0] = rgb[0]; d[1] = rgb[1]; d[2] = rgb[2]; d[3] = 0;
-      }
+      const unsigned char *in = col->pixels;
+      uint16_t *d = out + x;
+      for (y = 0; y < h; y++, d += w)
+         *d = pair[in[y]];
       for (i = 0; i < col->numPosts; i++)
       {
          const rpost_t *post = &col->posts[i];
@@ -202,7 +274,7 @@ static unsigned hw_from_rpatch(const rpatch_t *p, unsigned flags, const unsigned
          if (y1 > h)
             y1 = h;
          for (y = post->topdelta < 0 ? 0 : post->topdelta; y < y1; y++)
-            out[((size_t)y * w + x) * 4 + 3] = 255;
+            out[(size_t)y * w + x] |= solid;
       }
    }
    return hw_upload((unsigned)w, (unsigned)h, flags);
@@ -243,12 +315,12 @@ static void hw_make_flat(int n)
 {
    int dim, i;
    const unsigned char *src;
-   unsigned char *out;
+   uint16_t *out;
 
    if (n < 0 || n >= flat_n || flat_tab[n].handle)
       return;
    dim = hw_flat_dim(n);
-   out = hw_scratch((unsigned)(dim * dim * 4));
+   out = hw_scratch((unsigned)(dim * dim));
    if (n >= numflats)
    {
       src = R_GetSyntheticPicture(n - numflats);
@@ -262,13 +334,7 @@ static void hw_make_flat(int n)
    if (!src)
       return;
    for (i = 0; i < dim * dim; i++)
-   {
-      const unsigned char *rgb = texel[src[i]];
-      out[i * 4 + 0] = rgb[0];
-      out[i * 4 + 1] = rgb[1];
-      out[i * 4 + 2] = rgb[2];
-      out[i * 4 + 3] = 255;
-   }
+      out[i] = hw_pair(src[i], 1);
    if (n < numflats)
       W_UnlockLumpBytes(firstflat + n);
    making_kind = "flat"; making_num = n;
@@ -299,23 +365,20 @@ static int       voxel_n;
 static void hw_make_voxel(int n)
 {
    const voxel_model_t *vox = U_VoxelModel(n);
-   unsigned char *out;
+   uint16_t *out;
    int w, h, band, s, k;
 
    if (n < 0 || n >= voxel_n || voxel_tex[n] || !vox || !vox->slabs)
       return;
    HW_VoxelAtlas(vox->numslabs, vox->zsiz, &w, &h, &band);
-   out = hw_scratch((unsigned)(w * h * 4));
-   memset(out, 0, (size_t)w * h * 4);
+   out = hw_scratch((unsigned)(w * h));
+   memset(out, 0, (size_t)w * h * sizeof(*out));
    for (s = 0; s < vox->numslabs; s++)
    {
       const voxslab_t *sl = &vox->slabs[s];
-      unsigned char *to = out + ((size_t)(s / w) * band * w + (s % w)) * 4;
-      for (k = 0; k < sl->zleng && k < band; k++, to += (size_t)w * 4)
-      {
-         const unsigned char *rgb = texel[vox->pal_remap[sl->col[k]]];
-         to[0] = rgb[0]; to[1] = rgb[1]; to[2] = rgb[2]; to[3] = 255;
-      }
+      uint16_t *to = out + (size_t)(s / w) * band * w + (s % w);
+      for (k = 0; k < sl->zleng && k < band; k++, to += w)
+         *to = hw_pair(vox->pal_remap[sl->col[k]], 1);
    }
    making_kind = "voxel"; making_num = n;
    voxel_tex[n] = hw_upload((unsigned)w, (unsigned)h, 0);
@@ -323,22 +386,12 @@ static void hw_make_voxel(int n)
 
 const hw_texinfo_t *HW_TexLump(int lump)
 {
-   const rpatch_t *p;
    if (lump < 0 || lump >= lump_n)
       return NULL;
    if (lump_tab[lump].handle)
       return &lump_tab[lump];
-   p = R_CachePatchNum(lump);
-   if (!p || p->width <= 0 || p->height <= 0)
-      return NULL;
    making_kind = "patch lump"; making_num = lump;
-   lump_tab[lump].w    = (short)p->width;
-   lump_tab[lump].h    = (short)p->height;
-   lump_tab[lump].left = (short)p->leftoffset;
-   lump_tab[lump].top  = (short)p->topoffset;
-   lump_tab[lump].handle = hw_from_rpatch(p, 0, NULL);
-   R_UnlockPatchNum(lump);
-   return lump_tab[lump].handle ? &lump_tab[lump] : NULL;
+   return hw_from_lump(lump, &lump_tab[lump], NULL) ? &lump_tab[lump] : NULL;
 }
 
 /* --- translated sprites ------------------------------------------------
@@ -355,7 +408,6 @@ static struct
 const hw_texinfo_t *HW_TexLumpXlat(int lump, const unsigned char *xlat)
 {
    unsigned h, i;
-   const rpatch_t *p;
 
    if (!xlat)
       return HW_TexLump(lump);
@@ -369,19 +421,10 @@ const hw_texinfo_t *HW_TexLumpXlat(int lump, const unsigned char *xlat)
       {
          if (lump < 0 || lump >= lump_n)
             return NULL;
-         p = R_CachePatchNum(lump);
-         if (!p || p->width <= 0 || p->height <= 0)
-            return NULL;
          making_kind = "translated patch lump"; making_num = lump;
          xlat_tab[k].lump = lump;
          xlat_tab[k].xlat = xlat;
-         xlat_tab[k].info.w    = (short)p->width;
-         xlat_tab[k].info.h    = (short)p->height;
-         xlat_tab[k].info.left = (short)p->leftoffset;
-         xlat_tab[k].info.top  = (short)p->topoffset;
-         xlat_tab[k].info.handle = hw_from_rpatch(p, 0, xlat);
-         R_UnlockPatchNum(lump);
-         return xlat_tab[k].info.handle ? &xlat_tab[k].info : HW_TexLump(lump);
+         return hw_from_lump(lump, &xlat_tab[k].info, xlat) ? &xlat_tab[k].info : HW_TexLump(lump);
       }
    }
    /* the table is crowded there: the untranslated sprite */
@@ -394,17 +437,12 @@ const hw_texinfo_t *HW_TexLumpXlat(int lump, const unsigned char *xlat)
 static unsigned hw_bright_upload(const rpatch_t *p, const unsigned char *mask, unsigned flags)
 {
    int x, y, w = p->width, h = p->height;
-   unsigned char *out = hw_scratch((unsigned)(w * h * 4));
+   uint16_t *out = hw_scratch((unsigned)(w * h));
    for (x = 0; x < w; x++)
    {
       const rcolumn_t *col = &p->columns[x];
       for (y = 0; y < h; y++)
-      {
-         const unsigned char *rgb = texel[col->pixels[y]];
-         unsigned char *d = out + ((size_t)y * w + x) * 4;
-         d[0] = rgb[0]; d[1] = rgb[1]; d[2] = rgb[2];
-         d[3] = mask[x * h + y] ? 255 : 0;
-      }
+         out[(size_t)y * w + x] = hw_pair(col->pixels[y], mask[x * h + y]);
    }
    return hw_upload((unsigned)w, (unsigned)h, flags);
 }
@@ -440,21 +478,17 @@ static void hw_make_wall_bright(int n)
 static void hw_make_flat_bright(int n)
 {
    const unsigned char *mask, *src;
-   unsigned char *out;
+   uint16_t *out;
    int i;
    if (n < 0 || n >= numflats || n >= flat_n || flat_bright[n] || hw_flat_dim(n) != 64)
       return;
    mask = U_BrightmaskForFlat(n);
    if (!mask || W_LumpLength(firstflat + n) < 4096)
       return;
-   out = hw_scratch(64 * 64 * 4);
+   out = hw_scratch(64 * 64);
    src = (const unsigned char *)W_CacheLumpBytes(firstflat + n);
    for (i = 0; i < 4096; i++)
-   {
-      const unsigned char *rgb = texel[src[i]];
-      out[i * 4 + 0] = rgb[0]; out[i * 4 + 1] = rgb[1]; out[i * 4 + 2] = rgb[2];
-      out[i * 4 + 3] = mask[i] ? 255 : 0;
-   }
+      out[i] = hw_pair(src[i], mask[i]);
    W_UnlockLumpBytes(firstflat + n);
    making_kind = "flat brightmap"; making_num = n;
    flat_bright[n] = hw_upload(64, 64, HW_TEX_REPEAT);
@@ -742,9 +776,12 @@ void HW_TexFree(void)
 {
    hw_tables_free();
    free(scratch);  scratch  = NULL;
-   free(scratch2); scratch2 = NULL;
-   scratch_size = 0;
+   free(wider);    wider    = NULL;
+   scratch_size = wider_size = 0;
 }
+
+/* what the renderer has been given */
+unsigned long HW_TexBytes(void) { return tex_bytes; }
 
 /* everything a level draws with, made before its first frame */
 void HW_TexLevel(void)

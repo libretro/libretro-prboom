@@ -222,6 +222,12 @@ and nothing of Doom.
   layer, the stills and plain white are colours. GL 1.x has no table: it
   has textures of colours, light baked in the vertices, and a colormap
   as a tint.
+- **A texture is two bytes a texel,** its palette number and how solid it is
+  (`hw_scratch`), and goes up so where the renderer can show the number in
+  all three colours (`HW_CAP_PAIRS`: a swizzle, or luminance and alpha).
+  `hw_upload` alone makes four of them, for Direct3D 11, Metal and GL 1.x.
+  Sprites come straight from their lumps (`R_DecodePatch`), not by way of
+  software's columns. `texels=` in the lane holds what they take.
 - **One light formula.** `world.frag` (and its bytecode), the GLSL and
   the ARB program in `hw_gl.c`, `HW_LightFactor` and `light_dark` must
   say the same. It is software's average: 64 levels on walls and
@@ -245,7 +251,11 @@ and nothing of Doom.
   mesh's corners along its seg (`seg_split`) and has a vertex at every
   height the sectors at its ends have (`hw_heights`), so no surface has a
   vertex in the middle of another's edge. The walk tests boxes made from
-  the polygons (`node_box`), never `node->bbox`. A level whose mesh still
+  the polygons (`node_box`), never `node->bbox`. A round of closing
+  it goes over what the last one moved and no more, and one that finds
+  nothing new to do is the last: a fix made before is not a new one
+  (`force_a`). A change for speed there leaves the mesh the same to the bit:
+  hold it up against the old one on many maps. A level whose mesh still
   has an open edge is logged (`floor mesh: N open edges`) and fails
   `tests/hw_host`.
 - **The gate.** Any change under `src/hw`, or to the glue in

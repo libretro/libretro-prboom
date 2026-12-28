@@ -35,6 +35,10 @@ CFLAGS += -I../../libretro/libretro-common/include -DHOST_VULKAN
 ifneq ($(SAN),)
 CFLAGS += -fsanitize=$(SAN) -fno-omit-frame-pointer
 endif
+# what the IWAD's textures may take, in KiB: two bytes a texel where a
+# renderer can show such, and four where it cannot
+TEXELS ?= 15000
+WIDE_TEXELS ?= 30000
 LVP    ?= /usr/share/vulkan/icd.d/lvp_icd.json
 # the run held up against software: far enough into the demos for doors
 # and lifts to have moved, at a wide view
@@ -226,6 +230,11 @@ check: all
 	      prboom-renderer=$$r prboom-render_threads=4 misses=0 2>check.log | tee check_$$r.txt \
 	      || { cat check.log; echo "FAILED: $$r"; exit 1; }; \
 	   grep -q '^frame' check_$$r.txt || { echo "FAILED: $$r drew no frame"; exit 1; }; \
+	done; \
+	for r in gl1 arb2 es2 es3 es31 vulkan; do \
+	   k=$(TEXELS); [ $$r != gl1 ] || k=$(WIDE_TEXELS); \
+	   VK_ICD_FILENAMES=$(LVP) ./hw_host $(CORE) $(IWAD) frames=$(FRAMES) prboom-renderer=$$r texels=$$k \
+	      >check_cmp.txt 2>check.log || { cat check.log; echo "FAILED: $$r, its textures"; exit 1; }; \
 	done; \
 	cmp check_es2.txt check_es3.txt  || { echo "FAILED: ES2 and ES3 frames differ"; exit 1; }; \
 	cmp check_es3.txt check_es31.txt || { echo "FAILED: ES3 and ES3.1 frames differ"; exit 1; }; \
@@ -693,10 +702,10 @@ check-d3d: hw_host_d3d.exe
 	   grep -c '^against' check_cmp.txt | grep -q '^2$$' || { cat check.log; echo "FAILED: $$r compared too few HDR frames"; exit 1; }; \
 	done; \
 	for r in $(D3DS); do \
-	   k="kept=$(STORE_KEPT)"; e=; d=$$r; \
+	   k="kept=$(STORE_KEPT)"; e=; d=$$r; t=$(TEXELS); [ $$r != d3d11 ] || t=$(WIDE_TEXELS); \
 	   case $$r in d3d9) k=;; d3d9sm2) k=; e=HOST_D3D9_SM2=1; d=d3d9;; esac; \
 	   $(D3DHOST) out=check_dcmp prboom-renderer=$$d prboom-render_threads=4 \
-	      misses=0 against=check_dsw bar=0 far=5 holes=6 rows=40 drawn=160 $$k >check_cmp.txt 2>check.log \
+	      misses=0 against=check_dsw bar=0 far=5 holes=6 rows=40 drawn=160 texels=$$t $$k >check_cmp.txt 2>check.log \
 	      || { grep '^against' check_cmp.txt; cat check.log; echo "FAILED: $$r"; exit 1; }; \
 	   grep -c '^against' check_cmp.txt | grep -q '^3$$' || { cat check.log; echo "FAILED: $$r compared too few frames"; exit 1; }; \
 	   [ $$r != d3d9sm2 ] || grep -q 'shader model 2' check.log || { cat check.log; echo "FAILED: $$r is not of shader model 2"; exit 1; }; \
@@ -752,7 +761,7 @@ check-deko3d: hw_host_dk
 	      || { echo "FAILED: deko3d compared too few frames, $$what"; exit 1; }; \
 	   grep '^deko3d' check_cmp.txt | sed "s|^deko3d|deko3d, $$what|"; \
 	}; \
-	pair "the demos" A= $(IWAD) "bar=0 far=5 holes=6 rows=40 drawn=160 kept=$(STORE_KEPT)" frames=$(LONG) dump=$(LONG_DUMP); \
+	pair "the demos" A= $(IWAD) "bar=0 far=5 holes=6 rows=40 drawn=160 texels=$(TEXELS) kept=$(STORE_KEPT)" frames=$(LONG) dump=$(LONG_DUMP); \
 	for a in 0 1; do \
 	   pair "the melt (run-ahead $$a)" HOST_DK_ALL=200 $(IWAD) "bar=0 far=$(MELT_FAR)" \
 	      frames=$(MELT_FRAMES) dump=$(MELT_DUMP) press=$(MELT_PRESS) again=$$a; \

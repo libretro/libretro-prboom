@@ -166,6 +166,7 @@ typedef struct hw_texinfo
 } hw_texinfo_t;
 void HW_TexInit(void);
 void HW_TexLevel(void);
+unsigned long HW_TexBytes(void);
 void HW_TexFree(void);
 unsigned HW_TexHandle(unsigned texref);        /* main thread: makes on a miss */
 const hw_texinfo_t *HW_TexLump(int lump);      /* main thread: makes on a miss */

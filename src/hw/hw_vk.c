@@ -94,6 +94,7 @@ typedef struct vk_tex
    VkImageView view;
    VkDescriptorSet set;
    unsigned w, h;
+   unsigned bytes;               /* of a texel */
    int uploaded;
 } vk_tex_t;
 
@@ -974,10 +975,10 @@ static void vk_queue_copy(unsigned tex, const unsigned char *rgba,
    void *dst;
    if (y0 >= t->h || rows > t->h - y0)
       return;
-   dst = vk_stage_alloc((VkDeviceSize)t->w * rows * 4, &buf, &off);
+   dst = vk_stage_alloc((VkDeviceSize)t->w * rows * t->bytes, &buf, &off);
    if (!dst)
       return;
-   memcpy(dst, rgba, (size_t)t->w * rows * 4);
+   memcpy(dst, rgba, (size_t)t->w * rows * t->bytes);
    vk.copies = (vk_copy_t *)vk_grow(vk.copies, &vk.copy_cap, vk.num_copies + 1, sizeof(vk_copy_t));
    vk.copies[vk.num_copies].tex    = tex;
    vk.copies[vk.num_copies].src    = buf;
@@ -1002,10 +1003,11 @@ static unsigned vk_tex_create(unsigned w, unsigned h, const unsigned char *rgba,
    memset(t, 0, sizeof(*t));
    t->w = w;
    t->h = h;
+   t->bytes = flags & HW_TEX_PAIRS ? 2 : 4;
    memset(&ii, 0, sizeof(ii));
    ii.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
    ii.imageType = VK_IMAGE_TYPE_2D;
-   ii.format = VK_FORMAT_R8G8B8A8_UNORM;
+   ii.format = flags & HW_TEX_PAIRS ? VK_FORMAT_R8G8_UNORM : VK_FORMAT_R8G8B8A8_UNORM;
    ii.extent.width = w; ii.extent.height = h; ii.extent.depth = 1;
    ii.mipLevels = 1; ii.arrayLayers = 1;
    ii.samples = VK_SAMPLE_COUNT_1_BIT;
@@ -1046,7 +1048,12 @@ static unsigned vk_tex_create(unsigned w, unsigned h, const unsigned char *rgba,
    vi.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
    vi.image = t->image;
    vi.viewType = VK_IMAGE_VIEW_TYPE_2D;
-   vi.format = VK_FORMAT_R8G8B8A8_UNORM;
+   vi.format = ii.format;
+   if (flags & HW_TEX_PAIRS)
+   {
+      vi.components.r = vi.components.g = vi.components.b = VK_COMPONENT_SWIZZLE_R;
+      vi.components.a = VK_COMPONENT_SWIZZLE_G;
+   }
    vi.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
    vi.subresourceRange.levelCount = 1;
    vi.subresourceRange.layerCount = 1;
@@ -1543,7 +1550,7 @@ const hw_backend_t hw_backend_vk =
 {
    "Vulkan",
    HW_CAP_CLIP_Y_DOWN | HW_CAP_DEPTH_ZERO_ONE | HW_CAP_NPOT_REPEAT | HW_CAP_UPSCALER
-      | HW_CAP_STORE | HW_CAP_SHOWN,
+      | HW_CAP_STORE | HW_CAP_SHOWN | HW_CAP_PAIRS,
    vk_init,
    vk_deinit,
    vk_tex_create,

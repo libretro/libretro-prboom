@@ -7,6 +7,7 @@
  * walls and planes reads the map and writes only the caller's context,
  * so any number of threads do that side by side (HW_SceneSubsectors).
  */
+#include <stddef.h>
 #include <stdlib.h>
 #include <string.h>
 #include <math.h>
@@ -109,6 +110,7 @@ struct mobj_s **hw_vis_things;
 #define SPR_WIDE   8           /* and one that is in as many is wide */
 #define SPR_ROWS   64
 #define SPR_COLS   12
+#define SPR_EDGES  16         /* theirs, and up to a multiple of four */
 typedef struct
 {
    float z, v, pull;       /* pull: how far to it along the line of sight */
@@ -200,6 +202,7 @@ static struct
 } walk_done;
 int  hw_num_vis_things;
 static int vis_things_cap;
+#define THINGS_AHEAD 8         /* asked for before they are looked at */
 /* the sky the view shows: 0 for the level's, or the PL_SKYFLAT transfer of
  * the nearest sky sector in view (a sky set by a 271/272 line) */
 static int sky_transfer, sky_found, sky_box;
@@ -1890,6 +1893,11 @@ static int *sub_plane;
 static int *sec_under, *sec_over;
 /* the segs of each line: line_seg[line_first[n]] up to the next one's */
 static int *line_first, *line_seg;
+/* What a sprite is held against (hw_sprite_cols), close together: a line's
+ * right, top, left and bottom, and a seg's start and way in the order of
+ * line_seg. */
+static fixed_t (*line_box)[4];
+static float   (*line_run)[4];
 
 /* the ground a subsector's floor and walls cover: x0 y0 x1 y1 */
 static float *sub_box;
@@ -1960,6 +1968,8 @@ void HW_SceneFree(void)
    free(sec_over);     sec_over = NULL;
    free(line_first);   line_first = NULL;
    free(line_seg);     line_seg = NULL;
+   free(line_box);     line_box = NULL;
+   free(line_run);     line_run = NULL;
    free(hw_vis_subs);  hw_vis_subs = NULL;
    free(hw_vis_things); hw_vis_things = NULL;
    free(spr_mem);      spr_mem = NULL;
@@ -2212,6 +2222,25 @@ static void line_segs(void)
          n = (int)(segs[i].linedef - lines) + 1;
          line_seg[line_first[n]++] = i;
       }
+   line_box = (fixed_t (*)[4])malloc(sizeof(*line_box) * ((size_t)numlines + 1));
+   line_run = (float (*)[4])malloc(sizeof(*line_run) * ((size_t)numsegs + 1));
+   if (!line_box || !line_run)
+      return;
+   for (i = 0; i < numlines; i++)
+   {
+      line_box[i][0] = lines[i].bbox[BOXRIGHT];
+      line_box[i][1] = lines[i].bbox[BOXTOP];
+      line_box[i][2] = lines[i].bbox[BOXLEFT];
+      line_box[i][3] = lines[i].bbox[BOXBOTTOM];
+   }
+   for (i = 0; i < line_first[numlines]; i++)
+   {
+      const seg_t *seg = &segs[line_seg[i]];
+      line_run[i][0] = HW_F(seg->v1->x);
+      line_run[i][1] = HW_F(seg->v1->y);
+      line_run[i][2] = HW_F(seg->v2->x) - line_run[i][0];
+      line_run[i][3] = HW_F(seg->v2->y) - line_run[i][1];
+   }
 }
 
 /* The highest ceiling of the level: nothing is to be hidden above it. */
@@ -2426,7 +2455,7 @@ void HW_SceneLevel(void)
    for (th = thinkercap.next; th != &thinkercap; th = th->next)
       nthings++;
    vis_things_cap = nthings * 2 + 4096;
-   hw_vis_things  = (struct mobj_s **)malloc(sizeof(*hw_vis_things) * (size_t)vis_things_cap);
+   hw_vis_things  = (struct mobj_s **)calloc((size_t)vis_things_cap + THINGS_AHEAD, sizeof(*hw_vis_things));
    vert_ang       = (hw_vertang_t *)calloc((size_t)numvertexes + 1, sizeof(*vert_ang));
    walk_make();
    hw_sprites_level(nthings);
@@ -2490,6 +2519,10 @@ typedef struct
    unsigned sides;          /* its segs' count */
    unsigned looks;          /* of all its sectors, as last collected */
    unsigned skies;          /* looks when its skies were last looked at, and one */
+   unsigned walls;          /* how many times one of its sides has changed */
+   unsigned opens;          /* looks and walls when these were looked at, and one: */
+   unsigned windows;        /* the segs that a sky may be over, a bit for each, the
+                             * last for all from there (hw_sky_windows) */
    unsigned looked;         /* keep_tic when line portals were looked for */
    unsigned told;           /* and when its sides were looked at */
    unsigned char sides_odd;
@@ -2782,7 +2815,10 @@ static void keep_tell(int n)
    int k;
    if (n >= 0 && n < numsides)
       for (k = side_first[n]; k < side_first[n + 1]; k++)
+      {
          keep_sub[side_sub[k]].sides++;
+         keep_sub[side_sub[k]].walls++;
+      }
 }
 
 /* a side as it is now, against what it was */
@@ -3675,7 +3711,11 @@ static void walk_into(const sector_t *s)
    }
    for (mo = s->thinglist; mo; mo = mo->snext)
       if (hw_num_vis_things < vis_things_cap)
+      {
+         /* most likely those of the last scene, in its order */
+         PREFETCH((const char *)hw_vis_things[hw_num_vis_things + THINGS_AHEAD] + offsetof(mobj_t, snext));
          hw_vis_things[hw_num_vis_things++] = mo;
+      }
 }
 
 static void hw_visit(int num)
@@ -5340,10 +5380,12 @@ void HW_SceneSubsectors(hw_ctx_t *c, int first, int last, int step)
       const subsector_t *sub = &subsectors[num];
       sector_t tempsec;
       int floorlight, ceilinglight;
-      const sector_t *front = R_FakeFlat(sub->sector, &tempsec, &floorlight, &ceilinglight, FALSE);
+      const sector_t *front = sub->sector;
       const polyobj_t *po;
       int ex = hw_view.extralight << 4;
 
+      if (front->heightsec != -1)
+         front = R_FakeFlat(sub->sector, &tempsec, NULL, NULL, FALSE);
       if (hw_lights_on())
          hw_lights_at(c, num);
       hw_sky_cap(c, num, front);
@@ -5365,6 +5407,7 @@ void HW_SceneSubsectors(hw_ctx_t *c, int first, int last, int step)
          continue;
       }
 
+      front = R_FakeFlat(sub->sector, &tempsec, &floorlight, &ceilinglight, FALSE);
       /* A portal's plane is a window in the view itself: left out, or
        * see-through as far as the portal says.  Inside a portal's or a
        * skybox's scene it is the flat it was given. */
@@ -5709,18 +5752,88 @@ static int hw_wall_side(float px, float py, float dx, float dy, float dist)
    return from < dist && to < dist ? -1 : from > dist && to > dist ? 1 : 0;
 }
 
+/* The columns' edges a wall is over, held against how far each is drawn
+ * already: 1.0 where it is, less for nearer, more for farther. */
+typedef struct
+{
+   float edge[SPR_EDGES];             /* how far */
+   float ex[SPR_EDGES], ey[SPR_EDGES];  /* where, from the view */
+   float at[SPR_EDGES];               /* and of the way across */
+} hw_sprcols_t;
+
+static void hw_sprite_wall(hw_sprcols_t *e, const float *run, int front, float at_eye,
+      float at0, float at1, float dist, float most)
+{
+   const float px = run[0], py = run[1], dx = run[2], dy = run[3];
+   const float len2 = dx * dx + dy * dy, lift = SPR_LIFT * 2.0f / dist;
+   int k;
+#ifdef HW_SSE2
+   const __m128 eye = _mm_set1_ps(at_eye), none = _mm_setzero_ps();
+   for (k = 0; k <= SPR_COLS; k += 4)
+   {
+      __m128 was  = _mm_loadu_ps(e->edge + k);
+      __m128 at   = _mm_add_ps(_mm_set1_ps(at0), _mm_mul_ps(_mm_set1_ps(at1 - at0), _mm_loadu_ps(e->at + k)));
+      __m128 t    = _mm_div_ps(eye, _mm_sub_ps(eye, at));
+      __m128 wx   = _mm_add_ps(_mm_set1_ps(hw_view.x), _mm_mul_ps(_mm_loadu_ps(e->ex + k), t));
+      __m128 wy   = _mm_add_ps(_mm_set1_ps(hw_view.y), _mm_mul_ps(_mm_loadu_ps(e->ey + k), t));
+      __m128 along = _mm_add_ps(_mm_mul_ps(_mm_sub_ps(wx, _mm_set1_ps(px)), _mm_set1_ps(dx)),
+            _mm_mul_ps(_mm_sub_ps(wy, _mm_set1_ps(py)), _mm_set1_ps(dy)));
+      __m128 is   = _mm_and_ps(_mm_cmpge_ps(along, none), _mm_cmple_ps(along, _mm_set1_ps(len2)));
+      if (front)
+      {
+         is = _mm_and_ps(is, _mm_cmplt_ps(at, none));
+         t  = _mm_max_ps(_mm_sub_ps(t, _mm_set1_ps(lift)), _mm_set1_ps(most));
+         is = _mm_and_ps(is, _mm_cmplt_ps(t, was));
+      }
+      else
+      {
+         is = _mm_and_ps(is, _mm_and_ps(_mm_cmpgt_ps(at, none),
+                  _mm_cmplt_ps(at, _mm_set1_ps(at_eye * 0.75f))));
+         t  = _mm_add_ps(t, _mm_set1_ps(lift));
+         is = _mm_and_ps(is, _mm_and_ps(_mm_cmpge_ps(was, _mm_set1_ps(1.0f)), _mm_cmpgt_ps(t, was)));
+      }
+      _mm_storeu_ps(e->edge + k, _mm_or_ps(_mm_and_ps(is, t), _mm_andnot_ps(is, was)));
+   }
+#else
+   for (k = 0; k <= SPR_COLS; k++)
+   {
+      float at = at0 + (at1 - at0) * e->at[k], t, along;
+      if (front ? at >= 0.0f : at <= 0.0f || at >= at_eye * 0.75f)
+         continue;
+      t = at_eye / (at_eye - at);
+      along = (hw_view.x + e->ex[k] * t - px) * dx + (hw_view.y + e->ey[k] * t - py) * dy;
+      if (along < 0.0f || along > len2)
+         continue;
+      if (!front)
+      {
+         t += lift;
+         if (e->edge[k] >= 1.0f && t > e->edge[k])
+            e->edge[k] = t;
+         continue;
+      }
+      t -= lift;
+      if (t < most)
+         t = most;
+      if (t < e->edge[k])
+         e->edge[k] = t;
+   }
+#endif
+}
+
 static int hw_sprite_cols(float *pull, int *upto, float x, float y, float x0, float y0,
       float x1, float y1, float dist)
 {
    float lo_x = x0 < x1 ? x0 : x1, hi_x = x0 < x1 ? x1 : x0;
    float lo_y = y0 < y1 ? y0 : y1, hi_y = y0 < y1 ? y1 : y0;
-   float edge[SPR_COLS + 1], most = (HW_VIEW_NEAR + 1.0f) / dist;
+   hw_sprcols_t e;
+   float *edge = e.edge, most = (HW_VIEW_NEAR + 1.0f) / dist;
    int bx0, bx1, by0, by1, bx, by, k, n = 1;
+   int had[8], nhad = 0;              /* the lines met last, as one is in many blocks */
    fixed_t out_l, out_r, out_b, out_t;
 
    pull[0] = 1.0f;
    upto[0] = SPR_COLS;
-   if (!blockmap || !line_first || !line_seg || dist <= HW_VIEW_NEAR + 2.0f)
+   if (!blockmap || !line_first || !line_box || !line_run || dist <= HW_VIEW_NEAR + 2.0f)
       return 1;
    out_l = (fixed_t)(lo_x * 65536.0f);
    out_r = (fixed_t)(hi_x * 65536.0f);
@@ -5743,15 +5856,22 @@ static int hw_sprite_cols(float *pull, int *upto, float x, float y, float x0, fl
          const long *list = blockmaplump + blockmap[by * bmapwidth + bx];
          for (; *list != -1; list++)
          {
-            const line_t *l = &lines[*list];
+            const line_t *l;
+            const fixed_t *box;
             const sector_t *f, *b;
             float px, py, dx, dy;
             int m;
             if (*list < 0 || *list >= numlines)
                continue;
-            if (l->bbox[BOXRIGHT] < out_l || l->bbox[BOXLEFT] > out_r
-                  || l->bbox[BOXTOP] < out_b || l->bbox[BOXBOTTOM] > out_t)
+            box = line_box[*list];
+            if (box[0] < out_l || box[1] < out_b || box[2] > out_r || box[3] > out_t)
                continue;
+            for (k = nhad < 8 ? nhad : 8; k-- > 0 && had[k] != *list;)
+               ;
+            if (k >= 0)
+               continue;
+            had[nhad++ & 7] = (int)*list;
+            l  = &lines[*list];
             px = HW_F(l->v1->x); py = HW_F(l->v1->y);
             dx = HW_F(l->dx);    dy = HW_F(l->dy);
             if ((px < lo_x && px + dx < lo_x) || (px > hi_x && px + dx > hi_x)
@@ -5764,11 +5884,11 @@ static int hw_sprite_cols(float *pull, int *upto, float x, float y, float x0, fl
                continue;
             for (m = line_first[*list]; m < line_first[*list + 1]; m++)
             {
-               const seg_t *seg = &segs[line_seg[m]];
-               float len2, at_eye, at_mid, at0, at1;
+               const float *run = line_run[m];
+               float at_eye, at_mid, at0, at1;
                int side, front;
-               px = HW_F(seg->v1->x);      py = HW_F(seg->v1->y);
-               dx = HW_F(seg->v2->x) - px; dy = HW_F(seg->v2->y) - py;
+               px = run[0]; py = run[1];
+               dx = run[2]; dy = run[3];
                at_eye = (hw_view.x - px) * dy - (hw_view.y - py) * dx;
                at_mid = (x - px) * dy - (y - py) * dx;
                if (at_eye <= 0.0f)
@@ -5776,7 +5896,8 @@ static int hw_sprite_cols(float *pull, int *upto, float x, float y, float x0, fl
                front = at_mid > 0.0f;
                /* on it: the side software takes that for */
                if (fabs(at_mid) < 0.01f * (fabs(dx) + fabs(dy)))
-                  front = !R_PointOnSegSide((fixed_t)(x * 65536.0f), (fixed_t)(y * 65536.0f), seg);
+                  front = !R_PointOnSegSide((fixed_t)(x * 65536.0f), (fixed_t)(y * 65536.0f),
+                        &segs[line_seg[m]]);
                at0 = (x0 - px) * dy - (y0 - py) * dx;
                at1 = (x1 - px) * dy - (y1 - py) * dx;
                if (front ? at0 >= 0.0f && at1 >= 0.0f : at0 <= 0.0f && at1 <= 0.0f)
@@ -5789,35 +5910,15 @@ static int hw_sprite_cols(float *pull, int *upto, float x, float y, float x0, fl
                if (n == 1)
                {
                   n = SPR_COLS;
-                  for (k = 0; k <= n; k++)
-                     edge[k] = 1.0f;
-               }
-               len2 = dx * dx + dy * dy;
-               for (k = 0; k <= n; k++)
-               {
-                  float s = (float)k / (float)SPR_COLS;
-                  float ex = x0 + (x1 - x0) * s, ey = y0 + (y1 - y0) * s;
-                  float at = at0 + (at1 - at0) * s, t, along;
-                  if (front ? at >= 0.0f : at <= 0.0f || at >= at_eye * 0.75f)
-                     continue;
-                  t = at_eye / (at_eye - at);
-                  along = (hw_view.x + (ex - hw_view.x) * t - px) * dx
-                        + (hw_view.y + (ey - hw_view.y) * t - py) * dy;
-                  if (along < 0.0f || along > len2)
-                     continue;
-                  if (!front)
+                  for (k = 0; k < SPR_EDGES; k++)
                   {
-                     t += SPR_LIFT * 2.0f / dist;
-                     if (edge[k] >= 1.0f && t > edge[k])
-                        edge[k] = t;
-                     continue;
+                     e.at[k]   = (float)k / (float)SPR_COLS;
+                     e.ex[k]   = x0 + (x1 - x0) * e.at[k] - hw_view.x;
+                     e.ey[k]   = y0 + (y1 - y0) * e.at[k] - hw_view.y;
+                     e.edge[k] = 1.0f;
                   }
-                  t -= SPR_LIFT * 2.0f / dist;
-                  if (t < most)
-                     t = most;
-                  if (t < edge[k])
-                     edge[k] = t;
                }
+               hw_sprite_wall(&e, run, front, at_eye, at0, at1, dist, most);
             }
          }
       }
@@ -6538,7 +6639,13 @@ void HW_SceneThings(hw_ctx_t *c, int threads)
          s->reach  = reach < 4.0f ? reach : 4.0f;
          s->strips = (float)SPR_STRIPS / (s->reach * 2.0f);
          for (; k < hw_num_vis_things && s->things < SPR_THINGS; k++)
+         {
+            const char *next = (const char *)hw_vis_things[k + THINGS_AHEAD];
+            PREFETCH(next + offsetof(mobj_t, x));
+            PREFETCH(next + offsetof(mobj_t, info));
+            PREFETCH(next + offsetof(mobj_t, PrevX));
             s->things += hw_thing_look(c, hw_vis_things[k], frac, reach, &s->drawn[s->things]);
+         }
       }
       if (num > 1)
          R_RenderMTWait();
@@ -6903,6 +7010,40 @@ static int hw_marks(const seg_t *seg, const sector_t *f, const sector_t *b, int 
       || b->ceilinglightsec != f->ceilinglightsec;
 }
 
+static int hw_window_seg(const seg_t *seg)
+{
+   return !seg->miniseg && seg->linedef && seg->sidedef;
+}
+
+/* Which segs of a subsector in view a sky may be over or under, wherever the
+ * view is: a bit for each, the last for all from there.  Worked out again as
+ * its sectors or walls change, or each time where more has a say in it. */
+static unsigned hw_sky_segs(int num)
+{
+   const subsector_t *sub = &subsectors[num];
+   const sector_t *front = sub->sector;
+   keep_sub_t *ks = keep_on ? &keep_sub[num] : NULL;
+   const unsigned key = ks ? ks->looks + ks->walls + 1u : 0u;
+   unsigned some = 0;
+   int j;
+   if (!ks || !key || ks->moves || sector_portals_active || line_portals_active)
+      return ~0u;
+   if (ks->opens == key)
+      return ks->windows;
+   for (j = 0; j < sub->numlines; j++)
+   {
+      const seg_t *seg = &segs[sub->firstline + j];
+      const sector_t *back = seg->backsector;
+      if (hw_window_seg(seg) && (front->heightsec != -1 || (back && back->heightsec != -1)
+               || (front->ceilingpic == skyflatnum && hw_marks(seg, front, back, 0))
+               || (front->floorpic == skyflatnum && hw_marks(seg, front, back, 1))))
+         some |= 1u << (j < 31 ? j : 31);
+   }
+   ks->windows = some;
+   ks->opens   = key;
+   return some;
+}
+
 /* Sectors in view with skies of their own.  As in software, a line that
  * ends a sector's sky has that sky over it up to the top of the view, or
  * down to the bottom for a floor, and the nearer lines go over the
@@ -6921,10 +7062,13 @@ static void hw_sky_windows(hw_ctx_t *c, const hw_sky_t *first, float vw, float v
       const sector_t *front;
       const hw_sky_t *k = first;
       int j, floor, n, id;
+      unsigned some;
       if (sub->sector->ceilingpic != skyflatnum && sub->sector->floorpic != skyflatnum)
          continue;
       id = (sub->sector->sky & PL_SKYFLAT) ? sub->sector->sky : 0;
       if (id == sky_transfer && lo > hi)
+         continue;
+      if (!(some = hw_sky_segs(hw_vis_subs[i])))
          continue;
       if (id != sky_transfer)
       {
@@ -6945,7 +7089,7 @@ static void hw_sky_windows(hw_ctx_t *c, const hw_sky_t *first, float vw, float v
          const sector_t *back = seg->backsector;
          float x1, y1, x2, y2;
          int a1, a2;
-         if (seg->miniseg || !seg->linedef || !seg->sidedef)
+         if (!(some & (1u << (j < 31 ? j : 31))) || !hw_window_seg(seg))
             continue;
          a1 = (int)(hw_vert_angle(seg->v1) - (unsigned)viewangle);
          a2 = (int)(hw_vert_angle(seg->v2) - (unsigned)viewangle);

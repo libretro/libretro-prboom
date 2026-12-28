@@ -205,7 +205,14 @@ and nothing of Doom.
   (`hw_sprite_rows`): the same pixels, at a depth that shows. The part
   past a wall the thing stands before goes the same way
   (`hw_sprite_cols`), and a nearer sprite such a part would cover is
-  drawn nearer still (`hw_sprites_order`).
+  drawn nearer still (`hw_sprites_order`). The walls are held
+  against it from copies made with the level (`line_box`, `line_run`), in
+  four columns at once where there is SSE2: change both ways alike.
+- **Where another sky ends is looked up, not asked each frame.**
+  `hw_sky_segs` has the segs of a subsector that may have a sky over them
+  (`hw_marks`) for as long as its sectors' counts and `walls` stand. What
+  `hw_marks` comes to ask of must be in those. `walls` is counted by
+  `keep_tell` alone, as other threads count `sides`.
 - **Never read the frame's vertices back.** They may be mapped GPU
   memory. What needs a second look is worked out in plain memory, and
   each vertex is written once and in order, as sprites are

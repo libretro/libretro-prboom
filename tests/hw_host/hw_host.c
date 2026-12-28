@@ -990,7 +990,8 @@ static int wad_from(char *arg, int maps)
  * north a niche with neither a step nor a lintel of texture.  The far
  * end has a sky of its own, a line's upper texture (271).  The niche's
  * floor is a wall texture, its walls one 72 wide, and a barrel before it
- * is in a frame it has no picture for. */
+ * is in a frame it has no picture for.
+ * mkyard2=<path>: and the light of the far end flashes. */
 #define YARD_X 4
 #define YARD_Y 4
 static const short yard_xs[4][YARD_X + 1] = { { 0, 256, 384, 512, 640 }, { 0, 256, 384, 640, 1024 },
@@ -1148,7 +1149,7 @@ static int make_switch(const char *path)
    return 0;
 }
 
-static int make_yard(const char *path, int court)
+static int make_yard(const char *path, int court, int flash)
 {
    static const char *const names[5] = { "E1M1", "TEXTMAP", "ZNODES", "ENDMAP", "DEHACKED" };
    static const char deh[] = "Patch File for DeHackEd v3.0\n\nDoom version = 19\nPatch format = 6\n\n"
@@ -1204,7 +1205,7 @@ static int make_yard(const char *path, int court)
          "sector { heightfloor = 24; heightceiling = 72; texturefloor = \"STARTAN2\"; "
          "textureceiling = \"CEIL3_5\"; lightlevel = 200; }\n"
          "sector { heightfloor = 0; heightceiling = 88; texturefloor = \"FLOOR4_8\"; "
-         "textureceiling = \"F_SKY1\"; lightlevel = 200; id = 9; }\n");
+         "textureceiling = \"F_SKY1\"; lightlevel = 200; id = 9;%s }\n", flash ? " special = 3;" : "");
    for (i = 0; i <= YARD_X; i++)
    {
       int j;
@@ -1590,13 +1591,15 @@ int main(int argc, char **argv)
    if (argc == 2 && !strncmp(argv[1], "mkswitch=", 9))
       return make_switch(argv[1] + 9);
    if (argc == 2 && !strncmp(argv[1], "mkyard=", 7))
-      return make_yard(argv[1] + 7, 0);
+      return make_yard(argv[1] + 7, 0, 0);
+   if (argc == 2 && !strncmp(argv[1], "mkyard2=", 8))
+      return make_yard(argv[1] + 8, 0, 1);
    if (argc == 2 && !strncmp(argv[1], "mkcourt=", 8))
-      return make_yard(argv[1] + 8, 1);
+      return make_yard(argv[1] + 8, 1, 0);
    if (argc == 2 && !strncmp(argv[1], "mkcourt2=", 9))
-      return make_yard(argv[1] + 9, 2);
+      return make_yard(argv[1] + 9, 2, 0);
    if (argc == 2 && !strncmp(argv[1], "mkfield=", 8))
-      return make_yard(argv[1] + 8, 3);
+      return make_yard(argv[1] + 8, 3, 0);
    /* mkportals=<path>: mkportal's, with two more walls that are line portals.
     * mkportal=<path>: writes a PWAD whose E1M1 is a room with its floor
     * in two halves, each a window by a pair of stacked-sector things

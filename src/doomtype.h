@@ -131,4 +131,11 @@ enum patch_translation_e {
   VPT_FITSCREEN = 8,
 };
 
+/* asks for memory that is about to be read: any address will do */
+#if defined(__GNUC__)
+#define PREFETCH(p) __builtin_prefetch(p)
+#else
+#define PREFETCH(p) ((void)0)
+#endif
+
 #endif

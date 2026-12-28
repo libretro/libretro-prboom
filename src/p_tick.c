@@ -31,6 +31,8 @@
  *
  *-----------------------------------------------------------------------------*/
 
+#include <stddef.h>
+
 #include <string.h>
 
 #include "doomstat.h"
@@ -296,6 +298,12 @@ static void P_RunThinkers (void)
        currentthinker != &thinkercap;
        currentthinker = currentthinker->next)
   {
+    /* the next one, on its way while this one thinks: what a thing at rest
+     * reads */
+    const char *next = (const char *)currentthinker->next;
+    PREFETCH(next);
+    PREFETCH(next + offsetof(mobj_t, momx));
+    PREFETCH(next + offsetof(mobj_t, PrevX));
     /* a thing moves no part of the map */
     if (newthinkerpresent
         && currentthinker->function.arg1 != (void (*)(void *))P_MobjThinker)

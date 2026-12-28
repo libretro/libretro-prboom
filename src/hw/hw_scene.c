@@ -233,9 +233,12 @@ typedef struct
 {
    double *x, *y;
    int *rep;               /* what a folded corner became */
-   int *next_fine, *next_edge;
-   int *head_fine, *head_edge;
+   int *next_fine, *head_fine;
    unsigned mask;
+   /* the corners that may lie on an edge, each cell's together */
+   struct weld_near { double x, y; int id, ex, ey; } *near_at;
+   int *near_first;
+   unsigned near_mask;
    int n, n_map;
 } weld_t;
 
@@ -246,7 +249,10 @@ static unsigned weld_hash(int cx, int cy, unsigned mask)
 
 static int weld_cell(double v, double cell)
 {
-   return (int)floor(v / cell);
+   int c;
+   v /= cell;
+   c = (int)v;
+   return (double)c > v ? c - 1 : c;
 }
 
 static int weld_add(weld_t *w, double x, double y)
@@ -306,6 +312,9 @@ static double fin_reach = WELD_MAP + 0.01;
 /* corners an edge takes although they lie further off than that: the
  * mesh already has the two edges that go round by them (sub_close) */
 static int *force_a, *force_b, *force_c, force_n, force_cap;
+/* The corners along each seg as the first round found them, which are all
+ * there will be: a round only takes some away.  -1 where they are too many. */
+static int *along, along_n, along_cap, *along_first, *along_count;
 
 /* the corners lying on a-b, in order along it; returns how many */
 static int fin_edge(const weld_t *w, int a, int b, int room)
@@ -316,6 +325,7 @@ static int fin_edge(const weld_t *w, int a, int b, int room)
    int steep = fabs(ey) > fabs(ex);
    double u0 = steep ? ay : ax, u1 = steep ? w->y[b] : w->x[b];
    double v0 = steep ? ax : ay, v1 = steep ? w->x[b] : w->y[b];
+   double wide = fin_reach * len * (1.0 + 1.0e-9);
    int cu, cu0, cu1, n = 0, i;
 
    if (len < 0.5)
@@ -350,18 +360,24 @@ static int fin_edge(const weld_t *w, int a, int b, int room)
       for (cv = cv0; cv <= cv1; cv++)
       {
          int cx = steep ? cv : cu, cy = steep ? cu : cv, id;
-         for (id = w->head_edge[weld_hash(cx, cy, w->mask)]; id >= 0; id = w->next_edge[id])
+         unsigned h = weld_hash(cx, cy, w->near_mask);
+         const struct weld_near *c = w->near_at + w->near_first[h], *end = w->near_at + w->near_first[h + 1];
+         for (; c < end; c++)
          {
-            double px = w->x[id] - ax, py = w->y[id] - ay;
-            double t, d;
-            if (id == a || id == b || w->rep[id] != id)
+            double px = c->x - ax, py = c->y - ay, t, d;
+            if (c->ex != cx || c->ey != cy)
                continue;
-            if (weld_cell(w->x[id], EDGE_CELL) != cx || weld_cell(w->y[id], EDGE_CELL) != cy)
+            /* most are nowhere near it */
+            d = px * ey - py * ex;
+            if (d > wide || d < -wide)
+               continue;
+            id = c->id;
+            if (id == a || id == b || w->rep[id] != id)
                continue;
             t = (px * ex + py * ey) / len2;
             if (t * len < 1e-4 || (1.0 - t) * len < 1e-4)
                continue;
-            d = fabs(px * ey - py * ex) / len;
+            d = fabs(d) / len;
             /* a welded corner swings its edges by up to the weld's reach */
             if (d > fin_reach)
                continue;
@@ -385,10 +401,12 @@ static int fin_edge(const weld_t *w, int a, int b, int room)
 }
 
 /* directed edges a->b, to tell which of them has a neighbour */
-static unsigned edge_slot(const int *ea, const int *eb, unsigned mask, int a, int b)
+typedef struct { int a, b; } edge_t;
+
+static unsigned edge_slot(const edge_t *ed, unsigned mask, int a, int b)
 {
    unsigned h = (((unsigned)a * 2654435761u) ^ ((unsigned)b * 40503u)) & mask;
-   while (ea[h] >= 0 && (ea[h] != a || eb[h] != b))
+   while (ed[h].a >= 0 && (ed[h].a != a || ed[h].b != b))
       h = (h + 1) & mask;
    return h;
 }
@@ -447,16 +465,70 @@ static int ring_join(const weld_t *w, int n)
 }
 
 /* whether a point is inside the map: a ray from it crosses the map's
- * one-sided lines an odd number of times */
+ * one-sided lines an odd number of times.  The lines are listed by the
+ * strips of the map, from south to north, that they reach into. */
+#define INSIDE_STRIP 64.0
+static int    *inside_first, *inside_line, inside_n;
+static double  inside_y;
+
+static int inside_strip(double y)
+{
+   int k = weld_cell(y - inside_y, INSIDE_STRIP);
+   return k < 0 ? 0 : k >= inside_n ? inside_n - 1 : k;
+}
+
+static void inside_make(void)
+{
+   double lo = 0.0, hi = 0.0;
+   int i, k, pass, any = 0;
+
+   for (i = 0; i < numvertexes; i++)
+   {
+      double y = vertexes[i].y / 65536.0;
+      if (!any || y < lo) lo = y;
+      if (!any || y > hi) hi = y;
+      any = 1;
+   }
+   inside_y     = lo;
+   inside_n     = weld_cell(hi - lo, INSIDE_STRIP) + 1;
+   inside_first = (int *)calloc((size_t)inside_n + 2, sizeof(int));
+   inside_line  = NULL;
+   for (pass = 0; pass < 2; pass++)
+   {
+      for (i = 0; i < numlines; i++)
+      {
+         const line_t *l = &lines[i];
+         int k0, k1;
+         if (l->backsector && l->frontsector)
+            continue;
+         k0 = inside_strip(l->v1->y / 65536.0);
+         k1 = inside_strip(l->v2->y / 65536.0);
+         if (k0 > k1) { k = k0; k0 = k1; k1 = k; }
+         for (k = k0; k <= k1; k++)
+            if (pass)
+               inside_line[inside_first[k + 1]++] = i;
+            else
+               inside_first[k + 2]++;
+      }
+      if (!pass)
+      {
+         for (k = 0; k < inside_n; k++)
+            inside_first[k + 2] += inside_first[k + 1];
+         inside_line = (int *)malloc(sizeof(int) * ((size_t)inside_first[inside_n + 1] + 1));
+      }
+   }
+}
+
 static int map_inside(double x, double y)
 {
-   int i, n = 0;
-   for (i = 0; i < numlines; i++)
+   int k, n = 0, at;
+   if (!inside_first)
+      inside_make();
+   at = inside_strip(y);
+   for (k = inside_first[at]; k < inside_first[at + 1]; k++)
    {
-      const line_t *l = &lines[i];
+      const line_t *l = &lines[inside_line[k]];
       double x1, y1, x2, y2;
-      if (l->backsector && l->frontsector)
-         continue;
       x1 = l->v1->x / 65536.0; y1 = l->v1->y / 65536.0;
       x2 = l->v2->x / 65536.0; y2 = l->v2->y / 65536.0;
       if ((y1 > y) == (y2 > y))
@@ -528,7 +600,7 @@ static int gap_near(const weld_t *w, int a, int b, int v, double nx, double ny)
 /* A corner another leaf has on one of a ring's edges joins the ring, so
  * the fan made of it meets that leaf edge for edge.  ring[] holds
  * GAP_MAX * 4 + 2. */
-static int gap_join(const weld_t *w, const int *ea, const int *eb, unsigned emask,
+static int gap_join(const weld_t *w, const edge_t *ed, unsigned emask,
       const int *oa, const int *ob, int no, const int *loop, int n, int *ring)
 {
    int i, rn = 0;
@@ -539,8 +611,8 @@ static int gap_join(const weld_t *w, const int *ea, const int *eb, unsigned emas
       double el = sqrt(ex * ex + ey * ey);
       ring[rn++] = p;
       /* an edge a leaf already has whole is met as it is */
-      if (el <= 0.0 || ea[edge_slot(ea, eb, emask, q, p)] >= 0
-            || ea[edge_slot(ea, eb, emask, p, q)] >= 0)
+      if (el <= 0.0 || ed[edge_slot(ed, emask, q, p)].a >= 0
+            || ed[edge_slot(ed, emask, p, q)].a >= 0)
          continue;
       for (e = 0; e < no * 2 && rn < GAP_MAX * 4; e++)
       {
@@ -596,7 +668,8 @@ static int sub_close(weld_t *w, const int *vid, const int *fr,
 {
    int zipped = 0;
    unsigned esize = 1024, emask, ssize = 1024, smask;
-   int *ea, *eb, *ewall, *sa, *sb;
+   edge_t *ed, *sd;
+   int *ewall;
    int *oa, *ob, *osub, *onext, *ohead, *adj, *adj_first;
    char *oused;
    int total = 0, no = 0, num, i, k, pass;
@@ -606,8 +679,7 @@ static int sub_close(weld_t *w, const int *vid, const int *fr,
    while (esize < (unsigned)(total + 1) * 4u)
       esize <<= 1;
    emask = esize - 1;
-   ea    = (int *)malloc(sizeof(int) * esize);
-   eb    = (int *)malloc(sizeof(int) * esize);
+   ed    = (edge_t *)malloc(sizeof(*ed) * esize);
    ewall = (int *)calloc(esize, sizeof(int));
    oa    = (int *)malloc(sizeof(int) * (size_t)(total + 1));
    ob    = (int *)malloc(sizeof(int) * (size_t)(total + 1));
@@ -616,30 +688,29 @@ static int sub_close(weld_t *w, const int *vid, const int *fr,
    ohead = (int *)malloc(sizeof(int) * esize);
    oused = (char *)calloc((size_t)total + 1, 1);
    for (i = 0; i < (int)esize; i++)
-      ea[i] = ohead[i] = -1;
+      ed[i].a = ohead[i] = -1;
    while (ssize < (unsigned)(numsegs + 1) * 4u)
       ssize <<= 1;
    smask = ssize - 1;
-   sa = (int *)malloc(sizeof(int) * ssize);
-   sb = (int *)malloc(sizeof(int) * ssize);
+   sd = (edge_t *)malloc(sizeof(*sd) * ssize);
    for (i = 0; i < (int)ssize; i++)
-      sa[i] = -1;
+      sd[i].a = -1;
    for (k = 0; k < numsegs; k++)
       if (!segs[k].miniseg && segs[k].linedef && !seg_po[k])
       {
          int a = vid[segs[k].v1 - vertexes], b = vid[segs[k].v2 - vertexes];
-         unsigned h = edge_slot(sa, sb, smask, a, b);
-         sa[h] = a; sb[h] = b;
-         h = edge_slot(sa, sb, smask, b, a);
-         sa[h] = b; sb[h] = a;
+         unsigned h = edge_slot(sd, smask, a, b);
+         sd[h].a = a; sd[h].b = b;
+         h = edge_slot(sd, smask, b, a);
+         sd[h].a = b; sd[h].b = a;
       }
 
    for (num = 0; num < numsubsectors; num++)
       for (i = 0; i < fr_count[num]; i++)
       {
          int a = fr[fr_first[num] + i], b = fr[fr_first[num] + (i + 1) % fr_count[num]];
-         unsigned h = edge_slot(ea, eb, emask, a, b);
-         ea[h] = a; eb[h] = b;
+         unsigned h = edge_slot(ed, emask, a, b);
+         ed[h].a = a; ed[h].b = b;
       }
 
    /* where each corner's edges lead */
@@ -684,7 +755,31 @@ static int sub_close(weld_t *w, const int *vid, const int *fr,
       el = sqrt(ex * ex + ey * ey);
       if (el <= 0.0)
          continue;
-      n = fin_edge(w, a, b, 250);
+      if (along_count[k] == -2)
+      {
+         n = fin_edge(w, a, b, 250);
+         along_count[k] = n < 250 ? n : -1;
+         along_first[k] = along_n;
+         if (n < 250)
+         {
+            if (along_n + n > along_cap)
+            {
+               along_cap = (along_n + n) * 2 + 4096;
+               along     = (int *)realloc(along, sizeof(int) * (size_t)along_cap);
+            }
+            memcpy(along + along_n, fin_cand, sizeof(int) * (size_t)n);
+            along_n += n;
+         }
+      }
+      else if (along_count[k] < 0)
+         n = fin_edge(w, a, b, 250);
+      else
+         for (n = i = 0; i < along_count[k]; i++)
+         {
+            int id = along[along_first[k] + i];
+            if (w->rep[id] == id)
+               fin_cand[n++] = id;
+         }
       /* fin_out borrowed: the line's corners, the ends included, and
        * whether a walled edge touches each */
       fin_out[0] = a;
@@ -696,13 +791,13 @@ static int sub_close(weld_t *w, const int *vid, const int *fr,
       for (i = 0; i < n + 2; i++)
          for (j = i + 1; j < n + 2; j++)
          {
-            unsigned h1 = edge_slot(ea, eb, emask, fin_out[i], fin_out[j]);
-            unsigned h2 = edge_slot(ea, eb, emask, fin_out[j], fin_out[i]);
-            if (ea[h1] >= 0)
+            unsigned h1 = edge_slot(ed, emask, fin_out[i], fin_out[j]);
+            unsigned h2 = edge_slot(ed, emask, fin_out[j], fin_out[i]);
+            if (ed[h1].a >= 0)
                ewall[h1] |= seg->backsector ? 2 : 1;
-            if (ea[h2] >= 0)
+            if (ed[h2].a >= 0)
                ewall[h2] |= seg->backsector ? 2 : 1;
-            if (ea[h1] >= 0 || ea[h2] >= 0)
+            if (ed[h1].a >= 0 || ed[h2].a >= 0)
                fin_ring[i] = fin_ring[j] = 1;
          }
       if (split_n + n * 2 > split_cap)
@@ -729,9 +824,9 @@ static int sub_close(weld_t *w, const int *vid, const int *fr,
       {
          int a = fr[fr_first[num] + i], b = fr[fr_first[num] + (i + 1) % fr_count[num]];
          unsigned h;
-         if (ea[edge_slot(ea, eb, emask, b, a)] >= 0)
+         if (ed[edge_slot(ed, emask, b, a)].a >= 0)
             continue;
-         if (ewall[edge_slot(ea, eb, emask, a, b)] & 1)
+         if (ewall[edge_slot(ed, emask, a, b)] & 1)
             continue;
          oa[no] = a; ob[no] = b; osub[no] = num;
          h = ((unsigned)b * 2654435761u) & emask;
@@ -796,7 +891,7 @@ static int sub_close(weld_t *w, const int *vid, const int *fr,
       }
       /* a run of edges that ends on the two ends of a wall is closed by it */
       if (!closed && n >= 3
-            && sa[edge_slot(sa, sb, smask, loop[n - 1], loop[0])] >= 0)
+            && sd[edge_slot(sd, smask, loop[n - 1], loop[0])].a >= 0)
          closed = 1;
       if (n < 3)
       {
@@ -830,17 +925,17 @@ static int sub_close(weld_t *w, const int *vid, const int *fr,
             owner = (int)(R_PointInSubsector((fixed_t)(cx / n * 65536.0),
                      (fixed_t)(cy / n * 65536.0)) - subsectors);
          }
-         rn = gap_join(w, ea, eb, emask, oa, ob, no, loop, n, ring);
+         rn = gap_join(w, ed, emask, oa, ob, no, loop, n, ring);
          sub_fill(w, owner, ring, rn);
       }
       /* the fan's own edges answer the ones around the gap */
       for (i = 0; i < rn; i++)
       {
-         unsigned h = edge_slot(ea, eb, emask, ring[i], ring[(i + 1) % rn]);
-         if (ea[h] < 0)
+         unsigned h = edge_slot(ed, emask, ring[i], ring[(i + 1) % rn]);
+         if (ed[h].a < 0)
          {
-            ea[h] = ring[i];
-            eb[h] = ring[(i + 1) % rn];
+            ed[h].a = ring[i];
+            ed[h].b = ring[(i + 1) % rn];
          }
       }
    }
@@ -855,7 +950,7 @@ static int sub_close(weld_t *w, const int *vid, const int *fr,
       double mx, my, nx, ny, nl;
       int q, np = 0, nh = 0, pts[GAP_MAX], hull[GAP_MAX], start, cur, j;
       int joined[GAP_MAX * 4 + 2], nj;
-      if (ea[edge_slot(ea, eb, emask, ob[i], oa[i])] >= 0 || sub_count[osub[i]] < 3)
+      if (ed[edge_slot(ed, emask, ob[i], oa[i])].a >= 0 || sub_count[osub[i]] < 3)
          continue;
       xy = sub_xy + sub_first[osub[i]] * 2;
       mx = (w->x[oa[i]] + w->x[ob[i]]) * 0.5; my = (w->y[oa[i]] + w->y[ob[i]]) * 0.5;
@@ -915,22 +1010,22 @@ static int sub_close(weld_t *w, const int *vid, const int *fr,
       } while (pts[cur] != pts[start] && nh < GAP_MAX);
       if (nh < 3)
          continue;
-      nj = gap_join(w, ea, eb, emask, oa, ob, no, hull, nh, joined);
+      nj = gap_join(w, ed, emask, oa, ob, no, hull, nh, joined);
       sub_fill(w, q, joined, nj);
       for (j = 0; j < nj; j++)
       {
-         unsigned h = edge_slot(ea, eb, emask, joined[j], joined[(j + 1) % nj]);
-         if (ea[h] < 0)
+         unsigned h = edge_slot(ed, emask, joined[j], joined[(j + 1) % nj]);
+         if (ed[h].a < 0)
          {
-            ea[h] = joined[j];
-            eb[h] = joined[(j + 1) % nj];
+            ed[h].a = joined[j];
+            ed[h].b = joined[(j + 1) % nj];
          }
          /* either way round answers */
-         h = edge_slot(ea, eb, emask, joined[(j + 1) % nj], joined[j]);
-         if (ea[h] < 0)
+         h = edge_slot(ed, emask, joined[(j + 1) % nj], joined[j]);
+         if (ed[h].a < 0)
          {
-            ea[h] = joined[(j + 1) % nj];
-            eb[h] = joined[j];
+            ed[h].a = joined[(j + 1) % nj];
+            ed[h].b = joined[j];
          }
       }
    }
@@ -943,12 +1038,12 @@ static int sub_close(weld_t *w, const int *vid, const int *fr,
       int j, best = -1, quad[4];
       int joined[GAP_MAX * 4 + 2], nj;
       double bd = POCKET_MAX * POCKET_MAX;
-      if (ea[edge_slot(ea, eb, emask, ob[i], oa[i])] >= 0)
+      if (ed[edge_slot(ed, emask, ob[i], oa[i])].a >= 0)
          continue;
       for (j = i + 1; j < no; j++)
       {
          double d1x, d1y, d2x, d2y, d, ux, uy, vx, vy;
-         if (ea[edge_slot(ea, eb, emask, ob[j], oa[j])] >= 0)
+         if (ed[edge_slot(ed, emask, ob[j], oa[j])].a >= 0)
             continue;
          /* run opposite ways, ends across from each other */
          ux = w->x[ob[i]] - w->x[oa[i]]; uy = w->y[ob[i]] - w->y[oa[i]];
@@ -976,16 +1071,16 @@ static int sub_close(weld_t *w, const int *vid, const int *fr,
          if (!map_inside(cx, cy))
             continue;
          owner = (int)(R_PointInSubsector((fixed_t)(cx * 65536.0), (fixed_t)(cy * 65536.0)) - subsectors);
-         nj = gap_join(w, ea, eb, emask, oa, ob, no, quad, 4, joined);
+         nj = gap_join(w, ed, emask, oa, ob, no, quad, 4, joined);
          sub_fill(w, owner, joined, nj);
       }
       for (k = 0; k < nj; k++)
       {
-         unsigned h = edge_slot(ea, eb, emask, joined[k], joined[(k + 1) % nj]);
-         if (ea[h] < 0)
+         unsigned h = edge_slot(ed, emask, joined[k], joined[(k + 1) % nj]);
+         if (ed[h].a < 0)
          {
-            ea[h] = joined[k];
-            eb[h] = joined[(k + 1) % nj];
+            ed[h].a = joined[k];
+            ed[h].b = joined[(k + 1) % nj];
          }
       }
    }
@@ -995,7 +1090,7 @@ static int sub_close(weld_t *w, const int *vid, const int *fr,
       for (i = 0; i < no; i++)
       {
          int j, e1, e2;
-         if (ea[edge_slot(ea, eb, emask, ob[i], oa[i])] >= 0)
+         if (ed[edge_slot(ed, emask, ob[i], oa[i])].a >= 0)
             continue;
          /* an edge no longer than that is itself one corner */
          {
@@ -1026,9 +1121,16 @@ static int sub_close(weld_t *w, const int *vid, const int *fr,
             {
                int v = adj[c];
                double px = w->x[v] - ax, py = w->y[v] - ay;
-               if (v == oa[i] || ea[edge_slot(ea, eb, emask, v, oa[i])] < 0)
+               if (v == oa[i] || ed[edge_slot(ed, emask, v, oa[i])].a < 0)
                   continue;
                if (fabs(px * ey - py * ex) / el > SNAP_SEG)
+                  continue;
+               found = 1;
+               /* one it was told of before has done what it can */
+               for (j = 0; j < force_n; j++)
+                  if (force_a[j] == oa[i] && force_b[j] == ob[i] && force_c[j] == v)
+                     break;
+               if (j < force_n)
                   continue;
                if (force_n == force_cap)
                {
@@ -1042,14 +1144,13 @@ static int sub_close(weld_t *w, const int *vid, const int *fr,
                force_c[force_n] = v;
                force_n++;
                zipped++;
-               found = 1;
             }
             if (found)
                continue;
          }
          for (j = 0; j < no; j++)
          {
-            if (j == i || ea[edge_slot(ea, eb, emask, ob[j], oa[j])] >= 0)
+            if (j == i || ed[edge_slot(ed, emask, ob[j], oa[j])].a >= 0)
                continue;
             for (e1 = 0; e1 < 2; e1++)
                for (e2 = 0; e2 < 2; e2++)
@@ -1082,7 +1183,7 @@ static int sub_close(weld_t *w, const int *vid, const int *fr,
     * which no partition stops it doing, and shows nothing */
    hw_mesh_open = 0;
    for (i = 0; i < no; i++)
-      if (ea[edge_slot(ea, eb, emask, ob[i], oa[i])] < 0)
+      if (ed[edge_slot(ed, emask, ob[i], oa[i])].a < 0)
       {
          const float *xy = sub_xy + sub_first[osub[i]] * 2;
          double mx = (w->x[oa[i]] + w->x[ob[i]]) * 0.5, my = (w->y[oa[i]] + w->y[ob[i]]) * 0.5;
@@ -1158,11 +1259,11 @@ static int sub_close(weld_t *w, const int *vid, const int *fr,
             unsigned h, h2;
             for (h = 0; h < esize && rn == 0; h++)
             {
-               if (ea[h] != b || eb[h] == a
-                     || !gap_near(w, a, b, eb[h], nx, ny))
+               if (ed[h].a != b || ed[h].b == a
+                     || !gap_near(w, a, b, ed[h].b, nx, ny))
                   continue;
-               v1 = eb[h];
-               if (ea[edge_slot(ea, eb, emask, v1, a)] >= 0)
+               v1 = ed[h].b;
+               if (ed[edge_slot(ed, emask, v1, a)].a >= 0)
                {
                   ring[0] = b; ring[1] = a; ring[2] = v1;
                   rn = 3;
@@ -1170,11 +1271,11 @@ static int sub_close(weld_t *w, const int *vid, const int *fr,
                }
                for (h2 = 0; h2 < esize; h2++)
                {
-                  if (ea[h2] != v1 || eb[h2] == b || eb[h2] == a
-                        || !gap_near(w, a, b, eb[h2], nx, ny))
+                  if (ed[h2].a != v1 || ed[h2].b == b || ed[h2].b == a
+                        || !gap_near(w, a, b, ed[h2].b, nx, ny))
                      continue;
-                  v2 = eb[h2];
-                  if (ea[edge_slot(ea, eb, emask, v2, a)] >= 0)
+                  v2 = ed[h2].b;
+                  if (ed[edge_slot(ed, emask, v2, a)].a >= 0)
                   {
                      ring[0] = b; ring[1] = a; ring[2] = v2; ring[3] = v1;
                      rn = 4;
@@ -1185,16 +1286,16 @@ static int sub_close(weld_t *w, const int *vid, const int *fr,
             if (rn)
             {
                sub_fill(w, osub[i], ring, rn);
-               h = edge_slot(ea, eb, emask, b, a);
-               ea[h] = b;
-               eb[h] = a;
+               h = edge_slot(ed, emask, b, a);
+               ed[h].a = b;
+               ed[h].b = a;
                continue;
             }
          }
          hw_mesh_open++;
       }
 
-   free(ea); free(eb); free(ewall); free(sa); free(sb); free(adj); free(adj_first);
+   free(ed); free(ewall); free(sd); free(adj); free(adj_first);
    free(oa); free(ob); free(osub); free(onext); free(ohead); free(oused);
    return zipped;
 }
@@ -1203,13 +1304,15 @@ static void sub_finish(void)
 {
    weld_t w;
    int total = raw_n / 2, cap = total + numvertexes + 1;
-   int *pt_id, *vid, *rg = NULL, *ea, *eb;
+   int *pt_id, *vid, *rg = NULL;
+   edge_t *ed;
    int *fr = NULL, *fr_first, *fr_count, *rg_first, *rg_count;
    int round;
    int rg_n = 0, rg_cap = 0, fr_n = 0, fr_cap = 0;
    unsigned size = 1024, esize = 1024, emask;
    int i, num;
-   char *used;
+   char *used, *moved;
+   int *was = NULL, was_cap = 0, *was_first, *was_count, *was_rep;
 
    while (size < (unsigned)cap * 2u)
       size <<= 1;
@@ -1219,14 +1322,12 @@ static void sub_finish(void)
    w.y = (double *)malloc(sizeof(double) * (size_t)cap);
    w.rep = (int *)malloc(sizeof(int) * (size_t)cap);
    w.next_fine = (int *)malloc(sizeof(int) * (size_t)cap);
-   w.next_edge = (int *)malloc(sizeof(int) * (size_t)cap);
    w.head_fine = (int *)malloc(sizeof(int) * size);
-   w.head_edge = (int *)malloc(sizeof(int) * size);
    pt_id = (int *)malloc(sizeof(int) * (size_t)(total + 1));
    vid   = (int *)malloc(sizeof(int) * (size_t)(numvertexes + 1));
    used  = (char *)calloc((size_t)cap, 1);
    for (i = 0; i < (int)size; i++)
-      w.head_fine[i] = w.head_edge[i] = -1;
+      w.head_fine[i] = -1;
    for (i = 0; i < cap; i++)
       w.rep[i] = i;
 
@@ -1267,13 +1368,30 @@ static void sub_finish(void)
       used[vid[segs[i].v2 - vertexes]] = 1;
    }
    /* only these can sit on an edge */
+   for (num = i = 0; i < w.n; i++)
+      num += used[i];
+   for (w.near_mask = 1024; w.near_mask < (unsigned)num / 2u; w.near_mask <<= 1)
+      ;
+   w.near_first = (int *)calloc((size_t)w.near_mask + 2, sizeof(int));
+   w.near_at    = (struct weld_near *)malloc(sizeof(*w.near_at) * ((size_t)num + 1));
+   w.near_mask--;
+   for (i = 0; i < w.n; i++)
+      if (used[i])
+         w.near_first[weld_hash(weld_cell(w.x[i], EDGE_CELL), weld_cell(w.y[i], EDGE_CELL), w.near_mask) + 1]++;
+   for (i = 0; i <= (int)w.near_mask; i++)
+      w.near_first[i + 1] += w.near_first[i];
+   /* each cell's from its end, so first[] ends as it began */
    for (i = 0; i < w.n; i++)
       if (used[i])
       {
-         unsigned h = weld_hash(weld_cell(w.x[i], EDGE_CELL), weld_cell(w.y[i], EDGE_CELL), w.mask);
-         w.next_edge[i] = w.head_edge[h];
-         w.head_edge[h] = i;
+         int cx = weld_cell(w.x[i], EDGE_CELL), cy = weld_cell(w.y[i], EDGE_CELL);
+         struct weld_near *c = &w.near_at[--w.near_first[weld_hash(cx, cy, w.near_mask) + 1]];
+         c->x = w.x[i]; c->y = w.y[i];
+         c->id = i; c->ex = cx; c->ey = cy;
       }
+   for (i = 0; i <= (int)w.near_mask; i++)
+      w.near_first[i] = w.near_first[i + 1];
+   w.near_first[w.near_mask + 1] = num;
 
    /* first pass: the rings, joined */
    for (num = 0; num < numsubsectors; num++)
@@ -1347,31 +1465,30 @@ static void sub_finish(void)
    while (esize < (unsigned)(rg_n + numsegs * 2 + 1) * 2u)
       esize <<= 1;
    emask = esize - 1;
-   ea = (int *)malloc(sizeof(int) * esize);
-   eb = (int *)malloc(sizeof(int) * esize);
+   ed = (edge_t *)malloc(sizeof(*ed) * esize);
    for (i = 0; i < (int)esize; i++)
-      ea[i] = -1;
+      ed[i].a = -1;
    for (num = 0; num < numsubsectors; num++)
       for (i = 0; i < sub_count[num]; i++)
       {
          int a = rg[sub_first[num] + i], b = rg[sub_first[num] + (i + 1) % sub_count[num]];
-         unsigned h = edge_slot(ea, eb, emask, a, b);
-         ea[h] = a; eb[h] = b;
+         unsigned h = edge_slot(ed, emask, a, b);
+         ed[h].a = a; ed[h].b = b;
       }
    for (i = 0; i < numsegs; i++)
    {
       int a = vid[segs[i].v1 - vertexes], b = vid[segs[i].v2 - vertexes];
-      unsigned h = edge_slot(ea, eb, emask, a, b);
-      ea[h] = a; eb[h] = b;
-      h = edge_slot(ea, eb, emask, b, a);
-      ea[h] = b; eb[h] = a;
+      unsigned h = edge_slot(ed, emask, a, b);
+      ed[h].a = a; ed[h].b = b;
+      h = edge_slot(ed, emask, b, a);
+      ed[h].a = b; ed[h].b = a;
    }
    for (num = 0; num < numsubsectors; num++)
       for (i = 0; i < sub_count[num]; i++)
       {
          int a = rg[sub_first[num] + i], b = rg[sub_first[num] + (i + 1) % sub_count[num]];
          double dx, dy;
-         if (ea[edge_slot(ea, eb, emask, b, a)] >= 0)
+         if (ed[edge_slot(ed, emask, b, a)].a >= 0)
             continue;
          a = w.rep[a]; b = w.rep[b];
          while (w.rep[a] != a) a = w.rep[a];
@@ -1393,7 +1510,7 @@ static void sub_finish(void)
       while (w.rep[r] != r) r = w.rep[r];
       w.rep[i] = r;
    }
-   free(ea); free(eb);
+   free(ed);
 
    /* second pass: the rings as they now stand, stored as fans; then the
     * mesh is checked, and where a crack can be zipped up by taking two
@@ -1402,10 +1519,27 @@ static void sub_finish(void)
    fr_count = (int *)calloc((size_t)numsubsectors + 1, sizeof(int));
    rg_first = (int *)malloc(sizeof(int) * ((size_t)numsubsectors + 1));
    rg_count = (int *)malloc(sizeof(int) * ((size_t)numsubsectors + 1));
+   was_first = (int *)malloc(sizeof(int) * ((size_t)numsubsectors + 1));
+   was_count = (int *)malloc(sizeof(int) * ((size_t)numsubsectors + 1));
+   was_rep   = (int *)malloc(sizeof(int) * (size_t)cap);
+   moved     = (char *)calloc((size_t)cap, 1);
+   along_first = (int *)malloc(sizeof(int) * ((size_t)numsegs + 1));
+   along_count = (int *)malloc(sizeof(int) * ((size_t)numsegs + 1));
+   for (i = 0; i < numsegs; i++)
+      along_count[i] = -2;
    memcpy(rg_first, sub_first, sizeof(int) * (size_t)numsubsectors);
    memcpy(rg_count, sub_count, sizeof(int) * (size_t)numsubsectors);
    for (round = 0; round < MESH_ROUNDS; round++)
    {
+   int told = force_n;
+   /* the last round's rings: one no corner of which has moved is the same */
+   {
+      int *t = was; was = fr; fr = t;
+      i = was_cap; was_cap = fr_cap; fr_cap = i;
+      t = was_first; was_first = fr_first; fr_first = t;
+      t = was_count; was_count = fr_count; fr_count = t;
+   }
+   memcpy(was_rep, w.rep, sizeof(int) * (size_t)w.n);
    sub_xy_n = 0;
    fr_n     = 0;
    xf_n     = 0;
@@ -1421,6 +1555,23 @@ static void sub_finish(void)
       fr_count[num]  = 0;
       if (count < 3)
          continue;
+      if (round && (m = was_count[num]) >= 3)
+      {
+         const int *old = was + was_first[num];
+         for (i = 0; i < count && !moved[rg[first + i]]; i++)
+            ;
+         if (i == count)
+            for (i = 0; i < m && !moved[old[i]]; i++)
+               ;
+         else
+            i = -1;
+         if (i == m)
+         {
+            fin_room(m + 8);
+            memcpy(fin_out, old, sizeof(int) * (size_t)m);
+            goto joined;
+         }
+      }
       fin_room(count + 8);
       n = ring_clean(&w, rg + first, count, fin_ring);
       if (n < 3)
@@ -1464,6 +1615,7 @@ static void sub_finish(void)
          if (area * 0.5 < 0.02)
             continue;
       }
+joined:
       if (fr_n + m > fr_cap)
       {
          fr_cap = (fr_n + m) * 2 + 4096;
@@ -1500,7 +1652,20 @@ static void sub_finish(void)
       while (w.rep[r] != r) r = w.rep[r];
       w.rep[i] = r;
    }
+   memset(moved, 0, (size_t)w.n);
+   for (i = 0; i < w.n; i++)
+      if (w.rep[i] != was_rep[i])
+         moved[i] = moved[w.rep[i]] = moved[was_rep[i]] = 1;
+   for (i = told; i < force_n; i++)
+   {
+      moved[force_a[i]] = moved[w.rep[force_a[i]]] = 1;
+      moved[force_b[i]] = moved[w.rep[force_b[i]]] = 1;
+      moved[force_c[i]] = moved[w.rep[force_c[i]]] = 1;
    }
+   }
+   free(was); free(was_first); free(was_count); free(was_rep); free(moved);
+   free(along); free(along_first); free(along_count);
+   along = along_first = along_count = NULL; along_n = along_cap = 0;
    free(fr); free(fr_first); free(fr_count); free(rg_first); free(rg_count);
    vert_xy = (float *)malloc(sizeof(float) * 2 * ((size_t)numvertexes + 1));
    for (i = 0; i < numvertexes; i++)
@@ -1511,13 +1676,15 @@ static void sub_finish(void)
       vert_xy[i * 2 + 1] = (float)w.y[r];
    }
 
-   free(w.x); free(w.y); free(w.rep); free(w.next_fine); free(w.next_edge);
-   free(w.head_fine); free(w.head_edge); free(pt_id); free(vid); free(used); free(rg);
+   free(w.x); free(w.y); free(w.rep); free(w.next_fine);
+   free(w.head_fine); free(w.near_at); free(w.near_first); free(pt_id); free(vid); free(used); free(rg);
    free(raw_xy);   raw_xy = NULL;  raw_n = raw_cap = 0;
    free(fin_ring); free(fin_out); free(fin_cand); free(fin_t);
    fin_ring = fin_out = fin_cand = NULL; fin_t = NULL; fin_cap = 0;
    free(force_a); free(force_b); free(force_c);
    force_a = force_b = force_c = NULL; force_n = force_cap = 0;
+   free(inside_first); free(inside_line);
+   inside_first = inside_line = NULL;
 }
 
 /* --- node boxes --------------------------------------------------------
@@ -1785,20 +1952,26 @@ static const sector_t *seg_front(const seg_t *seg)
  * subsector of no width, and that one can be of another sector. */
 static int line_at(float x, float y, float ix, float iy)
 {
-   int bx, by, near_id = -1, side;
+   int bx, by, near_id = -1, side, k, seen[4];
    float best = 4.0f;
    for (side = 0; side < 4; side++)
    {
       const long *list;
       bx = ((fixed_t)((x + (side & 1 ? 1.0f : -1.0f)) * 65536.0f) - bmaporgx) >> MAPBLOCKSHIFT;
       by = ((fixed_t)((y + (side & 2 ? 1.0f : -1.0f)) * 65536.0f) - bmaporgy) >> MAPBLOCKSHIFT;
+      seen[side] = -1;
       if (bx < 0 || by < 0 || bx >= bmapwidth || by >= bmapheight)
+         continue;
+      seen[side] = by * bmapwidth + bx;
+      for (k = 0; seen[k] != seen[side]; k++)
+         ;
+      if (k < side)
          continue;
       for (list = blockmaplump + blockmap[by * bmapwidth + bx]; *list != -1; list++)
       {
          const line_t *l;
          float px, py, dx, dy, len2, t, dist;
-         int k, inside;
+         int inside;
          if (*list < 0 || *list >= numlines)
             continue;
          l = &lines[*list];
@@ -1853,6 +2026,7 @@ static int run_of(subrun_t *run, int i)
 static void sub_planes(void)
 {
    subrun_t *run = (subrun_t *)malloc(sizeof(*run) * ((size_t)numsubsectors + 1));
+   int *ends = (int *)malloc(sizeof(int) * ((size_t)sub_xy_n + 1));   /* line_at of each edge */
    float *all = (float *)calloc((size_t)numsectors * 2 + 2, sizeof(float));   /* a sector's open, lined */
    fixed_t *far_z = (fixed_t *)malloc(sizeof(fixed_t) * ((size_t)numsectors * 2 + 2));
    int i, k, pass;
@@ -1910,7 +2084,7 @@ static void sub_planes(void)
       run[i].around = -1;
    }
    /* first what runs into what of the same sector, then what is around */
-   for (pass = 0; sub_plane && run && seg_sub && line_first && blockmap && pass < 2; pass++)
+   for (pass = 0; ends && sub_plane && run && seg_sub && line_first && blockmap && pass < 2; pass++)
       for (i = 0; i < numsubsectors; i++)
       {
          const float *xy = sub_xy + sub_first[i] * 2;
@@ -1926,7 +2100,9 @@ static void sub_planes(void)
             int id;
             if (len < 1.0f)
                continue;
-            id = line_at(x, y, xy[0], xy[1]);
+            if (!pass)
+               ends[sub_first[i] + k] = line_at(x, y, xy[0], xy[1]);
+            id = ends[sub_first[i] + k];
             if (pass && id == own)
                run[run_of(run, i)].lined += len;
             if (id == own)
@@ -1975,6 +2151,7 @@ static void sub_planes(void)
          sub_plane[i] = r->around;
    }
    free(run);
+   free(ends);
    free(all);
    free(far_z);
 }

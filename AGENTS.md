@@ -358,7 +358,9 @@ the view drew nothing: the view leaves a portal's window out, a plane
 or a line's wall. Once a scene is in, its window is drawn to the depth
 alone (`HW_VIEW_SEAL`), which keeps the next scene out of it. Outside it
 the scene's leftovers stay, so before the next one the sky is drawn over
-them (`HW_SceneSkyBehind`, by `HW_VIEW_SKY` when no skybox has it). A
+them (`HW_SceneSkyBehind`, by `HW_VIEW_BEHIND`). Neither a portal's scene
+nor a skybox's shows a skybox, as in software: behind each is the plain
+sky its own sectors have, turned with its own camera. A
 window is in no depth while the view is drawn, so nothing behind one may
 be: `walk_seen_sub` leaves such subsectors out, as the walk's boxes are
 wider than what is in them. No

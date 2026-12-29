@@ -1691,15 +1691,18 @@ int main(int argc, char **argv)
     * behind the wall that is a line portal onto a room elsewhere, wider
     * than it, there are two others, which the walk of the nodes comes to
     * and which are not to be seen, and beside it a wall is a Line_Horizon, under the sky.
+    * mkskies=<path>: that, with a skybox for the sky, whose camera is in
+    * one of the hidden rooms and turned, and the room elsewhere under the
+    * sky and the other way about.
     * mkopen=<path>: mkportal's windows alone, under the sky; mkopen2: with
     * the rooms they show not as deep */
    if (argc == 2 && (!strncmp(argv[1], "mkportal=", 9) || !strncmp(argv[1], "mkportals=", 10) || !strncmp(argv[1], "mkhorizon=", 10)
             || !strncmp(argv[1], "mkslope=", 8) || !strncmp(argv[1], "mkslab=", 7)
             || !strncmp(argv[1], "mkwater=", 8) || !strncmp(argv[1], "mkcrowd=", 8)
             || !strncmp(argv[1], "mkopen=", 7) || !strncmp(argv[1], "mkopen2=", 8)
-            || !strncmp(argv[1], "mkhidden=", 9)))
+            || !strncmp(argv[1], "mkhidden=", 9) || !strncmp(argv[1], "mkskies=", 8)))
    {
-      int hid = !strncmp(argv[1], "mkhidden", 8), hor = argv[1][2] == 'h' && !hid, slo = !strncmp(argv[1], "mkslope", 7), slab = !strncmp(argv[1], "mkslab", 6);
+      int skies = !strncmp(argv[1], "mkskies", 7), hid = skies || !strncmp(argv[1], "mkhidden", 8), hor = argv[1][2] == 'h' && !hid, slo = !strncmp(argv[1], "mkslope", 7), slab = !strncmp(argv[1], "mkslab", 6);
       int wet = !strncmp(argv[1], "mkwater", 7), crowd = !strncmp(argv[1], "mkcrowd", 7);
       int many = !strncmp(argv[1], "mkportals", 9), under = !strncmp(argv[1], "mkopen", 6);
       int deep = under && argv[1][6] == '2' ? 32 : 160;
@@ -1759,7 +1762,8 @@ int main(int argc, char **argv)
       for (k = 0; k < 4 && hid; k++)
          m += sprintf(map + m, "sector { heightfloor = %d; heightceiling = %d; "
                "texturefloor = \"%s\"; textureceiling = \"%s\"; lightlevel = %d; }\n",
-               k == 2 ? 50 : 0, k == 2 ? 120 : 128, flat[k], k < 2 ? "F_SKY1" : "CEIL3_5", 255);
+               k == 2 ? 50 : 0, k == 2 ? 120 : k == 3 && skies ? 72 : 128, flat[k],
+               k < 2 || skies ? "F_SKY1" : "CEIL3_5", 255);
       for (k = 0; k < 4 && slab; k++)
          m += sprintf(map + m, "sector { heightfloor = %d; heightceiling = %d; "
                "texturefloor = \"%s\"; textureceiling = \"%s\"; lightlevel = %d;%s }\n",
@@ -1787,7 +1791,7 @@ int main(int argc, char **argv)
                line[k][0], line[k][1], k,
                k == 2 ? hid ? "sideback = 19; twosided = true;" : "sideback = 15; twosided = true;" : "blocking = true;",
                crowd || under ? "" : hid ? k == 1 ? " id = 10; special = 156; arg0 = 11; arg3 = 1;"
-                  : k == 14 ? " id = 11; special = 156; arg0 = 10; arg3 = 1;" : k == 4 ? " special = 9;" : "" : wet ? k == 2 ? " special = 161; id = 8;" : k == 7 ? " special = 242; id = 7;" : ""
+                  : k == (skies ? 12 : 14) ? " id = 11; special = 156; arg0 = 10; arg3 = 1;" : k == 4 ? " special = 9;" : "" : wet ? k == 2 ? " special = 161; id = 8;" : k == 7 ? " special = 242; id = 7;" : ""
                : slab ? k == 2 ? " special = 20; arg0 = 8; arg1 = 8; arg2 = 24; playeruse = true; repeatspecial = true;"
                   : k == 7 ? " special = 160; arg0 = 7; arg1 = 1; arg3 = 255;"
                   : k == 11 ? " special = 160; arg0 = 7; arg1 = 3; arg3 = 128;" : ""
@@ -1811,6 +1815,10 @@ int main(int argc, char **argv)
                "skill1 = true; skill2 = true; skill3 = true; skill4 = true; "
                "skill5 = true; single = true; }\n",
                slab || wet || crowd ? 80 : thing[k][0], slab || wet || crowd ? 128 : thing[k][1], slab || wet || crowd ? 0 : 45, thing[k][2], thing[k][3]);
+      if (skies)
+         m += sprintf(map + m, "thing { x = 64.0; y = 330.0; angle = 135; type = 9080; "
+               "skill1 = true; skill2 = true; skill3 = true; skill4 = true; "
+               "skill5 = true; single = true; }\n");
       /* rows of them, none quite behind the last */
       for (k = 0; k < 2500 && crowd; k++)
       {

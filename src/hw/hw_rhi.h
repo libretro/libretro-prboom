@@ -44,11 +44,12 @@ enum hw_state
 /* which transform a batch draws with.  HW_VIEW_SKY is a second scene
  * behind the first (a 3D skybox): it draws in the 3D viewport, before
  * HW_VIEW_3D, and the two matrices keep to depth ranges of their own.
- * Without one it is the screen, with the depth as z, for the sky behind
- * each portal's scene but the first. */
+ * HW_VIEW_BEHIND is the screen with the depth as z, for the sky behind a
+ * portal's scene. */
 #define HW_VIEW_3D    0
 #define HW_VIEW_2D    1
 #define HW_VIEW_SKY   2
+#define HW_VIEW_BEHIND 3
 /* What portals show: scenes of their own, each from the portal's
  * camera, drawn in the 3D viewport
  * after the view's opaque part and behind all of it, in a slice of the
@@ -56,7 +57,7 @@ enum hw_state
  * scene shows there; HW_VIEW_SEAL + n is the view's own transform
  * again, for the window drawn to the depth alone once its scene is in,
  * which keeps the next scene out of it. */
-#define HW_VIEW_PORTAL  3
+#define HW_VIEW_PORTAL  4
 #define HW_PORTAL_VIEWS 8
 #define HW_VIEW_SEAL    (HW_VIEW_PORTAL + HW_PORTAL_VIEWS)
 #define HW_VIEW_COUNT   (HW_VIEW_SEAL + HW_PORTAL_VIEWS)
@@ -140,7 +141,6 @@ typedef struct hw_frame
    unsigned map;
    float light[3];
    float light_sky;               /* the sky's row */
-   int sky_again;                 /* HW_VIEW_SKY is the sky behind the portals' scenes */
    /* with hw_hdr: encode.frag's grade, column-major, and how much brighter
     * than white what glows is drawn (HW_GLOWS) */
    float grade[16];
@@ -174,7 +174,7 @@ typedef struct hw_frame
 /* the shaders' params but the first, for a state in a view */
 #define HW_FRAME_LIGHT(f, state, view, to) \
    do { \
-      (to)[0] = (state) == HW_ST_SKYBG || ((view) == HW_VIEW_SKY && (f)->sky_again) ? (f)->light_sky : (f)->light[0]; \
+      (to)[0] = (state) == HW_ST_SKYBG || (view) == HW_VIEW_BEHIND ? (f)->light_sky : (f)->light[0]; \
       (to)[1] = (f)->light[1]; \
       (to)[2] = (view) != HW_VIEW_2D ? (f)->light[2] : 0.0f; \
    } while (0)

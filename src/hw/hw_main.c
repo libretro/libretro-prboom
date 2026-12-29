@@ -895,7 +895,8 @@ void HW_RenderPlayerView(player_t *player)
    {
       R_RenderMTRun(hw_job_run, jobs, sizeof(jobs[0]), slices - 1);
       hw_job_run(&jobs[slices - 1]);
-      HW_SceneSky(&ctx[0], 0.0f, 0.0f, (float)frame.vp_w, (float)frame.vp_h);
+      if (!has_sky)
+         HW_SceneSky(&ctx[0], 0.0f, 0.0f, (float)frame.vp_w, (float)frame.vp_h);
       HW_SceneThings(&ctx[0], threads);
       HW_SceneDecals(&ctx[0]);
       R_RenderMTWait();
@@ -904,7 +905,8 @@ void HW_RenderPlayerView(player_t *player)
    {
       for (i = 0; i < slices; i++)
          hw_job_run(&jobs[i]);
-      HW_SceneSky(&ctx[0], 0.0f, 0.0f, (float)frame.vp_w, (float)frame.vp_h);
+      if (!has_sky)
+         HW_SceneSky(&ctx[0], 0.0f, 0.0f, (float)frame.vp_w, (float)frame.vp_h);
       HW_SceneThings(&ctx[0], threads);
       HW_SceneDecals(&ctx[0]);
    }
@@ -933,6 +935,7 @@ void HW_RenderPlayerView(player_t *player)
       hw_scene_skybox = 1;
       HW_SceneCollect();
       hw_scene_skybox = 0;
+      HW_SceneSky(&ctx[0], 0.0f, 0.0f, (float)frame.vp_w, (float)frame.vp_h);
       ctx[0].view = HW_VIEW_SKY;
       HW_SceneSubsectors(&ctx[0], 0, hw_num_vis_subs, 1);
       HW_SceneThings(&ctx[0], threads);
@@ -940,18 +943,13 @@ void HW_RenderPlayerView(player_t *player)
       viewx = kx; viewy = ky; viewz = kz; viewangle = ka;
       hw_view = keep;
    }
-   frame.sky_again = !has_sky && num_portals > 1;
-   if (frame.sky_again)
+   if (num_portals)
    {
-      float *m = frame.mvp[HW_VIEW_SKY];
+      float *m = frame.mvp[HW_VIEW_BEHIND];
       hw_ortho(m, (float)frame.vp_w, (float)frame.vp_h);
       m[10] = (hw_caps & HW_CAP_DEPTH_ZERO_ONE) ? 1.0f : 2.0f;
       m[14] = (hw_caps & HW_CAP_DEPTH_ZERO_ONE) ? 0.0f : -1.0f;
-      memset(frame.lightplane[HW_VIEW_SKY], 0, sizeof(frame.lightplane[0]));
-      /* where a scene's slice ends and that of the one before it begins */
-      for (i = 1; i < num_portals; i++)
-         HW_SceneSkyBehind(&ctx[0], i, 1.0f - back_depth + back_slice * (float)(num_portals - i),
-               (float)frame.vp_w, (float)frame.vp_h);
+      memset(frame.lightplane[HW_VIEW_BEHIND], 0, sizeof(frame.lightplane[0]));
    }
    for (i = 0; i < num_portals; i++)
    {
@@ -961,6 +959,7 @@ void HW_RenderPlayerView(player_t *player)
       fixed_t kx = viewx, ky = viewy, kz = viewz;
       angle_t ka = viewangle;
       int view = HW_VIEW_PORTAL + i;
+      const float lo = 1.0f - back_depth + back_slice * (float)(num_portals - 1 - i);
       viewx = portal_cam[i].x;
       viewy = portal_cam[i].y;
       viewz = portal_cam[i].z;
@@ -983,10 +982,7 @@ void HW_RenderPlayerView(player_t *player)
          for (col = 0; col < 4; col++)
             m[col * 4 + 2] = m[col * 4 + 3] * 0.5f;
       }
-      {
-         float lo = 1.0f - back_depth + back_slice * (float)(num_portals - 1 - i);
-         hw_depth_slice(frame.mvp[view], lo, lo + back_slice);
-      }
+      hw_depth_slice(frame.mvp[view], lo, lo + back_slice);
       /* and the view's own transform, for the window's seal */
       memcpy(frame.mvp[HW_VIEW_SEAL + i], frame.mvp[HW_VIEW_3D], sizeof(frame.mvp[0]));
       memcpy(frame.lightplane[HW_VIEW_SEAL + i], frame.lightplane[HW_VIEW_3D],
@@ -997,12 +993,19 @@ void HW_RenderPlayerView(player_t *player)
       frame.lightplane[view][3] = -(hw_view.fx * hw_view.x + hw_view.fy * hw_view.y);
       ctx[0].view = view;
       if (portal_cam[i].horizon)
-         HW_SceneHorizon(&ctx[0], &portal_cam[i]);
+         HW_SceneHorizonSky(&portal_cam[i]);
       else
       {
          hw_scene_skybox = 1;
          HW_SceneCollect();
          hw_scene_skybox = 0;
+      }
+      HW_SceneSkyBehind(&ctx[0], i, i > 0, has_sky || portal_cam[i].turn, lo + back_slice,
+            (float)frame.vp_w, (float)frame.vp_h);
+      if (portal_cam[i].horizon)
+         HW_SceneHorizon(&ctx[0], &portal_cam[i]);
+      else
+      {
          HW_SceneSubsectors(&ctx[0], 0, hw_num_vis_subs, 1);
          HW_SceneThings(&ctx[0], threads);
       }
@@ -1175,10 +1178,10 @@ static unsigned hw_overlay_row(uint32_t *d, const void *src, unsigned w, const u
       for (x = 0; x < w; x++)
       {
          unsigned p = s[x];
-         uint32_t a = p == HW_KEY16 ? 0 : opaque;
+         uint32_t a = p == HW_KEY16 ? 0 : opaque, t;
          if (cover && cover[x] && (cover[x] & 0xffffffu) == p)
             a = HW_TEXEL(0, 0, 0, cover[x] >> 24);
-         uint32_t t = overlay_r5[(p >> 11) & 31] | overlay_g6[(p >> 5) & 63]
+         t = overlay_r5[(p >> 11) & 31] | overlay_g6[(p >> 5) & 63]
             | overlay_b5[p & 31] | a;
          drawn |= a;
          diff  |= t ^ d[x];
@@ -1191,10 +1194,10 @@ static unsigned hw_overlay_row(uint32_t *d, const void *src, unsigned w, const u
       for (x = 0; x < w; x++)
       {
          uint32_t p = s[x] & 0x00ffffffu;
-         uint32_t a = p == HW_KEY32 ? 0 : opaque;
+         uint32_t a = p == HW_KEY32 ? 0 : opaque, t;
          if (cover && cover[x] && (cover[x] & 0xffffffu) == p)
             a = HW_TEXEL(0, 0, 0, cover[x] >> 24);
-         uint32_t t = HW_TEXEL((p >> 16) & 255, (p >> 8) & 255, p & 255, 0) | a;
+         t = HW_TEXEL((p >> 16) & 255, (p >> 8) & 255, p & 255, 0) | a;
          drawn |= a;
          diff  |= t ^ d[x];
          d[x]   = t;
@@ -1352,7 +1355,9 @@ static int hw_prim_rank(const hw_prim_t *p)
    if (p->state == HW_ST_SKYBG)
       return 0;
    if (p->view == HW_VIEW_SKY)
-      return frame.sky_again ? 3 + 3 * ((int)p->order / HW_SKY_AGAIN) : 1;
+      return 1;
+   if (p->view == HW_VIEW_BEHIND)
+      return 3 + 3 * ((int)p->order / HW_SKY_BEHIND);
    if (p->view >= HW_VIEW_SEAL)
       return 5 + 3 * (int)(p->view - HW_VIEW_SEAL);
    if (p->view >= HW_VIEW_PORTAL)
@@ -1495,6 +1500,12 @@ static int hw_prim_key(hw_prim_t *p)
          hi |= (unsigned)p->order << 8;        /* the frame's light by now */
          /* fall through */
       default:
+         if (p->view == HW_VIEW_BEHIND)
+         {
+            /* a sky over another at the one depth */
+            p->key_lo = hw_order_bits(p->order);
+            break;
+         }
          p->key_hi = hi | p->view | ((p->first & HW_IN_STORE) ? 0x80u : 0u);
          p->key_lo = p->texref;
          return 1;

@@ -18,12 +18,17 @@ fi
 defs=$(echo "$list" | head -n 1 | tr ' ' '\n' | grep '^-DHAVE_\|^-DNDEBUG' | tr '\n' ' ')
 # a function of Windows, which only its compiler has
 case $CC in *mingw*) ;; *) defs=$(echo "$defs" | sed 's/-DHAVE_STRLWR//') ;; esac
+# not in that build, which has no hardware renderers, and held to the same;
+# hw-renderers.yml has the renderers themselves
+more="src/hw/hw_main.c src/hw/hw_scene.c src/hw/hw_tex.c"
+count=$((count + 3))
 bad=0
-for f in $files; do
+for f in $files $more; do
+   case $f in src/hw/*) hw=-DHAVE_HW_RENDER ;; *) hw= ;; esac
    # a file may have an inline of its own for that compiler
    inl=-Dinline=no_inline_in_msvc
    grep -q '^#define inline __inline' "$f" && inl=
-   out=$(LC_ALL=C $CC -std=gnu89 -pedantic -fsyntax-only $defs -DINLINE=__inline \
+   out=$(LC_ALL=C $CC -std=gnu89 -pedantic -fsyntax-only $defs $hw -DINLINE=__inline \
       $inl -D__func__=no_func_in_msvc \
       -I. -Isrc -Ilibretro/libretro-common/include \
       -Wno-long-long -Wno-variadic-macros -Wno-overlength-strings \

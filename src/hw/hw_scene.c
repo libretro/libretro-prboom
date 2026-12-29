@@ -4829,6 +4829,10 @@ static void hw_seg(hw_ctx_t *c, const seg_t *seg, const sector_t *front)
             hw_put(v + 2, w.x2, w.y2, zb2, 0.0f, 0.0f, 255, 0, 255);
             hw_put(v + 3, w.x2, w.y2, zt2, 0.0f, 0.0f, 255, 0, 255);
          }
+         /* over the window is the view's own sky, not the scene's */
+         if (front->ceilingpic == skyflatnum
+               && (!seg->backsector || seg->backsector->ceilingpic == skyflatnum))
+            hw_seg_sky(c, &w, zt1, zt2);
          if (!seg->backsector)
             return;
       }
@@ -5575,6 +5579,15 @@ static void hw_horizon_plane(hw_ctx_t *c, float h, int pic, int light, int pinne
 }
 
 /* What a horizon portal shows (Sector_SetPortal 3 and 4, Line_Horizon). */
+/* A horizon's scene has the plain sky, if its sector has any. */
+void HW_SceneHorizonSky(const hw_portal_cam_t *cam)
+{
+   sky_transfer = 0;
+   sky_many     = 0;
+   sky_found    = cam->horizon > 0 && cam->horizon <= numsectors
+      && sectors[cam->horizon - 1].ceilingpic == skyflatnum;
+}
+
 void HW_SceneHorizon(hw_ctx_t *c, const hw_portal_cam_t *cam)
 {
    const sector_t *sec;
@@ -6926,9 +6939,17 @@ static int sky_clip(const float *in, int n, int axis, float at, int least, float
    return m;
 }
 
+/* what a sky is drawn as */
+typedef struct
+{
+   int   state, view;
+   float z, order;
+} hw_skyto_t;
+
 /* A polygon of the level, as a window onto a sky: its part in view, cut
  * where the sky's own columns are.  0: there is no more room. */
-static int hw_sky_window(hw_ctx_t *c, const hw_sky_t *k, const float *xyz, int n, float vw, float vh)
+static int hw_sky_window(hw_ctx_t *c, const hw_sky_t *k, const hw_skyto_t *to, const float *xyz, int n,
+      float vw, float vh)
 {
    float cp = k->cp, sp = k->sp;
    float near_p[SKY_POLY * 2], a[SKY_POLY * 2], b[SKY_POLY * 2];
@@ -7008,13 +7029,13 @@ static int hw_sky_window(hw_ctx_t *c, const hw_sky_t *k, const float *xyz, int n
          }
          if (c->vcount + (unsigned)qn + HW_LAST_VERTS > c->vcap || c->nprims + HW_LAST_VERTS / 3u >= c->pcap)
             return 0;
-         if (!(v = HW_Alloc(c, k->ref, HW_ST_SKYBG, HW_VIEW_2D, (unsigned)qn, c->seq)))
+         if (!(v = HW_Alloc(c, k->ref, to->state, to->view, (unsigned)qn, to->order + c->seq)))
             return 0;
          c->seq += 1.0f;
          for (j = 0; j < qn; j++)
          {
             float x = q[j * 2], y = q[j * 2 + 1];
-            hw_put(v + j, x, y, 0.0f, u0 + (u1 - u0) * (x - c0) / (c1 - c0),
+            hw_put(v + j, x, y, to->z, u0 + (u1 - u0) * (x - c0) / (c1 - c0),
                   above ? k->v_top : k->v_top + (k->v_bot - k->v_top) * (y - k->over) / (vh - k->over),
                   255, 255, 255);
          }
@@ -7089,7 +7110,7 @@ static unsigned hw_sky_segs(int num)
  * down to the bottom for a floor, and the nearer lines go over the
  * farther.  The view's own sky is there already, and goes over again only
  * where another has gone before it. */
-static void hw_sky_windows(hw_ctx_t *c, const hw_sky_t *first, float vw, float vh)
+static void hw_sky_windows(hw_ctx_t *c, const hw_sky_t *first, const hw_skyto_t *to, float vw, float vh)
 {
    hw_sky_t other;
    int made = sky_transfer, i;
@@ -7167,7 +7188,7 @@ static void hw_sky_windows(hw_ctx_t *c, const hw_sky_t *first, float vw, float v
                xyz[n * 3 + 1] = n < 2 ? y1 : y2;
                xyz[n * 3 + 2] = n == 1 || n == 2 ? z : floor ? z - 32768.0f : z + 32768.0f;
             }
-            if (!hw_sky_window(c, k, xyz, 4, vw, vh))
+            if (!hw_sky_window(c, k, to, xyz, 4, vw, vh))
                return;
             if (id != sky_transfer)
             {
@@ -7180,8 +7201,8 @@ static void hw_sky_windows(hw_ctx_t *c, const hw_sky_t *first, float vw, float v
 }
 
 /* The sky across the view, a prim a column, as many as it needs. */
-static int hw_sky_put(hw_ctx_t *c, const hw_sky_t *k, int state, int view, float z, float order,
-      float vx, float vy, float vw, float vh)
+static int hw_sky_put(hw_ctx_t *c, const hw_sky_t *k, const hw_skyto_t *to, float vx, float vy,
+      float vw, float vh)
 {
    int i;
    for (i = 0; i < SKY_COLS; i++)
@@ -7191,51 +7212,62 @@ static int hw_sky_put(hw_ctx_t *c, const hw_sky_t *k, int state, int view, float
       float a1 = hw_view.yaw + k->aoff + sky_col[i + 1];
       float u0 = k->dir * a0 * (float)(1024.0 / (2.0 * M_PI)) / k->tw;
       float u1 = k->dir * a1 * (float)(1024.0 / (2.0 * M_PI)) / k->tw;
-      hw_vertex_t *v = HW_Alloc(c, k->ref, state, view, 4, order + c->seq);
+      hw_vertex_t *v = HW_Alloc(c, k->ref, to->state, to->view, 4, to->order + c->seq);
       if (!v)
          return 0;
       c->seq += 1.0f;
-      hw_put(v + 0, vx + vw * s0, vy + k->over, z, u0, k->v_top, 255, 255, 255);
-      hw_put(v + 1, vx + vw * s0, vy + vh,      z, u0, k->v_bot, 255, 255, 255);
-      hw_put(v + 2, vx + vw * s1, vy + vh,      z, u1, k->v_bot, 255, 255, 255);
-      hw_put(v + 3, vx + vw * s1, vy + k->over, z, u1, k->v_top, 255, 255, 255);
+      hw_put(v + 0, vx + vw * s0, vy + k->over, to->z, u0, k->v_top, 255, 255, 255);
+      hw_put(v + 1, vx + vw * s0, vy + vh,      to->z, u0, k->v_bot, 255, 255, 255);
+      hw_put(v + 2, vx + vw * s1, vy + vh,      to->z, u1, k->v_bot, 255, 255, 255);
+      hw_put(v + 3, vx + vw * s1, vy + k->over, to->z, u1, k->v_top, 255, 255, 255);
       if (k->over > 0.0f)
       {
-         if (!(v = HW_Alloc(c, k->ref, state, view, 4, order + c->seq)))
+         if (!(v = HW_Alloc(c, k->ref, to->state, to->view, 4, to->order + c->seq)))
             return 0;
          c->seq += 1.0f;
-         hw_put(v + 0, vx + vw * s0, vy,           z, u0, k->v_top, 255, 255, 255);
-         hw_put(v + 1, vx + vw * s0, vy + k->over, z, u0, k->v_top, 255, 255, 255);
-         hw_put(v + 2, vx + vw * s1, vy + k->over, z, u1, k->v_top, 255, 255, 255);
-         hw_put(v + 3, vx + vw * s1, vy,           z, u1, k->v_top, 255, 255, 255);
+         hw_put(v + 0, vx + vw * s0, vy,           to->z, u0, k->v_top, 255, 255, 255);
+         hw_put(v + 1, vx + vw * s0, vy + k->over, to->z, u0, k->v_top, 255, 255, 255);
+         hw_put(v + 2, vx + vw * s1, vy + k->over, to->z, u1, k->v_top, 255, 255, 255);
+         hw_put(v + 3, vx + vw * s1, vy,           to->z, u1, k->v_top, 255, 255, 255);
       }
    }
    return 1;
 }
 
-/* The sky again, before the scene of a portal that is not the first: over
- * what the ones before left outside their windows, which that scene would
- * show wherever it has sky itself.  `order` is the portal's number. */
-void HW_SceneSkyBehind(hw_ctx_t *c, int portal, float depth, float vw, float vh)
+/* Behind a portal's scene, from its camera: the plain sky, as nothing in
+ * one shows a skybox, over what the scenes before left outside their
+ * windows (`over`).  The first has only the view's own sky there, and needs
+ * another where its scene has another, or sees it otherwise (`other`). */
+static int view_sky;            /* the view's, as sky_transfer has the scene's */
+void HW_SceneSkyBehind(hw_ctx_t *c, int portal, int over, int other, float depth,
+      float vw, float vh)
 {
    hw_sky_t k;
+   hw_skyto_t to;
    float seq = c->seq;
+   if (!over && (!sky_found || (!other && sky_transfer == view_sky && !sky_many)))
+      return;
    if (!hw_sky_look(&k, sky_transfer, vh))
       return;
+   to.state = HW_ST_OPAQUE;
+   to.view  = HW_VIEW_BEHIND;
+   to.z     = depth;
+   to.order = (float)(portal * HW_SKY_BEHIND);
    c->seq = 0.0f;
-   hw_sky_put(c, &k, HW_ST_OPAQUE, HW_VIEW_SKY, depth, (float)(portal * HW_SKY_AGAIN), 0.0f, 0.0f, vw, vh);
+   if (hw_sky_put(c, &k, &to, 0.0f, 0.0f, vw, vh) && sky_many)
+      hw_sky_windows(c, &k, &to, vw, vh);
    c->seq = seq;
 }
 
+/* The sky behind the view, or behind the skybox scene in it, from that
+ * one's camera. */
 void HW_SceneSky(hw_ctx_t *c, float vx, float vy, float vw, float vh)
 {
+   static const hw_skyto_t to = { HW_ST_SKYBG, HW_VIEW_2D, 0.0f, 0.0f };
    hw_sky_t k;
-   if (!hw_sky_look(&k, sky_transfer, vh)
-         || !hw_sky_put(c, &k, HW_ST_SKYBG, HW_VIEW_2D, 0.0f, 0.0f, vx, vy, vw, vh))
-      return;
-   /* a skybox scene is drawn over all of it */
-   if (sky_many && sky_box < 0 && !skyview.active)
-      hw_sky_windows(c, &k, vw, vh);
+   view_sky = sky_transfer;
+   if (hw_sky_look(&k, sky_transfer, vh) && hw_sky_put(c, &k, &to, vx, vy, vw, vh) && sky_many)
+      hw_sky_windows(c, &k, &to, vw, vh);
 }
 
 /* --- the weapon -------------------------------------------------------- */

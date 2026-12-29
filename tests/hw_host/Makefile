@@ -82,7 +82,9 @@ HORIZON_ARGS ?= bar=0 far=2 holes=40 solid=5
 # rooms drawn, and the first window's scene left in the second's sky, the
 # frame had 533 solid blocks unlike software's, now 2; and software left the
 # horizon's row undrawn, a line of one colour 204 long
-HIDDEN_ARGS  ?= bar=0 far=3 holes=8 solid=10
+# and with a skybox over it, which no portal shows, and a portal that turns the
+# view: its sky turned with it, and the skybox over its window: 1874, now 2
+HIDDEN_ARGS  ?= bar=0 far=6 holes=8 solid=10
 HIDDEN_LINE  ?= 40
 PORTAL_PRESS ?= 3@100,8@140,8@180,8@220
 # more bodies than there used to be room for: what comes after them, the
@@ -607,17 +609,19 @@ check: all
 	      || { grep '^against' check_cmp.txt; cat check.log; echo "FAILED: $$r against the software renderer, horizons"; exit 1; }; \
 	   grep -c '^against' check_cmp.txt | grep -q '^1$$' || { echo "FAILED: $$r compared no frame"; exit 1; }; \
 	done; \
-	./hw_host mkhidden=check_hidden.wad; \
-	printf '%s\n%s\n' "$(abspath $(IWAD))" check_hidden.wad > check_hidden.m3u; \
-	./hw_host $(CORE) check_hidden.m3u frames=402 dump=400 out=check_isw $(SAME) press=$(PORTAL_PRESS) \
-	   prboom-renderer=software line=$(HIDDEN_LINE) >check_cmp.txt 2>check.log \
-	   || { grep '^line' check_cmp.txt; cat check.log; echo "FAILED: software, two windows under the sky"; exit 1; }; \
-	for r in gl1 arb2 es2 es3 es31 vulkan; do \
-	   VK_ICD_FILENAMES=$(LVP) ./hw_host $(CORE) check_hidden.m3u frames=402 dump=400 out=check_icmp \
-	      $(SAME) press=$(PORTAL_PRESS) prboom-renderer=$$r prboom-render_threads=4 misses=0 \
-	      against=check_isw $(HIDDEN_ARGS) line=$(HIDDEN_LINE) 2>check.log >check_cmp.txt \
-	      || { grep '^against\|^line' check_cmp.txt; cat check.log; echo "FAILED: $$r against the software renderer, two windows under the sky"; exit 1; }; \
-	   grep -c '^against' check_cmp.txt | grep -q '^1$$' || { echo "FAILED: $$r compared no frame"; exit 1; }; \
+	for m in hidden skies; do \
+	   ./hw_host mk$$m=check_$$m.wad; \
+	   printf '%s\n%s\n' "$(abspath $(IWAD))" check_$$m.wad > check_$$m.m3u; \
+	   ./hw_host $(CORE) check_$$m.m3u frames=402 dump=400 out=check_isw $(SAME) press=$(PORTAL_PRESS) \
+	      prboom-renderer=software line=$(HIDDEN_LINE) >check_cmp.txt 2>check.log \
+	      || { grep '^line' check_cmp.txt; cat check.log; echo "FAILED: software, two windows, $$m"; exit 1; }; \
+	   for r in gl1 arb2 es2 es3 es31 vulkan; do \
+	      VK_ICD_FILENAMES=$(LVP) ./hw_host $(CORE) check_$$m.m3u frames=402 dump=400 out=check_icmp \
+	         $(SAME) press=$(PORTAL_PRESS) prboom-renderer=$$r prboom-render_threads=4 misses=0 \
+	         against=check_isw $(HIDDEN_ARGS) line=$(HIDDEN_LINE) 2>check.log >check_cmp.txt \
+	         || { grep '^against\|^line' check_cmp.txt; cat check.log; echo "FAILED: $$r against the software renderer, two windows, $$m"; exit 1; }; \
+	      grep -c '^against' check_cmp.txt | grep -q '^1$$' || { echo "FAILED: $$r compared no frame"; exit 1; }; \
+	   done; \
 	done; \
 	./hw_host $(CORE) $(IWAD) frames=$(FLASH_FRAMES) dump=$(FLASH_DUMP) out=check_fsw $(SAME) \
 	   prboom-renderer=software >/dev/null 2>check.log \
@@ -672,11 +676,11 @@ check: all
 	./hw_host $(CORE) check_horizon.m3u frames=402 dump=400 out=check_hosw $(HDR) hdr=1 press=$(PORTAL_PRESS) \
 	   prboom-renderer=software >/dev/null 2>check.log \
 	   || { cat check.log; echo "FAILED: software reference, HDR and horizons"; exit 1; }; \
-	./hw_host $(CORE) check_hidden.m3u frames=402 dump=400 out=check_hisw $(HDR) hdr=1 press=$(PORTAL_PRESS) \
+	./hw_host $(CORE) check_skies.m3u frames=402 dump=400 out=check_hisw $(HDR) hdr=1 press=$(PORTAL_PRESS) \
 	   prboom-renderer=software >/dev/null 2>check.log \
 	   || { cat check.log; echo "FAILED: software reference, HDR and two windows"; exit 1; }; \
 	for r in es3 es31 vulkan; do \
-	   VK_ICD_FILENAMES=$(LVP) ./hw_host $(CORE) check_hidden.m3u frames=402 dump=400 out=check_hcmp \
+	   VK_ICD_FILENAMES=$(LVP) ./hw_host $(CORE) check_skies.m3u frames=402 dump=400 out=check_hcmp \
 	      $(HDR) hdr=1 press=$(PORTAL_PRESS) prboom-renderer=$$r misses=0 against=check_hisw \
 	      $(HIDDEN_ARGS) 2>check.log >check_cmp.txt \
 	      || { grep '^against' check_cmp.txt; cat check.log; echo "FAILED: $$r, HDR and two windows under the sky"; exit 1; }; \
@@ -735,7 +739,7 @@ D3DDIM_ARGS  ?= check_dim.m3u frames=602 dump=420,600 solid=5 shade=75
 D3DCMAP_ARGS ?= check_cmap.m3u frames=802 dump=600,800 solid=40
 D3DLIGHTS_ARGS ?= check_lights.m3u frames=2032 dump=1890,2030 far=$(LIGHT_FAR)
 D3DGLOW_ARGS ?= check_glow.m3u frames=1892 dump=1260,1890 $(GLOW_ARGS)
-D3DHIDDEN_ARGS ?= check_hidden.m3u frames=402 dump=400 press=$(PORTAL_PRESS) $(HIDDEN_ARGS)
+D3DHIDDEN_ARGS ?= check_$$m.m3u frames=402 dump=400 press=$(PORTAL_PRESS) $(HIDDEN_ARGS)
 D3DHDR_ARGS  ?= frames=902 dump=700,900 hdr=4 prboom-hdr_emissive=8x
 D3DMELT     = $(D3DWINE) frames=$(MELT_FRAMES) dump=$(MELT_DUMP) press=$(MELT_PRESS)
 
@@ -752,11 +756,11 @@ check-d3d: hw_host_d3d.exe
 	   || { cat check.log; echo "FAILED: software reference under Wine"; exit 1; }; \
 	$(D3DMELT) out=check_dmsw prboom-renderer=software >check_cmp.txt 2>check.log \
 	   || { cat check.log; echo "FAILED: software reference under Wine, the melt"; exit 1; }; \
-	for m in dim cmap lights glow hidden; do \
-	   case $$m in lights|glow|hidden) x=check_$$m.wad;; *) x=$(IWAD)=check_$$m.wad;; esac; \
+	for m in dim cmap lights glow hidden skies; do \
+	   case $$m in lights|glow|hidden|skies) x=check_$$m.wad;; *) x=$(IWAD)=check_$$m.wad;; esac; \
 	   $(WINE) wine hw_host_d3d.exe mk$$m=$$x 2>check.log; \
 	   printf '%s\n%s\n' "$(IWAD)" check_$$m.wad > check_$$m.m3u; \
-	   case $$m in dim) x="$(D3DDIM_ARGS)";; cmap) x="$(D3DCMAP_ARGS)";; glow) x="$(D3DGLOW_ARGS)";; hidden) x="$(D3DHIDDEN_ARGS)";; *) x="$(D3DLIGHTS_ARGS)";; esac; \
+	   case $$m in dim) x="$(D3DDIM_ARGS)";; cmap) x="$(D3DCMAP_ARGS)";; glow) x="$(D3DGLOW_ARGS)";; hidden|skies) x="$(D3DHIDDEN_ARGS)";; *) x="$(D3DLIGHTS_ARGS)";; esac; \
 	   $(D3DLIGHT) $$x $(SAME) out=check_d$$m prboom-renderer=software >check_cmp.txt 2>check.log \
 	      || { cat check.log; echo "FAILED: software reference under Wine, $$m"; exit 1; }; \
 	done; \
@@ -781,8 +785,8 @@ check-d3d: hw_host_d3d.exe
 	   $(D3DMELT) out=check_dmcmp prboom-renderer=$$d misses=0 against=check_dmsw bar=0 far=$(MELT_FAR) \
 	      >check_cmp.txt 2>check.log \
 	      || { grep '^against' check_cmp.txt; cat check.log; echo "FAILED: $$r, the melt"; exit 1; }; \
-	   for m in dim cmap lights glow hidden; do \
-	      case $$m in dim) x="$(D3DDIM_ARGS)";; cmap) x="$(D3DCMAP_ARGS)";; glow) x="$(D3DGLOW_ARGS)";; hidden) x="$(D3DHIDDEN_ARGS)";; *) x="$(D3DLIGHTS_ARGS)";; esac; \
+	   for m in dim cmap lights glow hidden skies; do \
+	      case $$m in dim) x="$(D3DDIM_ARGS)";; cmap) x="$(D3DCMAP_ARGS)";; glow) x="$(D3DGLOW_ARGS)";; hidden|skies) x="$(D3DHIDDEN_ARGS)";; *) x="$(D3DLIGHTS_ARGS)";; esac; \
 	      o=check_dicmp; a=check_d$$m; [ $$r = d3d9 ] && o=check_d9$$m; \
 	      [ $${r}+$(filter d3d9,$(D3DS)) = d3d9sm2+d3d9 ] && a=check_d9$$m && x="$$x $(D3DSM2_ARGS)"; \
 	      $(D3DLIGHT) $$x $(SAME) out=$$o prboom-renderer=$$d misses=0 against=$$a bar=0 \
@@ -839,9 +843,9 @@ check-deko3d: hw_host_dk
 	   | grep -q '^frame' || { cat check.log; echo "FAILED: deko3d at 3x"; exit 1; }; \
 	./hw_host_dk mklights=check_lights.wad; ./hw_host_dk mkglow=check_glow.wad; \
 	./hw_host_dk mkvoxel=check_vox.wad; ./hw_host_dk mkportal=check_portal.wad; \
-	./hw_host_dk mkhorizon=check_horizon.wad; ./hw_host_dk mkhidden=check_hidden.wad; \
+	./hw_host_dk mkhorizon=check_horizon.wad; ./hw_host_dk mkhidden=check_hidden.wad; ./hw_host_dk mkskies=check_skies.wad; \
 	for m in dim invuln cmap; do ./hw_host_dk mk$$m=$(IWAD)=check_$$m.wad; done; \
-	for m in lights glow vox portal horizon hidden dim invuln cmap; do \
+	for m in lights glow vox portal horizon hidden skies dim invuln cmap; do \
 	   printf '%s\n%s\n' "$(abspath $(IWAD))" check_$$m.wad > check_$$m.m3u; \
 	done; \
 	pair "dynamic lights" A= check_lights.m3u "bar=0 far=$(LIGHT_FAR) holes=8 kept=$(LIT_KEPT)" frames=$(LONG) dump=$(LONG_DUMP); \
@@ -851,6 +855,7 @@ check-deko3d: hw_host_dk
 	pair "sector portals" A= check_portal.m3u "bar=0 far=$(PORTAL_FAR) holes=8 solid=5" frames=402 dump=400 press=$(PORTAL_PRESS); \
 	pair "horizons" A= check_horizon.m3u "bar=0 $(HORIZON_ARGS)" frames=402 dump=400 press=$(PORTAL_PRESS); \
 	pair "two windows under the sky" A= check_hidden.m3u "$(HIDDEN_ARGS)" frames=402 dump=400 press=$(PORTAL_PRESS); \
+	pair "two windows under a skybox" A= check_skies.m3u "$(HIDDEN_ARGS)" frames=402 dump=400 press=$(PORTAL_PRESS); \
 	pair "a dim room" A= check_dim.m3u bar=0 frames=1402 $(DIM_ARGS); \
 	pair "invulnerability" A= check_invuln.m3u "bar=0 kept=$(INVULN_KEPT)" frames=1402 $(INVULN_ARGS); \
 	pair "a colormap" A= check_cmap.m3u bar=0 frames=1402 $(CMAP_ARGS); \
@@ -934,9 +939,9 @@ check-metal: hw_host_mtl
 	   | grep -q '^frame' || { cat check.log; echo "FAILED: Metal at 3x"; exit 1; }; \
 	./hw_host_mtl mklights=check_lights.wad; ./hw_host_mtl mkglow=check_glow.wad; \
 	./hw_host_mtl mkvoxel=check_vox.wad; ./hw_host_mtl mkportal=check_portal.wad; \
-	./hw_host_mtl mkhorizon=check_horizon.wad; ./hw_host_mtl mkhidden=check_hidden.wad; \
+	./hw_host_mtl mkhorizon=check_horizon.wad; ./hw_host_mtl mkhidden=check_hidden.wad; ./hw_host_mtl mkskies=check_skies.wad; \
 	for m in dim invuln cmap; do ./hw_host_mtl mk$$m=$(IWAD)=check_$$m.wad; done; \
-	for m in lights glow vox portal horizon hidden dim invuln cmap; do \
+	for m in lights glow vox portal horizon hidden skies dim invuln cmap; do \
 	   printf '%s\n%s\n' "$(abspath $(IWAD))" check_$$m.wad > check_$$m.m3u; \
 	done; \
 	pair "dynamic lights" A= check_lights.m3u "bar=0 far=$(LIGHT_FAR) holes=8 kept=$(LIT_KEPT)" same frames=$(LONG) dump=$(LONG_DUMP); \
@@ -946,6 +951,7 @@ check-metal: hw_host_mtl
 	pair "sector portals" A= check_portal.m3u "bar=0 far=$(PORTAL_FAR) holes=8 solid=5" same frames=402 dump=400 press=$(PORTAL_PRESS); \
 	pair "horizons" A= check_horizon.m3u "bar=0 $(HORIZON_ARGS)" same frames=402 dump=400 press=$(PORTAL_PRESS); \
 	pair "two windows under the sky" A= check_hidden.m3u "$(HIDDEN_ARGS)" same frames=402 dump=400 press=$(PORTAL_PRESS); \
+	pair "two windows under a skybox" A= check_skies.m3u "$(HIDDEN_ARGS)" same frames=402 dump=400 press=$(PORTAL_PRESS); \
 	pair "a dim room" A= check_dim.m3u bar=0 same frames=1402 $(DIM_ARGS); \
 	pair "invulnerability" A= check_invuln.m3u "bar=0 kept=$(INVULN_KEPT)" same frames=1402 $(INVULN_ARGS); \
 	pair "a colormap" A= check_cmap.m3u bar=0 same frames=1402 $(CMAP_ARGS); \
@@ -1011,11 +1017,12 @@ check-metal-mac: hw_host_mtl_mac
 	pair "the melt" A= $(IWAD) "bar=0 far=$(MELT_FAR)" same frames=$(MELT_FRAMES) dump=$(MELT_DUMP) press=$(MELT_PRESS); \
 	pair "the menu and the automap" A= $(IWAD) far=4 same frames=$(UI_FRAMES) dump=$(UI_DUMP) press=$(UI_PRESS); \
 	./hw_host_mtl_mac mklights=check_lights.wad; ./hw_host_mtl_mac mkhorizon=check_horizon.wad; \
-	./hw_host_mtl_mac mkhidden=check_hidden.wad; \
-	for m in lights horizon hidden; do printf '%s\n%s\n' "$(abspath $(IWAD))" check_$$m.wad > check_$$m.m3u; done; \
+	./hw_host_mtl_mac mkhidden=check_hidden.wad; ./hw_host_mtl_mac mkskies=check_skies.wad; \
+	for m in lights horizon hidden skies; do printf '%s\n%s\n' "$(abspath $(IWAD))" check_$$m.wad > check_$$m.m3u; done; \
 	pair "dynamic lights" A= check_lights.m3u "bar=0 far=$(LIGHT_FAR) holes=8 kept=$(LIT_KEPT)" same frames=$(LONG) dump=$(LONG_DUMP); \
 	pair "horizons" A= check_horizon.m3u "bar=0 $(HORIZON_ARGS)" same frames=402 dump=400 press=$(PORTAL_PRESS); \
 	pair "two windows under the sky" A= check_hidden.m3u "$(HIDDEN_ARGS)" same frames=402 dump=400 press=$(PORTAL_PRESS); \
+	pair "two windows under a skybox" A= check_skies.m3u "$(HIDDEN_ARGS)" same frames=402 dump=400 press=$(PORTAL_PRESS); \
 	pair "HDR" A= $(IWAD) "bar=0 far=$(HDR_FAR) holes=16 solid=5" hdr $(HDR_ARGS); \
 	pair "HDR and a melt" A= $(IWAD) "bar=0 far=$(MELT_FAR)" hdr hdr=1 \
 	   frames=$(MELT_FRAMES) dump=$(MELT_DUMP) press=$(MELT_PRESS); \
@@ -1062,7 +1069,7 @@ clean:
 	   check_switch.wad check_switch.m3u check_slab.wad check_slab.m3u check_water.wad check_water.m3u \
 	   check_crowd.wad check_crowd.m3u check_horde.m3u check_black.wad check_black.m3u check_black.prboom.cfg check_yard.wad check_yard.m3u check_yard2.wad check_yard2.m3u check_marks.wad check_marks.m3u check_near.wad check_near.m3u check_far.wad check_far.m3u check_court.wad check_court.m3u check_court2.wad check_court2.m3u check_field.wad check_field.m3u check_open.wad check_open.m3u check_open2.wad check_open2.m3u \
 	   check_portals.wad check_portals.m3u \
-	   check_horizon.wad check_horizon.m3u check_hidden.wad check_hidden.m3u
-	rm -rf check_wine check_switch check_fade check_sink check_dim check_invuln check_cmap check_hz check_nopnames check_lights check_glow check_vox check_portal check_horizon check_slope check_slab check_water check_crowd check_yard check_yard2 check_marks check_near check_far check_court check_court2 check_field check_open check_open2 check_portals check_hidden
+	   check_horizon.wad check_horizon.m3u check_hidden.wad check_hidden.m3u check_skies.wad check_skies.m3u
+	rm -rf check_wine check_switch check_fade check_sink check_dim check_invuln check_cmap check_hz check_nopnames check_lights check_glow check_vox check_portal check_horizon check_slope check_slab check_water check_crowd check_yard check_yard2 check_marks check_near check_far check_court check_court2 check_field check_open check_open2 check_portals check_hidden check_skies
 
 .PHONY: all check check-d3d check-deko3d check-deko3d-san check-metal check-metal-san check-metal-mac clean

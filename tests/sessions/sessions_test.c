@@ -268,7 +268,7 @@ static const struct { const char *name, *text; int len; } broken_lumps[] =
    { "COLORMAP", "",                                              0 },
    { "COLORMAP", "// nothing",                                   10 },
    { "ANIMATED", "",                                              0 },
-   { "ANIMATED", "\0NUKAGE3\0NUKAGE1\0\x08\0\0\0",                23 },
+   { "ANIMATED", "\0NUKAGE3\0\0NUKAGE1\0\0\x08\0\0\0",            23 },
    { "SWITCHES", "",                                              0 },
    { "SWITCHES", "SW1BRCOM\0SW2BRCOM\0\1\0",                     20 },
    { "VOXELDEF", "",                                              0 },

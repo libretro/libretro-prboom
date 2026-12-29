@@ -58,6 +58,7 @@ const placed_decal_t  *R_DecalListEntry(int i);
  * covered.  A per-column frame guard ensures each column is drawn at most
  * once, so the interleave adds no overdraw. */
 struct drawseg_s;
+dbool R_SegHasDecals(const struct drawseg_s *ds);
 void R_DrawDecalsForSeg(struct drawseg_s *ds, int x1, int x2);
 
 /* Reset the per-column decal draw guard at the start of a frame's masked

@@ -1073,21 +1073,24 @@ static int64_t yard_tree(int x0, int y0, int x1, int y1, int make)
 /* mkswitch=<path>: a room of one sector in two halves, the player before a
  * switch on its east wall (138, which no sector answers to: the texture is
  * all that changes, and changes back); in the half behind a wall scrolls.
- * The light flashes, a second dark and a seventh of one bright. */
-static int make_switch(const char *path)
+ * The light flashes, a second dark and a seventh of one bright.
+ * mkmarks=<path>: a body hangs before the east wall instead, in a steady
+ * light, and shots go through it and leave marks (DECALDEF). */
+static int make_switch(const char *path, int marks)
 {
-   static const char *const names[11] = { "E1M1", "THINGS", "LINEDEFS", "SIDEDEFS", "VERTEXES", "SEGS",
-      "SSECTORS", "NODES", "SECTORS", "REJECT", "BLOCKMAP" };
+   static const char *const names[12] = { "E1M1", "THINGS", "LINEDEFS", "SIDEDEFS", "VERTEXES", "SEGS",
+      "SSECTORS", "NODES", "SECTORS", "REJECT", "BLOCKMAP", "DECALDEF" };
+   static const char mark[] = "decal BulletChip\n{\n   pic STCFN065\n   x-scale 3.0\n   y-scale 3.0\n}\n";
    static const short vert[6][2] = { {0, 0}, {0, 256}, {128, 256}, {256, 256}, {256, 0}, {128, 0} };
-   static const unsigned short thing[5] = { 200, 128, 0, 1, 7 };
+   static const unsigned short thing[10] = { 200, 128, 0, 1, 7, 232, 128, 0, 59, 7 };
    static const unsigned short sub[2][2] = { {3, 0}, {3, 3} };
    static const unsigned short node[14] = { 128, 0, 0, 256, 256, 0, 128, 256, 256, 0, 0, 128, 0x8000, 0x8001 };
    static const unsigned char first[6] = { 2, 3, 4, 5, 0, 1 };      /* the lines, by subsector */
    unsigned short line[6][7], seg[6][6];
    unsigned char side[6][30], sector[26], ent[16];
-   uint32_t len[11], pos = 12, v;
-   const void *lump[11];
-   int i;
+   uint32_t len[12], pos = 12, v;
+   const void *lump[12];
+   int i, lumps = marks ? 12 : 11;
    FILE *f = fopen(path, "wb");
    if (!f)
       return 2;
@@ -1112,13 +1115,13 @@ static int make_switch(const char *path)
       seg[i][3] = (unsigned short)l;
       seg[i][4] = seg[i][5] = 0;
    }
-   sector[2] = 128;
+   sector[2] = marks ? 96 : 128;
    memcpy(sector + 4, "FLOOR4_8", 8);
    memcpy(sector + 12, "CEIL3_5", 7);
    sector[20] = 200;
-   sector[22] = 3;
+   sector[22] = marks ? 0 : 3;
    lump[0] = NULL;   len[0] = 0;
-   lump[1] = thing;  len[1] = sizeof(thing);
+   lump[1] = thing;  len[1] = marks ? sizeof(thing) : sizeof(thing) / 2;
    lump[2] = line;   len[2] = sizeof(line);
    lump[3] = side;   len[3] = sizeof(side);
    lump[4] = vert;   len[4] = sizeof(vert);
@@ -1128,15 +1131,17 @@ static int make_switch(const char *path)
    lump[8] = sector; len[8] = sizeof(sector);
    lump[9] = lump[10] = NULL;
    len[9]  = len[10] = 0;
-   for (v = 12, i = 0; i < 11; i++)
+   lump[11] = mark;  len[11] = sizeof(mark) - 1;
+   for (v = 12, i = 0; i < lumps; i++)
       v += len[i];
    fwrite("PWAD", 1, 4, f);
-   i = 11;
+   i = lumps;
    fwrite(&i, 4, 1, f);
    fwrite(&v, 4, 1, f);
-   for (i = 1; i < 9; i++)
-      fwrite(lump[i], 1, len[i], f);
-   for (i = 0; i < 11; i++)
+   for (i = 1; i < lumps; i++)
+      if (len[i])
+         fwrite(lump[i], 1, len[i], f);
+   for (i = 0; i < lumps; i++)
    {
       memset(ent, 0, sizeof(ent));
       memcpy(ent, &pos, 4);
@@ -1589,7 +1594,9 @@ int main(int argc, char **argv)
       return 0;
    }
    if (argc == 2 && !strncmp(argv[1], "mkswitch=", 9))
-      return make_switch(argv[1] + 9);
+      return make_switch(argv[1] + 9, 0);
+   if (argc == 2 && !strncmp(argv[1], "mkmarks=", 8))
+      return make_switch(argv[1] + 8, 1);
    if (argc == 2 && !strncmp(argv[1], "mkyard=", 7))
       return make_yard(argv[1] + 7, 0, 0);
    if (argc == 2 && !strncmp(argv[1], "mkyard2=", 8))

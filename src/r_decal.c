@@ -266,6 +266,19 @@ void R_DecalsBeginFrame(void)
   decal_owner_valid = 1;
 }
 
+/* Whether R_DrawDecalsForSeg may have something to draw. */
+dbool R_SegHasDecals(const drawseg_t *ds)
+{
+  const seg_t *seg = ds->curline;
+  int lineidx;
+
+  if (decal_count <= 0 || !seg || !seg->linedef || !seg->sidedef)
+    return FALSE;
+  lineidx = (int)(seg->linedef - lines);
+  return !decal_line_count || lineidx < 0 || lineidx >= decal_line_cap
+      || decal_line_count[lineidx] != 0;
+}
+
 void R_DrawDecalsForSeg(struct drawseg_s *ds_, int rx1, int rx2)
 {
   drawseg_t       *ds  = (drawseg_t *)ds_;

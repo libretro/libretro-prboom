@@ -657,6 +657,9 @@ dbool scanner_check_string(scanner_t *s)
 
 dbool scanner_string_match(scanner_t *s, const char *target)
 {
+  /* most differ in the first letter, by more than its case */
+  if ((s->string[0] ^ target[0]) & ~0x20)
+    return FALSE;
   return !strcmpnocase(s->string, target);
 }
 

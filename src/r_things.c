@@ -418,54 +418,38 @@ static void R_InitSpriteDefs(const char * const * namelist)
 static vissprite_t *vissprites, **vissprite_ptrs;  // killough
 static size_t num_vissprite, num_vissprite_alloc, num_vissprite_ptrs;
 
-/* e6y/entryway (via PrBoom+): drawseg X-range partitioning for sprite
- * clipping. R_DrawSprite has to test each sprite against the drawsegs that
- * could obscure it; the classic loop scans every drawseg for every sprite,
- * which becomes quadratic on maps with thousands of drawsegs and sprites.
- *
- * Once per frame we collect the silhouette/masked drawsegs into three
- * pre-extracted lists: range 0 holds all of them, range 1 only those that
- * touch the left half of the screen (x1 < cx), range 2 only those touching
- * the right half (x2 >= cx). A sprite lying entirely on one side then scans
- * just that half's list; a sprite straddling the centre uses the full list.
- * Each entry is a packed {x1, x2, user} record so the hot x1/x2 reject test
- * reads a small contiguous array instead of chasing full drawseg_t structs,
- * which also cuts cache misses. */
+/* The drawsegs a sprite may be behind, from the last to the first, close
+ * together, and which of them are in each strip of the view: strip_segs has a
+ * bit for each, strip_words words a strip.  A sprite asks for those of its own
+ * strips.  One that is behind a sprite is behind those drawn after it too, as
+ * they come from far to near: unless something of it shows between them, its
+ * bits go. */
+#define DS_STRIPS 256
 typedef struct drawseg_xrange_item_s
 {
   short x1, x2;
+  fixed_t scale;          /* the nearer end's */
+  dbool plain;            /* no masked texture, no decals */
   drawseg_t *user;
 } drawseg_xrange_item_t;
 
-typedef struct drawsegs_xrange_s
-{
-  drawseg_xrange_item_t *items;
-  int count;
-} drawsegs_xrange_t;
-
-#define DS_RANGES_COUNT 3
-static drawsegs_xrange_t drawsegs_xranges[DS_RANGES_COUNT];
-
 static drawseg_xrange_item_t *drawsegs_xrange;
 static unsigned int drawsegs_xrange_size = 0;
-static int drawsegs_xrange_count = 0;
+static uint32_t *strip_segs;
+static int strip_words, strip_shift;
 
 /* The range lists are zone blocks, gone with the session's zone.  Drop
  * them here so the next session sizes its own instead of writing into
  * freed memory. */
 void R_DrawsegRangesFree(void)
 {
-   int i;
-   for (i = 0; i < DS_RANGES_COUNT; i++)
-   {
-      if (drawsegs_xranges[i].items)
-         Z_Free(drawsegs_xranges[i].items);
-      drawsegs_xranges[i].items = NULL;
-      drawsegs_xranges[i].count = 0;
-   }
+   if (drawsegs_xrange)
+      Z_Free(drawsegs_xrange);
+   if (strip_segs)
+      Z_Free(strip_segs);
+   strip_segs            = NULL;
    drawsegs_xrange       = NULL;
    drawsegs_xrange_size  = 0;
-   drawsegs_xrange_count = 0;
 }
 
 //
@@ -2020,6 +2004,21 @@ void R_SortVisSprites (void)
    }
 }
 
+/* the number of the lowest bit that is set, of some that are */
+static int R_LowBit(uint32_t v)
+{
+#if defined(__GNUC__)
+   return __builtin_ctz(v);
+#else
+   int n = 0;
+   for (; !(v & 0xff); v >>= 8)
+      n += 8;
+   for (; !(v & 1); v >>= 1)
+      n++;
+   return n;
+#endif
+}
+
 //
 // R_DrawSprite
 //
@@ -2045,17 +2044,35 @@ static void R_DrawSprite (vissprite_t* spr)
 
    //    for (ds=ds_p-1 ; ds >= drawsegs ; ds--)    old buggy code
 
-   // e6y: optimization -- walk only the pre-partitioned drawseg X-range
-   //      that R_DrawMasked selected for this sprite, rather than every
-   //      drawseg in the frame.
-   if (drawsegs_xrange_size)
+   /* Only those in the strips the sprite is over, in that order. */
    {
-      const drawseg_xrange_item_t *last =
-         &drawsegs_xrange[drawsegs_xrange_count - 1];
-      drawseg_xrange_item_t *curr = &drawsegs_xrange[-1];
+      const int from = spr->x1 >> strip_shift, to = spr->x2 >> strip_shift;
+      int w = -1;
+      uint32_t some = 0, bit;
 
-      while (++curr <= last)
+      for (;;)
       {
+         const drawseg_xrange_item_t *curr;
+
+         if (!some)
+         {
+            if (++w >= strip_words)
+               break;
+            for (x = from; x <= to; x++)
+               some |= strip_segs[x * strip_words + w];
+            continue;
+         }
+         curr  = &drawsegs_xrange[w * 32 + R_LowBit(some)];
+         bit   = some & (0u - some);
+         some ^= bit;
+
+         if (curr->plain && curr->scale < spr->scale)
+         {
+            for (x = from; x <= to; x++)
+               strip_segs[x * strip_words + w] &= ~bit;
+            continue;
+         }
+
          // determine if the drawseg obscures the sprite
          if (curr->x1 > spr->x2 || curr->x2 < spr->x1)
             continue;      // does not cover sprite
@@ -2194,7 +2211,6 @@ void R_DrawMasked(void)
 {
    int i;
    drawseg_t *ds;
-   int cx = SCREENWIDTH / 2;
 
    R_SortVisSprites();
 
@@ -2202,48 +2218,46 @@ void R_DrawMasked(void)
     * interleaved per-sprite passes below are the first to draw them) */
    R_DecalsBeginFrame();
 
-   // e6y: build the per-frame drawseg X-range lists used by R_DrawSprite.
-   // Only silhouette/masked drawsegs can clip sprites, so collect those into
-   // range 0 (all), range 1 (touches left half), range 2 (touches right
-   // half). Skipped entirely when there are no sprites to draw.
-   for (i = 0; i < DS_RANGES_COUNT; i++)
-      drawsegs_xranges[i].count = 0;
-
+   /* Only silhouette/masked drawsegs can clip sprites: collect those, and
+    * which strips of the view they are in, if there are sprites to draw. */
+   strip_words = 0;
    if (num_vissprite > 0)
    {
+      int count = 0;
+
       if (drawsegs_xrange_size < maxdrawsegs)
       {
          drawsegs_xrange_size = 2 * maxdrawsegs;
-         for (i = 0; i < DS_RANGES_COUNT; i++)
-            drawsegs_xranges[i].items = Z_Realloc(
-               drawsegs_xranges[i].items,
-               drawsegs_xrange_size * sizeof(drawsegs_xranges[i].items[0]),
+         drawsegs_xrange = Z_Realloc(drawsegs_xrange,
+               drawsegs_xrange_size * sizeof(drawsegs_xrange[0]),
                PU_STATIC, NULL);
+         strip_segs = Z_Realloc(strip_segs, (drawsegs_xrange_size / 32 + 1)
+               * DS_STRIPS * sizeof(strip_segs[0]), PU_STATIC, NULL);
       }
 
       for (ds = ds_p; ds-- > drawsegs; )
       {
          if (ds->silhouette || ds->maskedtexturecol)
          {
-            drawsegs_xranges[0].items[drawsegs_xranges[0].count].x1 = ds->x1;
-            drawsegs_xranges[0].items[drawsegs_xranges[0].count].x2 = ds->x2;
-            drawsegs_xranges[0].items[drawsegs_xranges[0].count].user = ds;
-
-            if (ds->x1 < cx)
-            {
-               drawsegs_xranges[1].items[drawsegs_xranges[1].count] =
-                  drawsegs_xranges[0].items[drawsegs_xranges[0].count];
-               drawsegs_xranges[1].count++;
-            }
-            if (ds->x2 >= cx)
-            {
-               drawsegs_xranges[2].items[drawsegs_xranges[2].count] =
-                  drawsegs_xranges[0].items[drawsegs_xranges[0].count];
-               drawsegs_xranges[2].count++;
-            }
-
-            drawsegs_xranges[0].count++;
+            drawsegs_xrange[count].x1    = ds->x1;
+            drawsegs_xrange[count].x2    = ds->x2;
+            drawsegs_xrange[count].scale = ds->scale1 > ds->scale2 ? ds->scale1 : ds->scale2;
+            drawsegs_xrange[count].plain = !ds->maskedtexturecol && !R_SegHasDecals(ds);
+            drawsegs_xrange[count].user  = ds;
+            count++;
          }
+      }
+
+      strip_words = (count + 31) / 32;
+      for (strip_shift = 0; (SCREENWIDTH - 1) >> strip_shift >= DS_STRIPS; strip_shift++)
+         ;
+      memset(strip_segs, 0, (size_t)strip_words * DS_STRIPS * sizeof(strip_segs[0]));
+      for (i = 0; i < count; i++)
+      {
+         const int to = drawsegs_xrange[i].x2 >> strip_shift;
+         int x = drawsegs_xrange[i].x1 >> strip_shift;
+         for (; x <= to; x++)
+            strip_segs[x * strip_words + (i >> 5)] |= (uint32_t)1 << (i & 31);
       }
    }
 
@@ -2256,27 +2270,7 @@ void R_DrawMasked(void)
    // draw all vissprites back to front
 
    for (i = num_vissprite ;--i>=0; )
-   {
-      vissprite_t *spr = vissprite_ptrs[i];
-
-      if (spr->x2 < cx)
-      {
-         drawsegs_xrange       = drawsegs_xranges[1].items;
-         drawsegs_xrange_count = drawsegs_xranges[1].count;
-      }
-      else if (spr->x1 >= cx)
-      {
-         drawsegs_xrange       = drawsegs_xranges[2].items;
-         drawsegs_xrange_count = drawsegs_xranges[2].count;
-      }
-      else
-      {
-         drawsegs_xrange       = drawsegs_xranges[0].items;
-         drawsegs_xrange_count = drawsegs_xranges[0].count;
-      }
-
-      R_DrawSprite(spr);         // killough
-   }
+      R_DrawSprite(vissprite_ptrs[i]);
 
    // render any remaining masked mid textures
 

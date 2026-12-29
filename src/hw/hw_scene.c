@@ -2002,6 +2002,8 @@ static int line_at(float x, float y, float ix, float iy)
 {
    int bx, by, near_id = -1, side, k, seen[4];
    float best = 4.0f;
+   /* a line this far off is farther than that however it rounds */
+   const float lo_x = x - 4.0f, hi_x = x + 4.0f, lo_y = y - 4.0f, hi_y = y + 4.0f;
    for (side = 0; side < 4; side++)
    {
       const long *list;
@@ -2018,9 +2020,13 @@ static int line_at(float x, float y, float ix, float iy)
       for (list = blockmaplump + blockmap[by * bmapwidth + bx]; *list != -1; list++)
       {
          const line_t *l;
+         const fixed_t *box;
          float px, py, dx, dy, len2, t, dist;
          int inside;
          if (*list < 0 || *list >= numlines)
+            continue;
+         box = line_box[*list];
+         if (HW_F(box[0]) < lo_x || HW_F(box[1]) < lo_y || HW_F(box[2]) > hi_x || HW_F(box[3]) > hi_y)
             continue;
          l = &lines[*list];
          /* a polyobject's have none */
@@ -2132,7 +2138,7 @@ static void sub_planes(void)
       run[i].around = -1;
    }
    /* first what runs into what of the same sector, then what is around */
-   for (pass = 0; ends && sub_plane && run && seg_sub && line_first && blockmap && pass < 2; pass++)
+   for (pass = 0; ends && sub_plane && run && seg_sub && line_first && line_box && blockmap && pass < 2; pass++)
       for (i = 0; i < numsubsectors; i++)
       {
          const float *xy = sub_xy + sub_first[i] * 2;

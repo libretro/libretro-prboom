@@ -253,28 +253,42 @@ static unsigned hw_from_lump(int lump, hw_texinfo_t *info, const unsigned char *
 
 static unsigned hw_from_rpatch(const rpatch_t *p, unsigned flags, const unsigned char *xlat)
 {
-   int x, y, i;
+   int x, y, i, k;
    int w = p->width, h = p->height;
-   uint16_t *out = hw_scratch((unsigned)(w * h));
+   /* The picture is by columns, the texture by rows: so many columns are made
+    * at a time, after the texture, and laid across it together. */
+   enum { AT_ONCE = 16 };
+   uint16_t *out = hw_scratch((unsigned)((w + AT_ONCE) * h)), *made = out + (size_t)w * h;
    uint16_t pair[256], solid = hw_pair(0, 1);
 
    for (i = 0; i < 256; i++)
       pair[i] = hw_pair(xlat ? xlat[i] : i, 0);
-   for (x = 0; x < w; x++)
+   for (x = 0; x < w; x += AT_ONCE)
    {
-      const rcolumn_t *col = &p->columns[x];
-      const unsigned char *in = col->pixels;
-      uint16_t *d = out + x;
-      for (y = 0; y < h; y++, d += w)
-         *d = pair[in[y]];
-      for (i = 0; i < col->numPosts; i++)
+      const int n = w - x < AT_ONCE ? w - x : AT_ONCE;
+      for (k = 0; k < n; k++)
       {
-         const rpost_t *post = &col->posts[i];
-         int y1 = post->topdelta + post->length;
-         if (y1 > h)
-            y1 = h;
-         for (y = post->topdelta < 0 ? 0 : post->topdelta; y < y1; y++)
-            out[(size_t)y * w + x] |= solid;
+         const rcolumn_t *col = &p->columns[x + k];
+         const unsigned char *in = col->pixels;
+         uint16_t *d = made + (size_t)k * h;
+         for (y = 0; y < h; y++)
+            d[y] = pair[in[y]];
+         for (i = 0; i < col->numPosts; i++)
+         {
+            const rpost_t *post = &col->posts[i];
+            int y1 = post->topdelta + post->length;
+            if (y1 > h)
+               y1 = h;
+            for (y = post->topdelta < 0 ? 0 : post->topdelta; y < y1; y++)
+               d[y] |= solid;
+         }
+      }
+      for (y = 0; y < h; y++)
+      {
+         uint16_t *d = out + (size_t)y * w + x;
+         const uint16_t *from = made + y;
+         for (k = 0; k < n; k++, from += h)
+            d[k] = *from;
       }
    }
    return hw_upload((unsigned)w, (unsigned)h, flags);

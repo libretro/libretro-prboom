@@ -1652,6 +1652,9 @@ void R_StoreWallRange(const int start, const int stop)
 
          // killough 4/17/98: draw floors if different light levels
          || backsector->floorlightsec != frontsector->floorlightsec
+
+         /* a sky with another skybox is another sky */
+         || (backsector->skybox != frontsector->skybox && frontsector->floorpic == skyflatnum)
          ;
 
       markceiling = worldhigh != worldtop
@@ -1670,6 +1673,7 @@ void R_StoreWallRange(const int start, const int stop)
 
          // killough 4/17/98: draw ceilings if different light levels
          || backsector->ceilinglightsec != frontsector->ceilinglightsec
+         || (backsector->skybox != frontsector->skybox && frontsector->ceilingpic == skyflatnum)
          ;
 
       /* Stacked-sector portals: a window's edge is invisible to the classic

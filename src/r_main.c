@@ -1017,7 +1017,10 @@ static int     portal_cap_alpha[PORTAL_CAP_MAX];
  * does for a map that has none). */
 static short (*portal_cap_top)[MAX_SCREENWIDTH];
 static short (*portal_cap_bot)[MAX_SCREENWIDTH];
+#define SKYBOX_CAP_MAX 16
+static int   n_skybox_caps, skybox_cap_id[SKYBOX_CAP_MAX];
 static short (*skybox_cap_top)[MAX_SCREENWIDTH];
+static unsigned char skybox_none[MAX_SCREENWIDTH];
 static short (*skybox_cap_bot)[MAX_SCREENWIDTH];
 
 static int R_EnsureCapPair(short (**top)[MAX_SCREENWIDTH],
@@ -1290,6 +1293,7 @@ static double rprof_skybox;
 
 void R_RenderPlayerView (player_t* player)
 {
+  int n;
 #ifdef PRBOOM_RENDER_PROFILE
   /* Optional per-phase render profiler.  Compile with
    * -DPRBOOM_RENDER_PROFILE to build it in; it is entirely absent
@@ -1318,7 +1322,7 @@ void R_RenderPlayerView (player_t* player)
    * showing the skybox scene (see the reveal mask in r_plane.c); the scene
    * itself renders after the planes, clipped and composited to exactly
    * those pixels. */
-  sky_reveal_active = (skyview.active || sector_portals_active ||
+  sky_reveal_active = (skyview.active || numskyboxes > 0 || sector_portals_active ||
                        line_portals_active) ? 1 : 0;
   if (line_portals_active)
     R_LinePortalClearClaims();
@@ -1459,6 +1463,22 @@ void R_RenderPlayerView (player_t* player)
       }
     }
 
+    /* The skyboxes sectors have of their own: which appear, and where. */
+    n_skybox_caps = 0;
+    if (numskyboxes > 0 &&
+        R_EnsureCapPair(&skybox_cap_top, &skybox_cap_bot, SKYBOX_CAP_MAX))
+      for (n = 0; n < numskyboxes && n < SKYBOX_CAP_MAX; n++)
+        if (R_CollectSkyboxSpan(n, skybox_cap_top[n_skybox_caps],
+                                skybox_cap_bot[n_skybox_caps]))
+          skybox_cap_id[n_skybox_caps++] = n;
+    /* and the columns the default is in, where not all sky is its */
+    if (n_skybox_caps && skyview.active)
+    {
+      R_CollectSkyboxSpan(-1, sb_top, sb_bot);
+      for (n = 0; n < viewwidth; n++)
+        skybox_none[n] = sb_bot[n] < sb_top[n] && numskyboxes <= SKYBOX_CAP_MAX;
+    }
+
     /* The mask is the main view's: nothing a window's or a skybox's own
      * scene draws may cover pixels in it. */
     sky_reveal_active = 0;
@@ -1475,7 +1495,19 @@ void R_RenderPlayerView (player_t* player)
 #ifdef PRBOOM_RENDER_PROFILE
       unsigned long long skm0 = I_RenderProfileUsec();
 #endif
-      if (R_SkyRevealExtents(sb_top, sb_bot))
+      int seen = R_SkyRevealExtents(sb_top, sb_bot);
+      if (n_skybox_caps)
+      {
+        for (seen = n = 0; n < viewwidth; n++)
+          if (skybox_none[n])
+          {
+            sb_top[n] = 1;
+            sb_bot[n] = 0;
+          }
+          else if (sb_bot[n] >= sb_top[n])
+            seen = 1;
+      }
+      if (seen)
       {
         skybox_t gsb;
         gsb.x = skyview.x;
@@ -1501,33 +1533,16 @@ void R_RenderPlayerView (player_t* player)
      * skybox only ever draws the pixels it will actually show: a view with
      * little sky pays little, one with none pays nothing.  (The default
      * skybox used to render the whole viewport up front and be almost
-     * entirely overdrawn.)  Spans for all skyboxes are captured before any
-     * render because each render clears the planes (destroying the main
-     * scene's sky visplanes). */
-    if (numskyboxes > 0 &&
-        R_EnsureCapPair(&skybox_cap_top, &skybox_cap_bot, 16))
+     * entirely overdrawn.)  The spans were captured above, before any
+     * render.  A tagged one keeps to the reveal mask as the default does:
+     * sprites, mid textures and the weapon are drawn by now. */
+    for (n = 0; n < n_skybox_caps; n++)
     {
-      int used[16], nused = 0, k, x;
-      int nb = numskyboxes < 16 ? numskyboxes : 16;
-      /* which tagged skyboxes appear, and capture their spans */
-      for (k = 0; k < nb; k++)
-      {
-        if (R_CollectSkyboxSpan(k, sb_top, sb_bot))
-        {
-          memcpy(skybox_cap_top[nused], sb_top, sizeof(short) * viewwidth);
-          memcpy(skybox_cap_bot[nused], sb_bot, sizeof(short) * viewwidth);
-          used[nused++] = k;
-        }
-      }
-      for (k = 0; k < nused; k++)
-      {
-        for (x = 0; x < viewwidth; x++)
-        {
-          sb_top[x] = skybox_cap_top[k][x];
-          sb_bot[x] = skybox_cap_bot[k][x];
-        }
-        R_RenderTaggedSkybox(&skyboxes[used[k]]);
-      }
+      memcpy(sb_top, skybox_cap_top[n], sizeof(short) * viewwidth);
+      memcpy(sb_bot, skybox_cap_bot[n], sizeof(short) * viewwidth);
+      sb_use_reveal = 1;
+      R_RenderTaggedSkybox(&skyboxes[skybox_cap_id[n]]);
+      sb_use_reveal = 0;
     }
 
     /* Stacked-sector portals, render phase: for each snapshotted window,

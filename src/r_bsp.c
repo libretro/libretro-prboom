@@ -186,6 +186,7 @@ static void R_RecalcLineFlags(void)
     if (backsector->ceilingheight != frontsector->ceilingheight
   || backsector->floorheight != frontsector->floorheight
   || curline->sidedef->midtexture
+  || backsector->skybox != frontsector->skybox  /* another sky */
   || memcmp(&backsector->floor_xoffs, &frontsector->floor_xoffs,
       sizeof(frontsector->floor_xoffs) + sizeof(frontsector->floor_yoffs) +
       sizeof(frontsector->ceiling_xoffs) + sizeof(frontsector->ceiling_yoffs) +

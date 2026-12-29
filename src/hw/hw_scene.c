@@ -207,6 +207,8 @@ static int vis_things_cap;
  * the nearest sky sector in view (a sky set by a 271/272 line) */
 static int sky_transfer, sky_found, sky_box;
 static int sky_many;        /* sectors in view have skies unlike the first's */
+static int sky_boxes;       /* or another skybox, or none */
+static fixed_t *sky_top;    /* the highest sky behind each sector with one of those */
 
 /* keeps the part of a convex polygon where d >= 0, d being the distance
  * to the line through (x,y) along (dx,dy), right side positive */
@@ -1960,6 +1962,7 @@ void HW_SceneFree(void)
    free(sub_count);    sub_count = NULL;
    free(sec_stamp);    sec_stamp = NULL;
    free(vis_secs);     vis_secs = NULL; num_vis_secs = 0;
+   free(sky_top);      sky_top = NULL;
    walk_done.gen = 0;
    keep_free();
    free(sub_box);      sub_box = NULL;
@@ -2360,6 +2363,7 @@ void HW_SceneLevel(void)
       sub_extra[i] = -1;
    sec_stamp   = (unsigned *)calloc((size_t)numsectors + 1, sizeof(unsigned));
    vis_secs    = (int *)malloc(sizeof(int) * ((size_t)numsectors + 1));
+   sky_top     = numskyboxes ? (fixed_t *)malloc(sizeof(fixed_t) * ((size_t)numsectors + 1)) : NULL;
    hw_vis_subs = (int *)malloc(sizeof(int) * ((size_t)numsubsectors + 1));
    stamp = 0;
    level_top = -32768.0f;
@@ -3706,7 +3710,10 @@ static void walk_into(const sector_t *s)
    if (s->ceilingpic == skyflatnum)
    {
       const int sky = (s->sky & PL_SKYFLAT) ? s->sky : 0;
-      if (!sky_found)
+      if (sky_found && s->skybox != sky_box)
+         sky_boxes = 1;
+      /* the level's own comes before one that a sector has been given */
+      if (!sky_found || (s->skybox < 0 && sky_box >= 0))
       {
          sky_found    = 1;
          sky_box      = s->skybox;
@@ -3871,6 +3878,7 @@ void HW_SceneCollect(void)
    sky_transfer = 0;
    sky_found    = 0;
    sky_many     = 0;
+   sky_boxes    = 0;
    sky_box      = -1;
    if (!sub_first || !numsubsectors)
    {
@@ -3987,11 +3995,15 @@ static void hw_line_cam(const lineportal_t *lp, hw_portal_cam_t *cam)
  * that draw it */
 static hw_portal_cam_t portal_group[HW_PORTAL_VIEWS];
 static int             portal_groups;
+/* the first of them are the skyboxes sectors have beside the view's own,
+ * and which those are */
+static int             portal_skies, portal_sky[HW_PORTAL_VIEWS];
+static int             view_sky;   /* the view's, as sky_transfer has the scene's */
 
 static int hw_portal_group(const hw_portal_cam_t *cam)
 {
    int g;
-   for (g = 0; g < portal_groups; g++)
+   for (g = portal_skies; g < portal_groups; g++)
       if (portal_group[g].x == cam->x && portal_group[g].y == cam->y
             && portal_group[g].z == cam->z && portal_group[g].turn == cam->turn
             && portal_group[g].horizon == cam->horizon && portal_group[g].pinned == cam->pinned)
@@ -3999,14 +4011,60 @@ static int hw_portal_group(const hw_portal_cam_t *cam)
    return -1;
 }
 
-int HW_ScenePortals(hw_portal_cam_t *cam, int max)
+/* the group of a sector's skybox, if it is not the view's */
+static int hw_sky_group(const sector_t *sec)
+{
+   int g;
+   for (g = 0; g < portal_skies; g++)
+      if (portal_sky[g] == sec->skybox)
+         return g;
+   return -1;
+}
+
+/* the highest of a sector's sky and those behind it from here */
+static void hw_sky_behind(const sector_t *sec)
+{
+   fixed_t h = sec->ceilingheight;
+   int i;
+   for (i = 0; i < sec->linecount; i++)
+   {
+      const line_t *l = sec->lines[i];
+      const sector_t *b = l->frontsector == sec ? l->backsector : l->frontsector;
+      if (b && b != sec && b->ceilingpic == skyflatnum && b->ceilingheight > h
+            && P_PointOnLineSide(viewx, viewy, l) == (l->frontsector != sec))
+         h = b->ceilingheight;
+   }
+   sky_top[sec - sectors] = h;
+}
+
+int HW_ScenePortals(hw_portal_cam_t *cam, int max, int *skies)
 {
    int k;
-   portal_groups = 0;
+   portal_groups = portal_skies = 0;
+   view_sky = sky_transfer;
    if (max > HW_PORTAL_VIEWS)
       max = HW_PORTAL_VIEWS;
+   for (k = 0; sky_boxes && sky_top && k < num_vis_secs; k++)
+   {
+      const sector_t *sec = &sectors[vis_secs[k]];
+      hw_portal_cam_t *at;
+      if (sec->ceilingpic != skyflatnum || sec->skybox < 0 || sec->skybox >= numskyboxes
+            || sec->skybox == sky_box)
+         continue;
+      hw_sky_behind(sec);
+      if (hw_sky_group(sec) >= 0 || portal_skies >= max)
+         continue;
+      at          = &portal_group[portal_skies];
+      at->x       = skyboxes[sec->skybox].x;
+      at->y       = skyboxes[sec->skybox].y;
+      at->z       = skyboxes[sec->skybox].z;
+      at->turn    = (unsigned)skyboxes[sec->skybox].angle;
+      at->horizon = at->pinned = 0;
+      portal_sky[portal_skies++] = sec->skybox;
+   }
+   portal_groups = *skies = portal_skies;
    if (!sector_portals_active && !line_portals_active)
-      return 0;
+      max = 0;
    for (k = 0; k < hw_num_vis_subs && portal_groups < max; k++)
    {
       const subsector_t *sub = &subsectors[hw_vis_subs[k]];
@@ -5414,6 +5472,86 @@ static void hw_sky_cap(hw_ctx_t *c, int num, const sector_t *sec)
    }
 }
 
+/* A sector's sky as the window of a skybox that is not the view's, as
+ * software gives it out: at a line between two skies the nearer has what is
+ * over the ceiling behind the line, and that behind it the rest.  So it is
+ * the sector's polygon, at the height of the highest sky behind it, and the
+ * walls of hw_seg_sky from under that; and from over it all there is
+ * above, but only from within. */
+static void hw_sky_fan(hw_ctx_t *c, int num, const sector_t *sec, int ceiling, float h, int flat)
+{
+   const float *xy = sub_xy + sub_first[num] * 2;
+   int i, n = sub_count[num], f = sub_extra[num];
+   const secplane_t *slope = ceiling ? sec->ceiling_slope : sec->floor_slope;
+   hw_vertex_t *v;
+   for (;;)
+   {
+      if (n >= 3 && (v = HW_Alloc(c, HW_TEX_WHITE, HW_ST_SKYMASK, c->view, (unsigned)n, 0.0f)))
+         for (i = 0; i < n; i++)
+            hw_put(v + i, xy[i * 2], xy[i * 2 + 1], slope && !flat ? HW_F(P_PlaneZatPoint(slope,
+                        (fixed_t)(xy[i * 2] * 65536.0f), (fixed_t)(xy[i * 2 + 1] * 65536.0f))) : h,
+                  0.0f, 0.0f, 255, 0, 255);
+      if (f < 0)
+         return;
+      xy = sub_xy + xf_first[f] * 2;
+      n  = xf_count[f];
+      f  = xf_next[f];
+   }
+}
+
+/* And in the view itself, where portals come after it, that last sort of
+ * wall alone: a scene is not to show between two skies' heights. */
+static void hw_sky_box(hw_ctx_t *c, int num, const sector_t *sec)
+{
+   const subsector_t *sub = &subsectors[num];
+   int i, g = hw_sky_group(sub->sector);
+   const fixed_t high = g >= 0 ? sky_top[sub->sector - sectors] : 0;
+   const int under = sec->ceiling_slope || high > viewz;
+   const int lifted = g >= 0 && (!under || high > sec->ceilingheight);
+   if (g >= 0)
+      c->view = HW_VIEW_SEAL + g;
+   if (g >= 0 && sec->floorpic == skyflatnum)
+      hw_sky_fan(c, num, sec, 0, HW_F(sec->floorheight), 0);
+   if (g >= 0 && !under && R_PointInSubsector(viewx, viewy)->sector != sub->sector)
+   {
+      c->view = HW_VIEW_3D;
+      return;
+   }
+   if (g >= 0 && sec->ceilingpic == skyflatnum && (under || hw_view.z < level_top))
+      hw_sky_fan(c, num, sec, 1, under ? HW_F(high) : level_top, lifted);
+   for (i = 0; i < sub->numlines && sec->ceilingpic == skyflatnum; i++)
+   {
+      const seg_t *seg = &segs[sub->firstline + i];
+      const sector_t *b = seg->backsector;
+      hw_wallpos_t w;
+      float h = HW_F(sec->ceilingheight);
+      if (seg->miniseg || !seg->linedef || R_PointOnSegSide(viewx, viewy, seg))
+         continue;
+      if (b && b->ceilingpic == skyflatnum)
+      {
+         if (b->ceilingheight < sec->ceilingheight || hw_closed(seg))
+            h = hw_max(HW_F(b->ceilingheight), hw_min(HW_F(b->floorheight), h));
+         else if (!lifted || b->skybox == sub->sector->skybox)
+            continue;
+         else
+            h = HW_F(b->ceilingheight);
+      }
+      else if (!lifted)
+         continue;
+      memset(&w, 0, sizeof(w));
+      w.x1 = HW_F(seg->v1->x); w.y1 = HW_F(seg->v1->y);
+      w.x2 = HW_F(seg->v2->x); w.y2 = HW_F(seg->v2->y);
+      hw_seg_sky(c, &w, h, h);
+      if (g >= 0 && portal_groups > portal_skies && b && b->ceilingpic == skyflatnum)
+      {
+         c->view = HW_VIEW_3D;
+         hw_seg_sky(c, &w, h, h);
+         c->view = HW_VIEW_SEAL + g;
+      }
+   }
+   c->view = HW_VIEW_3D;
+}
+
 void HW_SceneSubsectors(hw_ctx_t *c, int first, int last, int step)
 {
    int k, i;
@@ -5433,6 +5571,8 @@ void HW_SceneSubsectors(hw_ctx_t *c, int first, int last, int step)
       if (hw_lights_on())
          hw_lights_at(c, num);
       hw_sky_cap(c, num, front);
+      if (portal_groups && c->view == HW_VIEW_3D)
+         hw_sky_box(c, num, front);
       if (keep_on && keep_draw(c, num, sub))
       {
          unsigned gaps = keep_sub[num].gaps;
@@ -7237,8 +7377,9 @@ static int hw_sky_put(hw_ctx_t *c, const hw_sky_t *k, const hw_skyto_t *to, floa
 /* Behind a portal's scene, from its camera: the plain sky, as nothing in
  * one shows a skybox, over what the scenes before left outside their
  * windows (`over`).  The first has only the view's own sky there, and needs
- * another where its scene has another, or sees it otherwise (`other`). */
-static int view_sky;            /* the view's, as sky_transfer has the scene's */
+ * another where its scene has another, or sees it otherwise (`other`).
+ * With HW_PORTAL_VIEWS for a portal it is the sky of the view itself, over
+ * the skyboxes only some sectors have. */
 void HW_SceneSkyBehind(hw_ctx_t *c, int portal, int over, int other, float depth,
       float vw, float vh)
 {
@@ -7265,7 +7406,6 @@ void HW_SceneSky(hw_ctx_t *c, float vx, float vy, float vw, float vh)
 {
    static const hw_skyto_t to = { HW_ST_SKYBG, HW_VIEW_2D, 0.0f, 0.0f };
    hw_sky_t k;
-   view_sky = sky_transfer;
    if (hw_sky_look(&k, sky_transfer, vh) && hw_sky_put(c, &k, &to, vx, vy, vw, vh) && sky_many)
       hw_sky_windows(c, &k, &to, vw, vh);
 }

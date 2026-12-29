@@ -1558,12 +1558,12 @@ void R_SkyRevealBuild(void)
   memset(sky_reveal, 0, (size_t)viewwidth * SKY_REVEAL_STRIDE);
   sky_row_min = viewheight; sky_row_max = -1;
   /* pass 1: union of the skipped windows -- sky plane spans (when the
-   * default skybox is active) and stacked-sector portal plane spans */
+   * default skybox is active, or the sector has one) and stacked-sector portal plane spans */
   for (i = 0; i < MAXVISPLANES; i++)
     for (pl = visplanes[i]; pl; pl = pl->next)
     {
       int is_sky = (pl->picnum == skyflatnum || (pl->picnum & PL_SKYFLAT));
-      if (!((is_sky && skyview.active) || pl->portal))
+      if (!((is_sky && (skyview.active || pl->skybox >= 0)) || pl->portal))
         continue;
       for (x = pl->minx; x <= pl->maxx; x++)
       {
@@ -1585,7 +1585,7 @@ void R_SkyRevealBuild(void)
     for (pl = visplanes[i]; pl; pl = pl->next)
     {
       int is_sky = (pl->picnum == skyflatnum || (pl->picnum & PL_SKYFLAT));
-      if ((is_sky && skyview.active) || pl->portal)
+      if ((is_sky && (skyview.active || pl->skybox >= 0)) || pl->portal)
         continue;
       for (x = pl->minx; x <= pl->maxx; x++)
       {

@@ -219,8 +219,9 @@ typedef struct
    int      pinned;         /* and those ride the view, heights, texture and all */
 } hw_portal_cam_t;
 /* the cameras of the portals in the scene just collected; how many, at
- * most `max` */
-int HW_ScenePortals(hw_portal_cam_t *cam, int max);
+ * most `max`.  The first `skies` are skyboxes some sectors in view have
+ * and the view has not: they are drawn before the view. */
+int HW_ScenePortals(hw_portal_cam_t *cam, int max, int *skies);
 void HW_SceneHorizonSky(const hw_portal_cam_t *cam);
 void HW_SceneHorizon(hw_ctx_t *c, const hw_portal_cam_t *cam);
 extern int *hw_vis_subs;

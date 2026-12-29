@@ -360,7 +360,10 @@ alone (`HW_VIEW_SEAL`), which keeps the next scene out of it. Outside it
 the scene's leftovers stay, so before the next one the sky is drawn over
 them (`HW_SceneSkyBehind`, by `HW_VIEW_BEHIND`). Neither a portal's scene
 nor a skybox's shows a skybox, as in software: behind each is the plain
-sky its own sectors have, turned with its own camera. A
+sky its own sectors have, turned with its own camera. A skybox that only
+some sectors in view have is a portal too (`hw_sky_group`), but its scene
+and window go before the view and the sky, the window at the far end of the
+view's depth. A
 window is in no depth while the view is drawn, so nothing behind one may
 be: `walk_seen_sub` leaves such subsectors out, as the walk's boxes are
 wider than what is in them. No

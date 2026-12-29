@@ -1694,15 +1694,21 @@ int main(int argc, char **argv)
     * mkskies=<path>: that, with a skybox for the sky, whose camera is in
     * one of the hidden rooms and turned, and the room elsewhere under the
     * sky and the other way about.
+    * mkboxes=<path>: that, and the farther half of the first room has a
+    * skybox of its own, its camera in the room elsewhere.  mkboxes2=: the
+    * nearer half has it, there is none for the level, and a pillar stands
+    * before the sky.  mkboxes3=: and that half's sky is the lower.
     * mkopen=<path>: mkportal's windows alone, under the sky; mkopen2: with
     * the rooms they show not as deep */
    if (argc == 2 && (!strncmp(argv[1], "mkportal=", 9) || !strncmp(argv[1], "mkportals=", 10) || !strncmp(argv[1], "mkhorizon=", 10)
             || !strncmp(argv[1], "mkslope=", 8) || !strncmp(argv[1], "mkslab=", 7)
             || !strncmp(argv[1], "mkwater=", 8) || !strncmp(argv[1], "mkcrowd=", 8)
             || !strncmp(argv[1], "mkopen=", 7) || !strncmp(argv[1], "mkopen2=", 8)
-            || !strncmp(argv[1], "mkhidden=", 9) || !strncmp(argv[1], "mkskies=", 8)))
+            || !strncmp(argv[1], "mkhidden=", 9) || !strncmp(argv[1], "mkskies=", 8)
+            || !strncmp(argv[1], "mkboxes=", 8) || !strncmp(argv[1], "mkboxes2=", 9) || !strncmp(argv[1], "mkboxes3=", 9)))
    {
-      int skies = !strncmp(argv[1], "mkskies", 7), hid = skies || !strncmp(argv[1], "mkhidden", 8), hor = argv[1][2] == 'h' && !hid, slo = !strncmp(argv[1], "mkslope", 7), slab = !strncmp(argv[1], "mkslab", 6);
+      int boxes = !strncmp(argv[1], "mkboxes", 7), low = !strncmp(argv[1], "mkboxes3", 8),
+          box2 = low || !strncmp(argv[1], "mkboxes2", 8), skies = boxes || !strncmp(argv[1], "mkskies", 7), hid = skies || !strncmp(argv[1], "mkhidden", 8), hor = argv[1][2] == 'h' && !hid, slo = !strncmp(argv[1], "mkslope", 7), slab = !strncmp(argv[1], "mkslab", 6);
       int wet = !strncmp(argv[1], "mkwater", 7), crowd = !strncmp(argv[1], "mkcrowd", 7);
       int many = !strncmp(argv[1], "mkportals", 9), under = !strncmp(argv[1], "mkopen", 6);
       int deep = under && argv[1][6] == '2' ? 32 : 160;
@@ -1762,7 +1768,7 @@ int main(int argc, char **argv)
       for (k = 0; k < 4 && hid; k++)
          m += sprintf(map + m, "sector { heightfloor = %d; heightceiling = %d; "
                "texturefloor = \"%s\"; textureceiling = \"%s\"; lightlevel = %d; }\n",
-               k == 2 ? 50 : 0, k == 2 ? 120 : k == 3 && skies ? 72 : 128, flat[k],
+               k == 2 ? 50 : 0, k == 2 ? 120 : k == 3 && skies ? 72 : k == 0 && low ? 60 : 128, flat[k],
                k < 2 || skies ? "F_SKY1" : "CEIL3_5", 255);
       for (k = 0; k < 4 && slab; k++)
          m += sprintf(map + m, "sector { heightfloor = %d; heightceiling = %d; "
@@ -1816,9 +1822,15 @@ int main(int argc, char **argv)
                "skill5 = true; single = true; }\n",
                slab || wet || crowd ? 80 : thing[k][0], slab || wet || crowd ? 128 : thing[k][1], slab || wet || crowd ? 0 : 45, thing[k][2], thing[k][3]);
       if (skies)
-         m += sprintf(map + m, "thing { x = 64.0; y = 330.0; angle = 135; type = 9080; "
+         m += sprintf(map + m, "thing { x = %d.0; y = %d.0; angle = 135; type = %d; "
                "skill1 = true; skill2 = true; skill3 = true; skill4 = true; "
-               "skill5 = true; single = true; }\n");
+               "skill5 = true; single = true; }\n", box2 ? 62 : 64, box2 ? 104 : 330, box2 ? 48 : 9080);
+      for (k = 0; k < 2 && boxes; k++)
+         m += sprintf(map + m, "thing { x = %d.0; y = %d.0; angle = 90; type = %d; id = %d; arg0 = %d; "
+               "skill1 = true; skill2 = true; skill3 = true; skill4 = true; "
+               "skill5 = true; single = true; }\n", k ? box2 ? 64 : 2128 : box2 ? 64 : 300,
+               k && box2 ? 330 : 100,
+               k ? 9080 : 9081, k ? 7 : 0, k ? 0 : 7);
       /* rows of them, none quite behind the last */
       for (k = 0; k < 2500 && crowd; k++)
       {

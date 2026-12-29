@@ -35,6 +35,7 @@
 #define __P_MAPUTL__
 
 #include "r_defs.h"
+#include "p_setup.h"
 
 /* mapblocks are used to check movement against lines and things */
 #define MAPBLOCKUNITS   128
@@ -46,6 +47,18 @@
 #define PT_ADDLINES     1
 #define PT_ADDTHINGS    2
 #define PT_EARLYOUT     4
+
+/* The block of the map a place and so much more is in.  A map may be wider
+ * than a fixed_t goes from its origin, so it is not held in one. */
+static INLINE int P_BlockX(fixed_t x, int64_t more)
+{
+  return (int)((x + more - bmaporgx) >> MAPBLOCKSHIFT);
+}
+
+static INLINE int P_BlockY(fixed_t y, int64_t more)
+{
+  return (int)((y + more - bmaporgy) >> MAPBLOCKSHIFT);
+}
 
 typedef struct {
   fixed_t     x;

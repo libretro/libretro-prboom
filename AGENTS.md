@@ -382,6 +382,14 @@ current, in pixels, unjittered, and the jitter sequence is Halton (2,3)
 of 8 * (output / render)^2 steps, 8 to 64: what parallel-dc hands the
 same frontend.
 
+## Wide maps
+
+A map may be up to 65536 units across, twice what a `fixed_t` holds, so
+the distance between two places on it may not fit one. The block a place
+is in comes from `P_BlockX`/`P_BlockY` (`p_maputl.h`), which subtract in
+64 bits, never from `(x - bmaporgx) >> MAPBLOCKSHIFT`. `mkfar=` in
+`tests/hw_host` makes such a map.
+
 ## Crowds (p_enemy.c, p_map.c, p_tick.c)
 
 A map can have ten thousand monsters awake (nuts.wad), so nothing a

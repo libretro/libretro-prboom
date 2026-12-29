@@ -2007,8 +2007,8 @@ static int line_at(float x, float y, float ix, float iy)
    for (side = 0; side < 4; side++)
    {
       const long *list;
-      bx = ((fixed_t)((x + (side & 1 ? 1.0f : -1.0f)) * 65536.0f) - bmaporgx) >> MAPBLOCKSHIFT;
-      by = ((fixed_t)((y + (side & 2 ? 1.0f : -1.0f)) * 65536.0f) - bmaporgy) >> MAPBLOCKSHIFT;
+      bx = P_BlockX((fixed_t)((x + (side & 1 ? 1.0f : -1.0f)) * 65536.0f), 0);
+      by = P_BlockY((fixed_t)((y + (side & 2 ? 1.0f : -1.0f)) * 65536.0f), 0);
       seen[side] = -1;
       if (bx < 0 || by < 0 || bx >= bmapwidth || by >= bmapheight)
          continue;
@@ -5845,10 +5845,10 @@ static int hw_sprite_cols(float *pull, int *upto, float x, float y, float x0, fl
    out_r = (fixed_t)(hi_x * 65536.0f);
    out_b = (fixed_t)(lo_y * 65536.0f);
    out_t = (fixed_t)(hi_y * 65536.0f);
-   bx0 = (out_l - bmaporgx) >> MAPBLOCKSHIFT;
-   bx1 = (out_r - bmaporgx) >> MAPBLOCKSHIFT;
-   by0 = (out_b - bmaporgy) >> MAPBLOCKSHIFT;
-   by1 = (out_t - bmaporgy) >> MAPBLOCKSHIFT;
+   bx0 = P_BlockX(out_l, 0);
+   bx1 = P_BlockX(out_r, 0);
+   by0 = P_BlockY(out_b, 0);
+   by1 = P_BlockY(out_t, 0);
    /* a line this far to a side is past it however a float rounds */
    out_l -= FRACUNIT; out_r += FRACUNIT;
    out_b -= FRACUNIT; out_t += FRACUNIT;

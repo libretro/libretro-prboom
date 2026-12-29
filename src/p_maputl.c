@@ -511,8 +511,8 @@ static void P_LinkThing(mobj_t *thing, const place_t *place)
   if (!(thing->flags & MF_NOBLOCKMAP))
     {
       // inert things don't need to be in blockmap
-      int blockx = (thing->x - bmaporgx)>>MAPBLOCKSHIFT;
-      int blocky = (thing->y - bmaporgy)>>MAPBLOCKSHIFT;
+      int blockx = P_BlockX(thing->x, 0);
+      int blocky = P_BlockY(thing->y, 0);
       if (blockx>=0 && blockx < bmapwidth && blocky>=0 && blocky < bmapheight)
         {
         // killough 8/11/98: simpler scheme using pointer-to-pointer prev
@@ -824,6 +824,8 @@ dbool P_PathTraverse(fixed_t x1, fixed_t y1, fixed_t x2, fixed_t y2,
   fixed_t xstep, ystep;
   fixed_t partial;
   fixed_t xintercept, yintercept;
+  int64_t xo, yo;             /* from the origin of the blockmap */
+  fixed_t dx, dy;
   int     mapx, mapy;
   int     mapxstep, mapystep;
   int     count;
@@ -831,10 +833,10 @@ dbool P_PathTraverse(fixed_t x1, fixed_t y1, fixed_t x2, fixed_t y2,
   validcount++;
   intercept_p = intercepts;
 
-  if (!((x1-bmaporgx)&(MAPBLOCKSIZE-1)))
+  if (!(((int64_t)x1-bmaporgx)&(MAPBLOCKSIZE-1)))
     x1 += FRACUNIT;     // don't side exactly on a line
 
-  if (!((y1-bmaporgy)&(MAPBLOCKSIZE-1)))
+  if (!(((int64_t)y1-bmaporgy)&(MAPBLOCKSIZE-1)))
     y1 += FRACUNIT;     // don't side exactly on a line
 
   trace.x = x1;
@@ -842,28 +844,27 @@ dbool P_PathTraverse(fixed_t x1, fixed_t y1, fixed_t x2, fixed_t y2,
   trace.dx = x2 - x1;
   trace.dy = y2 - y1;
 
-  x1 -= bmaporgx;
-  y1 -= bmaporgy;
-  xt1 = x1>>MAPBLOCKSHIFT;
-  yt1 = y1>>MAPBLOCKSHIFT;
-
-  x2 -= bmaporgx;
-  y2 -= bmaporgy;
-  xt2 = x2>>MAPBLOCKSHIFT;
-  yt2 = y2>>MAPBLOCKSHIFT;
+  xo  = (int64_t)x1 - bmaporgx;
+  yo  = (int64_t)y1 - bmaporgy;
+  dx  = trace.dx;
+  dy  = trace.dy;
+  xt1 = P_BlockX(x1, 0);
+  yt1 = P_BlockY(y1, 0);
+  xt2 = P_BlockX(x2, 0);
+  yt2 = P_BlockY(y2, 0);
 
   if (xt2 > xt1)
     {
       mapxstep = 1;
-      partial = FRACUNIT - ((x1>>MAPBTOFRAC)&(FRACUNIT-1));
-      ystep = FixedDiv (y2-y1,D_abs(x2-x1));
+      partial = FRACUNIT - ((fixed_t)(xo>>MAPBTOFRAC)&(FRACUNIT-1));
+      ystep = FixedDiv (dy,D_abs(dx));
     }
   else
     if (xt2 < xt1)
       {
         mapxstep = -1;
-        partial = (x1>>MAPBTOFRAC)&(FRACUNIT-1);
-        ystep = FixedDiv (y2-y1,D_abs(x2-x1));
+        partial = (fixed_t)(xo>>MAPBTOFRAC)&(FRACUNIT-1);
+        ystep = FixedDiv (dy,D_abs(dx));
       }
     else
       {
@@ -872,20 +873,20 @@ dbool P_PathTraverse(fixed_t x1, fixed_t y1, fixed_t x2, fixed_t y2,
         ystep = 256*FRACUNIT;
       }
 
-  yintercept = (y1>>MAPBTOFRAC) + FixedMul(partial, ystep);
+  yintercept = (fixed_t)(yo>>MAPBTOFRAC) + FixedMul(partial, ystep);
 
   if (yt2 > yt1)
     {
       mapystep = 1;
-      partial = FRACUNIT - ((y1>>MAPBTOFRAC)&(FRACUNIT-1));
-      xstep = FixedDiv (x2-x1,D_abs(y2-y1));
+      partial = FRACUNIT - ((fixed_t)(yo>>MAPBTOFRAC)&(FRACUNIT-1));
+      xstep = FixedDiv (dx,D_abs(dy));
     }
   else
     if (yt2 < yt1)
       {
         mapystep = -1;
-        partial = (y1>>MAPBTOFRAC)&(FRACUNIT-1);
-        xstep = FixedDiv (x2-x1,D_abs(y2-y1));
+        partial = (fixed_t)(yo>>MAPBTOFRAC)&(FRACUNIT-1);
+        xstep = FixedDiv (dx,D_abs(dy));
       }
     else
       {
@@ -894,7 +895,7 @@ dbool P_PathTraverse(fixed_t x1, fixed_t y1, fixed_t x2, fixed_t y2,
         xstep = 256*FRACUNIT;
       }
 
-  xintercept = (x1>>MAPBTOFRAC) + FixedMul (partial, xstep);
+  xintercept = (fixed_t)(xo>>MAPBTOFRAC) + FixedMul (partial, xstep);
 
   // Step through map blocks.
   // Count is present to prevent a round off error

@@ -1075,42 +1075,67 @@ static int64_t yard_tree(int x0, int y0, int x1, int y1, int make)
  * all that changes, and changes back); in the half behind a wall scrolls.
  * The light flashes, a second dark and a seventh of one bright.
  * mkmarks=<path>: a body hangs before the east wall instead, in a steady
- * light, and shots go through it and leave marks (DECALDEF). */
+ * light, and shots go through it and leave marks (DECALDEF).
+ * mknear=, mkfar=<path>: that room far to the east, and the same with its west
+ * wall as far to the west: farther from the other than a fixed_t goes. */
+#define FAR_X 20000
 static int make_switch(const char *path, int marks)
 {
    static const char *const names[12] = { "E1M1", "THINGS", "LINEDEFS", "SIDEDEFS", "VERTEXES", "SEGS",
       "SSECTORS", "NODES", "SECTORS", "REJECT", "BLOCKMAP", "DECALDEF" };
    static const char mark[] = "decal BulletChip\n{\n   pic STCFN065\n   x-scale 3.0\n   y-scale 3.0\n}\n";
-   static const short vert[6][2] = { {0, 0}, {0, 256}, {128, 256}, {256, 256}, {256, 0}, {128, 0} };
-   static const unsigned short thing[10] = { 200, 128, 0, 1, 7, 232, 128, 0, 59, 7 };
-   static const unsigned short sub[2][2] = { {3, 0}, {3, 3} };
-   static const unsigned short node[14] = { 128, 0, 0, 256, 256, 0, 128, 256, 256, 0, 0, 128, 0x8000, 0x8001 };
-   static const unsigned char first[6] = { 2, 3, 4, 5, 0, 1 };      /* the lines, by subsector */
-   unsigned short line[6][7], seg[6][6];
-   unsigned char side[6][30], sector[26], ent[16];
+   short vert[8][2] = { {0, 0}, {0, 256}, {128, 256}, {256, 256}, {256, 0}, {128, 0} };
+   unsigned short thing[10] = { 200, 128, 0, 1, 7, 232, 128, 0, 59, 7 };
+   unsigned short sub[2][2] = { {3, 0}, {3, 3} };
+   unsigned short node[14] = { 128, 0, 0, 256, 256, 0, 128, 256, 256, 0, 0, 128, 0x8000, 0x8001 };
+   unsigned short line[8][7], seg[8][6];
+   unsigned char side[8][30], sector[26], ent[16];
    uint32_t len[12], pos = 12, v;
    const void *lump[12];
-   int i, lumps = marks ? 12 : 11;
+   int i, n = 6, lumps = marks ? 12 : 11;
    FILE *f = fopen(path, "wb");
    if (!f)
       return 2;
+   if (marks > 1)
+   {
+      const int west = marks == 2 ? FAR_X : -FAR_X;
+      for (i = 0; i < 6; i++)
+         vert[i][0] = (short)(vert[i][0] ? vert[i][0] + FAR_X : west);
+      thing[0] += FAR_X;
+      thing[5] += FAR_X;
+      node[0]  += FAR_X;
+      node[6]  += FAR_X;
+      node[7]  += FAR_X;
+      node[10]  = (unsigned short)west;
+      node[11] += FAR_X;
+      if (marks == 3)
+      {
+         /* no wall is longer than a fixed_t goes either */
+         memmove(vert[3], vert[2], sizeof(vert[0]) * 4);
+         vert[2][0] = vert[7][0] = vert[7][1] = 0;
+         vert[2][1] = 256;
+         sub[1][0]  = 5;
+         n = 8;
+      }
+   }
    memset(side, 0, sizeof(side));
    memset(sector, 0, sizeof(sector));
-   for (i = 0; i < 6; i++)
+   for (i = 0; i < n; i++)
    {
-      int l = first[i], dx = vert[(l + 1) % 6][0] - vert[l][0], dy = vert[(l + 1) % 6][1] - vert[l][1];
+      /* the lines, by subsector */
+      int l = (i + n / 2 - 1) % n, dx = vert[(l + 1) % n][0] - vert[l][0], dy = vert[(l + 1) % n][1] - vert[l][1];
       line[i][0] = (unsigned short)i;
-      line[i][1] = (unsigned short)((i + 1) % 6);
+      line[i][1] = (unsigned short)((i + 1) % n);
       line[i][2] = 1;
-      line[i][3] = i == 1 ? 48 : i == 3 ? 138 : 0;
-      line[i][4] = i == 3 ? 9 : 0;
+      line[i][3] = i == 1 ? 48 : i == n / 2 ? 138 : 0;
+      line[i][4] = i == n / 2 ? 9 : 0;
       line[i][5] = (unsigned short)i;
       line[i][6] = 0xffff;
       memcpy(side[i] + 4, "-", 1);
       memcpy(side[i] + 12, "-", 1);
-      memcpy(side[i] + 20, i == 3 ? "SW1BROWN" : "STARTAN2", 8);
+      memcpy(side[i] + 20, i == n / 2 ? "SW1BROWN" : "STARTAN2", 8);
       seg[i][0] = (unsigned short)l;
-      seg[i][1] = (unsigned short)((l + 1) % 6);
+      seg[i][1] = (unsigned short)((l + 1) % n);
       seg[i][2] = dx > 0 ? 0 : dx < 0 ? 0x8000 : dy > 0 ? 0x4000 : 0xc000;
       seg[i][3] = (unsigned short)l;
       seg[i][4] = seg[i][5] = 0;
@@ -1122,10 +1147,10 @@ static int make_switch(const char *path, int marks)
    sector[22] = marks ? 0 : 3;
    lump[0] = NULL;   len[0] = 0;
    lump[1] = thing;  len[1] = marks ? sizeof(thing) : sizeof(thing) / 2;
-   lump[2] = line;   len[2] = sizeof(line);
-   lump[3] = side;   len[3] = sizeof(side);
-   lump[4] = vert;   len[4] = sizeof(vert);
-   lump[5] = seg;    len[5] = sizeof(seg);
+   lump[2] = line;   len[2] = (uint32_t)(sizeof(line[0]) * n);
+   lump[3] = side;   len[3] = (uint32_t)(sizeof(side[0]) * n);
+   lump[4] = vert;   len[4] = (uint32_t)(sizeof(vert[0]) * n);
+   lump[5] = seg;    len[5] = (uint32_t)(sizeof(seg[0]) * n);
    lump[6] = sub;    len[6] = sizeof(sub);
    lump[7] = node;   len[7] = sizeof(node);
    lump[8] = sector; len[8] = sizeof(sector);
@@ -1597,6 +1622,10 @@ int main(int argc, char **argv)
       return make_switch(argv[1] + 9, 0);
    if (argc == 2 && !strncmp(argv[1], "mkmarks=", 8))
       return make_switch(argv[1] + 8, 1);
+   if (argc == 2 && !strncmp(argv[1], "mknear=", 7))
+      return make_switch(argv[1] + 7, 2);
+   if (argc == 2 && !strncmp(argv[1], "mkfar=", 6))
+      return make_switch(argv[1] + 6, 3);
    if (argc == 2 && !strncmp(argv[1], "mkyard=", 7))
       return make_yard(argv[1] + 7, 0, 0);
    if (argc == 2 && !strncmp(argv[1], "mkyard2=", 8))

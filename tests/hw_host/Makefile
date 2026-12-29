@@ -104,6 +104,10 @@ YARD_ARGS  ?= far=8 holes=12 solid=5
 # Shots leave marks on a wall behind a body: over it, far is above 20.
 MARKS_ARGS  ?= frames=500 dump=345,400,498 prboom-wall_decals=enabled
 MARKS_PRESS ?= $(PORTAL_PRESS),9@300+100
+# Shoots, uses and walks into the wall of a room, in a map as small as it is
+# and in one 40000 wide: the same is to come of it.
+FAR_ARGS    ?= frames=640 dump=$(shell seq -s, 280 20 620) prboom-wall_decals=enabled
+FAR_PRESS   ?= $(PORTAL_PRESS),9@300+60,8@400,4@420+120,9@560+40
 # The same with a light that flashes at the far end: its sky ends at the line
 # before it only while the light is another than the yard's.
 YARD2_ARGS ?= frames=482 dump=$(shell seq -s, 300 6 480)
@@ -317,6 +321,14 @@ check: all
 	      || { grep '^against' check_cmp.txt; cat check.log; echo "FAILED: $$r, marks behind a body"; exit 1; }; \
 	   grep -c '^against' check_cmp.txt | grep -q '^3$$' || { echo "FAILED: $$r compared too few frames"; exit 1; }; \
 	done; \
+	for m in near far; do \
+	   ./hw_host mk$$m=check_$$m.wad; \
+	   printf '%s\n%s\n' "$(abspath $(IWAD))" check_$$m.wad > check_$$m.m3u; \
+	   ./hw_host $(CORE) check_$$m.m3u $(FAR_ARGS) out=check_$$m $(SAME) press=$(FAR_PRESS) \
+	      prboom-renderer=software 2>check.log | grep '^frame' >check_$$m.txt; \
+	   grep -c . check_$$m.txt | grep -q '^18$$' || { cat check.log; echo "FAILED: a room far to the east, $$m"; exit 1; }; \
+	done; \
+	cmp check_near.txt check_far.txt || { echo "FAILED: walls far from the west of the map stop nothing"; exit 1; }; \
 	./hw_host mkyard2=check_yard2.wad; \
 	printf '%s\n%s\n' "$(abspath $(IWAD))" check_yard2.wad > check_yard2.m3u; \
 	for w in store nostore; do \
@@ -1018,9 +1030,9 @@ clean:
 	   check_lights.wad check_lights.m3u check_glow.wad check_glow.m3u \
 	   check_fade.wad check_fade.m3u check_vox.wad check_vox.m3u check_portal.wad check_portal.m3u check_slope.wad check_slope.m3u \
 	   check_switch.wad check_switch.m3u check_slab.wad check_slab.m3u check_water.wad check_water.m3u \
-	   check_crowd.wad check_crowd.m3u check_horde.m3u check_black.wad check_black.m3u check_black.prboom.cfg check_yard.wad check_yard.m3u check_yard2.wad check_yard2.m3u check_marks.wad check_marks.m3u check_court.wad check_court.m3u check_court2.wad check_court2.m3u check_field.wad check_field.m3u check_open.wad check_open.m3u check_open2.wad check_open2.m3u \
+	   check_crowd.wad check_crowd.m3u check_horde.m3u check_black.wad check_black.m3u check_black.prboom.cfg check_yard.wad check_yard.m3u check_yard2.wad check_yard2.m3u check_marks.wad check_marks.m3u check_near.wad check_near.m3u check_far.wad check_far.m3u check_court.wad check_court.m3u check_court2.wad check_court2.m3u check_field.wad check_field.m3u check_open.wad check_open.m3u check_open2.wad check_open2.m3u \
 	   check_portals.wad check_portals.m3u \
-	   check_horizon.wad check_horizon.m3u
-	rm -rf check_wine check_switch check_fade check_sink check_dim check_invuln check_cmap check_hz check_nopnames check_lights check_glow check_vox check_portal check_horizon check_slope check_slab check_water check_crowd check_yard check_yard2 check_marks check_court check_court2 check_field check_open check_open2 check_portals
+	   check_horizon.wad check_horizon.m3u check_hidden.wad check_hidden.m3u
+	rm -rf check_wine check_switch check_fade check_sink check_dim check_invuln check_cmap check_hz check_nopnames check_lights check_glow check_vox check_portal check_horizon check_slope check_slab check_water check_crowd check_yard check_yard2 check_marks check_near check_far check_court check_court2 check_field check_open check_open2 check_portals check_hidden
 
 .PHONY: all check check-d3d check-deko3d check-deko3d-san check-metal check-metal-san check-metal-mac clean

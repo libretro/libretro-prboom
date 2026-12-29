@@ -2065,7 +2065,7 @@ static void P_CreateBlockMap(void)
         // y = dy*(x-x1)+y1*dx;
 
         int x = xorg+(j<<blkshift);       // (x,y) is intersection
-        int y = (dy*(x-x1))/dx+y1;
+        int y = (int)((int64_t)dy*(x-x1)/dx)+y1;
         int yb = (y-yorg)>>blkshift;      // block row number
         int yp = (y-yorg)&blkmask;        // y position within block
 
@@ -2120,7 +2120,7 @@ static void P_CreateBlockMap(void)
         // x = dx*(y-y1)/dy+x1;
 
         int y = yorg+(j<<blkshift);       // (x,y) is intersection
-        int x = (dx*(y-y1))/dy+x1;
+        int x = (int)((int64_t)dx*(y-y1)/dy)+x1;
         int xb = (x-xorg)>>blkshift;      // block column number
         int xp = (x-xorg)&blkmask;        // x position within block
 
@@ -2514,19 +2514,19 @@ static int P_GroupLines (void)
       }
 
       // adjust bounding box to map blocks
-      block = (fixed_t)((unsigned)bbox[BOXTOP]-bmaporgy+MAXRADIUS)>>MAPBLOCKSHIFT;
+      block = P_BlockY(bbox[BOXTOP], MAXRADIUS);
       block = block >= bmapheight ? bmapheight-1 : block;
       sector->blockbox[BOXTOP]=block;
 
-      block = (fixed_t)((unsigned)bbox[BOXBOTTOM]-bmaporgy-MAXRADIUS)>>MAPBLOCKSHIFT;
+      block = P_BlockY(bbox[BOXBOTTOM], -MAXRADIUS);
       block = block < 0 ? 0 : block;
       sector->blockbox[BOXBOTTOM]=block;
 
-      block = (fixed_t)((unsigned)bbox[BOXRIGHT]-bmaporgx+MAXRADIUS)>>MAPBLOCKSHIFT;
+      block = P_BlockX(bbox[BOXRIGHT], MAXRADIUS);
       block = block >= bmapwidth ? bmapwidth-1 : block;
       sector->blockbox[BOXRIGHT]=block;
 
-      block = (fixed_t)((unsigned)bbox[BOXLEFT]-bmaporgx-MAXRADIUS)>>MAPBLOCKSHIFT;
+      block = P_BlockX(bbox[BOXLEFT], -MAXRADIUS);
       block = block < 0 ? 0 : block;
       sector->blockbox[BOXLEFT]=block;
    }

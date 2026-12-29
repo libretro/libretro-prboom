@@ -387,10 +387,10 @@ void LinkPolyobj(polyobj_t *po)
       bottomY = (*tempSeg)->v1->y;
     }
   }
-  po->bbox[BOXRIGHT] = (rightX - bmaporgx) >> MAPBLOCKSHIFT;
-  po->bbox[BOXLEFT] = (leftX - bmaporgx) >> MAPBLOCKSHIFT;
-  po->bbox[BOXTOP] = (topY - bmaporgy) >> MAPBLOCKSHIFT;
-  po->bbox[BOXBOTTOM] = (bottomY - bmaporgy) >> MAPBLOCKSHIFT;
+  po->bbox[BOXRIGHT] = P_BlockX(rightX, 0);
+  po->bbox[BOXLEFT] = P_BlockX(leftX, 0);
+  po->bbox[BOXTOP] = P_BlockY(topY, 0);
+  po->bbox[BOXBOTTOM] = P_BlockY(bottomY, 0);
   /* add the polyobj to each blockmap section */
   for (j = po->bbox[BOXBOTTOM] * bmapwidth;
        j <= po->bbox[BOXTOP] * bmapwidth; j += bmapwidth)
@@ -446,10 +446,10 @@ static dbool CheckMobjBlocking(seg_t *seg, polyobj_t *po)
 
   ld = seg->linedef;
 
-  top = (ld->bbox[BOXTOP] - bmaporgy + MAXRADIUS) >> MAPBLOCKSHIFT;
-  bottom = (ld->bbox[BOXBOTTOM] - bmaporgy - MAXRADIUS) >> MAPBLOCKSHIFT;
-  left = (ld->bbox[BOXLEFT] - bmaporgx - MAXRADIUS) >> MAPBLOCKSHIFT;
-  right = (ld->bbox[BOXRIGHT] - bmaporgx + MAXRADIUS) >> MAPBLOCKSHIFT;
+  top = P_BlockY(ld->bbox[BOXTOP], MAXRADIUS);
+  bottom = P_BlockY(ld->bbox[BOXBOTTOM], -MAXRADIUS);
+  left = P_BlockX(ld->bbox[BOXLEFT], -MAXRADIUS);
+  right = P_BlockX(ld->bbox[BOXRIGHT], MAXRADIUS);
 
   blocked = false;
 

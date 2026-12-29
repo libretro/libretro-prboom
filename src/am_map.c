@@ -1051,9 +1051,9 @@ static void AM_drawGrid(int color)
 
   // Figure out start of vertical gridlines
   start = m_x;
-  if ((start-bmaporgx)%(MAPBLOCKUNITS<<MAPBITS))//e6y
+  if ((start-(int64_t)bmaporgx)%(MAPBLOCKUNITS<<MAPBITS))//e6y
     start += (MAPBLOCKUNITS<<MAPBITS)//e6y
-      - ((start-bmaporgx)%(MAPBLOCKUNITS<<MAPBITS));//e6y
+      - ((start-(int64_t)bmaporgx)%(MAPBLOCKUNITS<<MAPBITS));//e6y
   end = m_x + m_w;
 
   // draw vertical gridlines
@@ -1068,9 +1068,9 @@ static void AM_drawGrid(int color)
 
   // Figure out start of horizontal gridlines
   start = m_y;
-  if ((start-bmaporgy)%(MAPBLOCKUNITS<<MAPBITS))//e6y
+  if ((start-(int64_t)bmaporgy)%(MAPBLOCKUNITS<<MAPBITS))//e6y
     start += (MAPBLOCKUNITS<<MAPBITS)//e6y
-      - ((start-bmaporgy)%(MAPBLOCKUNITS<<MAPBITS));//e6y
+      - ((start-(int64_t)bmaporgy)%(MAPBLOCKUNITS<<MAPBITS));//e6y
   end = m_y + m_h;
 
   // draw horizontal gridlines

@@ -622,10 +622,10 @@ static dbool   PIT_AvoidDropoff(line_t *line)
 
 static fixed_t P_AvoidDropoff(mobj_t *actor)
 {
-  int yh=((tmbbox[BOXTOP]   = actor->y+actor->radius)-bmaporgy)>>MAPBLOCKSHIFT;
-  int yl=((tmbbox[BOXBOTTOM]= actor->y-actor->radius)-bmaporgy)>>MAPBLOCKSHIFT;
-  int xh=((tmbbox[BOXRIGHT] = actor->x+actor->radius)-bmaporgx)>>MAPBLOCKSHIFT;
-  int xl=((tmbbox[BOXLEFT]  = actor->x-actor->radius)-bmaporgx)>>MAPBLOCKSHIFT;
+  int yh=P_BlockY(tmbbox[BOXTOP]   = actor->y+actor->radius, 0);
+  int yl=P_BlockY(tmbbox[BOXBOTTOM]= actor->y-actor->radius, 0);
+  int xh=P_BlockX(tmbbox[BOXRIGHT] = actor->x+actor->radius, 0);
+  int xl=P_BlockX(tmbbox[BOXLEFT]  = actor->x-actor->radius, 0);
   int bx, by;
 
   floorz = actor->z;            // remember floor height
@@ -939,8 +939,8 @@ static dbool   P_LookForMonsters(mobj_t *actor, dbool   allaround)
 
   if (cap->cnext != cap)        // Empty list? bail out early
     {
-      int x = (actor->x - bmaporgx)>>MAPBLOCKSHIFT;
-      int y = (actor->y - bmaporgy)>>MAPBLOCKSHIFT;
+      int x = P_BlockX(actor->x, 0);
+      int y = P_BlockY(actor->y, 0);
       int d;
 
       current_actor = actor;
@@ -1793,10 +1793,10 @@ void A_VileChase(mobj_t* actor)
 
       viletryradius = mobjinfo[MT_VILE].radius;
 
-      xl = (viletryx - bmaporgx - MAXRADIUS*2)>>MAPBLOCKSHIFT;
-      xh = (viletryx - bmaporgx + MAXRADIUS*2)>>MAPBLOCKSHIFT;
-      yl = (viletryy - bmaporgy - MAXRADIUS*2)>>MAPBLOCKSHIFT;
-      yh = (viletryy - bmaporgy + MAXRADIUS*2)>>MAPBLOCKSHIFT;
+      xl = P_BlockX(viletryx, -MAXRADIUS*2);
+      xh = P_BlockX(viletryx, MAXRADIUS*2);
+      yl = P_BlockY(viletryy, -MAXRADIUS*2);
+      yh = P_BlockY(viletryy, MAXRADIUS*2);
 
       vileobj = actor;
       for (bx=xl ; bx<=xh ; bx++)
@@ -3044,10 +3044,10 @@ static dbool P_HealCorpse(mobj_t *actor, fixed_t radius,
     viletryy = actor->y + actor->info->speed*yspeed[actor->movedir];
     viletryradius = radius;
 
-    xl = (viletryx - bmaporgx - MAXRADIUS*2)>>MAPBLOCKSHIFT;
-    xh = (viletryx - bmaporgx + MAXRADIUS*2)>>MAPBLOCKSHIFT;
-    yl = (viletryy - bmaporgy - MAXRADIUS*2)>>MAPBLOCKSHIFT;
-    yh = (viletryy - bmaporgy + MAXRADIUS*2)>>MAPBLOCKSHIFT;
+    xl = P_BlockX(viletryx, -MAXRADIUS*2);
+    xh = P_BlockX(viletryx, MAXRADIUS*2);
+    yl = P_BlockY(viletryy, -MAXRADIUS*2);
+    yh = P_BlockY(viletryy, MAXRADIUS*2);
 
     vileobj = actor;
     for (bx=xl ; bx<=xh ; bx++)
@@ -3180,8 +3180,8 @@ mobj_t *P_RoughTargetSearch(mobj_t *mo, angle_t fov, int distance)
   int startX, startY, count, bx, by;
   mobj_t *link;
 
-  startX = (mo->x - bmaporgx) >> MAPBLOCKSHIFT;
-  startY = (mo->y - bmaporgy) >> MAPBLOCKSHIFT;
+  startX = P_BlockX(mo->x, 0);
+  startY = P_BlockY(mo->y, 0);
 
   for (count = 0; count <= distance; count++)
     for (by = startY - count; by <= startY + count; by++)

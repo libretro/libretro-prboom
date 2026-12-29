@@ -263,8 +263,20 @@ static INLINE int R_ViewSlope(unsigned num, unsigned den)
 
 angle_t R_PointToAngle (fixed_t x, fixed_t y)
 {
-   x -= viewx;
-   y -= viewy;
+   const fixed_t dx = (fixed_t)((unsigned)x - (unsigned)viewx);
+   const fixed_t dy = (fixed_t)((unsigned)y - (unsigned)viewy);
+
+   if ((((x ^ viewx) & (x ^ dx)) | ((y ^ viewy) & (y ^ dy))) < 0)
+   {
+      /* farther than a fixed_t goes: the same way at half of it */
+      x = (fixed_t)(((int64_t)x - viewx) >> 1);
+      y = (fixed_t)(((int64_t)y - viewy) >> 1);
+   }
+   else
+   {
+      x = dx;
+      y = dy;
+   }
 
    if ( (!x) && (!y) )
       return 0;

@@ -339,10 +339,10 @@ dbool P_TeleportMove (mobj_t* thing,fixed_t x,fixed_t y, dbool boss)
 
   // stomp on any things contacted
 
-  xl = (tmbbox[BOXLEFT] - bmaporgx - MAXRADIUS)>>MAPBLOCKSHIFT;
-  xh = (tmbbox[BOXRIGHT] - bmaporgx + MAXRADIUS)>>MAPBLOCKSHIFT;
-  yl = (tmbbox[BOXBOTTOM] - bmaporgy - MAXRADIUS)>>MAPBLOCKSHIFT;
-  yh = (tmbbox[BOXTOP] - bmaporgy + MAXRADIUS)>>MAPBLOCKSHIFT;
+  xl = P_BlockX(tmbbox[BOXLEFT], -MAXRADIUS);
+  xh = P_BlockX(tmbbox[BOXRIGHT], MAXRADIUS);
+  yl = P_BlockY(tmbbox[BOXBOTTOM], -MAXRADIUS);
+  yh = P_BlockY(tmbbox[BOXTOP], MAXRADIUS);
 
   for (bx=xl ; bx<=xh ; bx++)
     for (by=yl ; by<=yh ; by++)
@@ -1053,10 +1053,10 @@ dbool Check_Sides(mobj_t* actor, int x, int y)
 
   // Determine which blocks to look in for blocking lines
 
-  xl = (tmbbox[BOXLEFT]   - bmaporgx)>>MAPBLOCKSHIFT;
-  xh = (tmbbox[BOXRIGHT]  - bmaporgx)>>MAPBLOCKSHIFT;
-  yl = (tmbbox[BOXBOTTOM] - bmaporgy)>>MAPBLOCKSHIFT;
-  yh = (tmbbox[BOXTOP]    - bmaporgy)>>MAPBLOCKSHIFT;
+  xl = P_BlockX(tmbbox[BOXLEFT], 0);
+  xh = P_BlockX(tmbbox[BOXRIGHT], 0);
+  yl = P_BlockY(tmbbox[BOXBOTTOM], 0);
+  yh = P_BlockY(tmbbox[BOXTOP], 0);
 
   // xl->xh, yl->yh determine the mapblock set to search
 
@@ -1242,10 +1242,10 @@ mobj_t *P_CheckOnmobj(mobj_t *thing)
    * extended by MAXRADIUS because mobj_ts are grouped into mapblocks
    * based on their origin point, and can overlap into adjacent blocks by
    * up to MAXRADIUS units. */
-  xl = (tmbbox[BOXLEFT] - bmaporgx - MAXRADIUS) >> MAPBLOCKSHIFT;
-  xh = (tmbbox[BOXRIGHT] - bmaporgx + MAXRADIUS) >> MAPBLOCKSHIFT;
-  yl = (tmbbox[BOXBOTTOM] - bmaporgy - MAXRADIUS) >> MAPBLOCKSHIFT;
-  yh = (tmbbox[BOXTOP] - bmaporgy + MAXRADIUS) >> MAPBLOCKSHIFT;
+  xl = P_BlockX(tmbbox[BOXLEFT], -MAXRADIUS);
+  xh = P_BlockX(tmbbox[BOXRIGHT], MAXRADIUS);
+  yl = P_BlockY(tmbbox[BOXBOTTOM], -MAXRADIUS);
+  yh = P_BlockY(tmbbox[BOXTOP], MAXRADIUS);
 
   for (bx = xl; bx <= xh; bx++)
     for (by = yl; by <= yh; by++)
@@ -1318,10 +1318,10 @@ dbool P_CheckPosition (mobj_t* thing,fixed_t x,fixed_t y)
   // based on their origin point, and can overlap
   // into adjacent blocks by up to MAXRADIUS units.
 
-  xl = (tmbbox[BOXLEFT] - bmaporgx - MAXRADIUS)>>MAPBLOCKSHIFT;
-  xh = (tmbbox[BOXRIGHT] - bmaporgx + MAXRADIUS)>>MAPBLOCKSHIFT;
-  yl = (tmbbox[BOXBOTTOM] - bmaporgy - MAXRADIUS)>>MAPBLOCKSHIFT;
-  yh = (tmbbox[BOXTOP] - bmaporgy + MAXRADIUS)>>MAPBLOCKSHIFT;
+  xl = P_BlockX(tmbbox[BOXLEFT], -MAXRADIUS);
+  xh = P_BlockX(tmbbox[BOXRIGHT], MAXRADIUS);
+  yl = P_BlockY(tmbbox[BOXBOTTOM], -MAXRADIUS);
+  yh = P_BlockY(tmbbox[BOXTOP], MAXRADIUS);
 
 
   BlockingMobj = NULL;
@@ -1352,10 +1352,10 @@ dbool P_CheckPosition (mobj_t* thing,fixed_t x,fixed_t y)
 
   // check lines
 
-  xl = (tmbbox[BOXLEFT] - bmaporgx)>>MAPBLOCKSHIFT;
-  xh = (tmbbox[BOXRIGHT] - bmaporgx)>>MAPBLOCKSHIFT;
-  yl = (tmbbox[BOXBOTTOM] - bmaporgy)>>MAPBLOCKSHIFT;
-  yh = (tmbbox[BOXTOP] - bmaporgy)>>MAPBLOCKSHIFT;
+  xl = P_BlockX(tmbbox[BOXLEFT], 0);
+  xh = P_BlockX(tmbbox[BOXRIGHT], 0);
+  yl = P_BlockY(tmbbox[BOXBOTTOM], 0);
+  yh = P_BlockY(tmbbox[BOXTOP], 0);
 
   for (bx=xl ; bx<=xh ; bx++)
     for (by=yl ; by<=yh ; by++)
@@ -1650,14 +1650,10 @@ static dbool PIT_ApplyTorque(line_t *ld)
 
 void P_ApplyTorque(mobj_t *mo)
 {
-  int xl = ((tmbbox[BOXLEFT] =
-       mo->x - mo->radius) - bmaporgx) >> MAPBLOCKSHIFT;
-  int xh = ((tmbbox[BOXRIGHT] =
-       mo->x + mo->radius) - bmaporgx) >> MAPBLOCKSHIFT;
-  int yl = ((tmbbox[BOXBOTTOM] =
-       mo->y - mo->radius) - bmaporgy) >> MAPBLOCKSHIFT;
-  int yh = ((tmbbox[BOXTOP] =
-       mo->y + mo->radius) - bmaporgy) >> MAPBLOCKSHIFT;
+  int xl = P_BlockX(tmbbox[BOXLEFT]   = mo->x - mo->radius, 0);
+  int xh = P_BlockX(tmbbox[BOXRIGHT]  = mo->x + mo->radius, 0);
+  int yl = P_BlockY(tmbbox[BOXBOTTOM] = mo->y - mo->radius, 0);
+  int yh = P_BlockY(tmbbox[BOXTOP]    = mo->y + mo->radius, 0);
   int bx,by,flags = mo->intflags; //Remember the current state, for gear-change
 
   tmthing = ffloor_clip_thing = mo;
@@ -2794,10 +2790,10 @@ void PIT_ThrustSpike(mobj_t *actor)
   y0 = actor->y - actor->info->radius;
   y2 = actor->y + actor->info->radius;
 
-  xl = (x0 - bmaporgx - MAXRADIUS) >> MAPBLOCKSHIFT;
-  xh = (x2 - bmaporgx + MAXRADIUS) >> MAPBLOCKSHIFT;
-  yl = (y0 - bmaporgy - MAXRADIUS) >> MAPBLOCKSHIFT;
-  yh = (y2 - bmaporgy + MAXRADIUS) >> MAPBLOCKSHIFT;
+  xl = P_BlockX(x0, -MAXRADIUS);
+  xh = P_BlockX(x2, MAXRADIUS);
+  yl = P_BlockY(y0, -MAXRADIUS);
+  yh = P_BlockY(y2, MAXRADIUS);
 
   /* stomp on any things contacted */
   for (bx = xl; bx <= xh; bx++)
@@ -3053,10 +3049,10 @@ void P_RadiusAttackHexen(mobj_t *spot, mobj_t *source, int damage,
    * computed distance<<FRACBITS here since 1993, and demos depend on
    * that. Keep those bits exactly and just make the wrap defined. */
   dist = (fixed_t)((uint32_t)(distance+MAXRADIUS)<<FRACBITS);
-  yh = (spot->y + dist - bmaporgy)>>MAPBLOCKSHIFT;
-  yl = (spot->y - dist - bmaporgy)>>MAPBLOCKSHIFT;
-  xh = (spot->x + dist - bmaporgx)>>MAPBLOCKSHIFT;
-  xl = (spot->x - dist - bmaporgx)>>MAPBLOCKSHIFT;
+  yh = P_BlockY(spot->y, dist);
+  yl = P_BlockY(spot->y, -(int64_t)dist);
+  xh = P_BlockX(spot->x, dist);
+  xl = P_BlockX(spot->x, -(int64_t)dist);
   bombspot = spot;
   bombsource = source;
   bombdamage = damage;
@@ -3475,10 +3471,10 @@ void P_CreateSecNodeList(mobj_t* thing,fixed_t x,fixed_t y)
 
   validcount++; // used to make sure we only process a line once
 
-  xl = (tmbbox[BOXLEFT] - bmaporgx)>>MAPBLOCKSHIFT;
-  xh = (tmbbox[BOXRIGHT] - bmaporgx)>>MAPBLOCKSHIFT;
-  yl = (tmbbox[BOXBOTTOM] - bmaporgy)>>MAPBLOCKSHIFT;
-  yh = (tmbbox[BOXTOP] - bmaporgy)>>MAPBLOCKSHIFT;
+  xl = P_BlockX(tmbbox[BOXLEFT], 0);
+  xh = P_BlockX(tmbbox[BOXRIGHT], 0);
+  yl = P_BlockY(tmbbox[BOXBOTTOM], 0);
+  yh = P_BlockY(tmbbox[BOXTOP], 0);
 
   for (bx=xl ; bx<=xh ; bx++)
     for (by=yl ; by<=yh ; by++)

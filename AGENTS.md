@@ -5,8 +5,20 @@ Read the section that covers the code you touch before touching it.
 
 ## Ground rules
 
-- **C89 for new code.** A new source file is C89 that MSVC compiles:
-  `/* */` comments, declarations at the top of a block.
+- **C89 that Visual C++ 2005 compiles, in every file.** The buildbot
+  builds with it, and one line it does not know stops the whole build.
+  That is any `.c` or `.h`, old ones too, and any change however small:
+  - every declaration at the top of its block, before the first
+    statement. A `const int n = ...;` after an `if` is an error there and
+    not a word from gcc: put it above, or open a block for it;
+  - no declaration in a `for`, no `{ .field = x }` or `(type){ x }`, no
+    array of variable length, no `__func__`; `INLINE`, not `inline`;
+  - no variable named `near`, `far` or `small`, which windows.h defines;
+  - `/* */` comments in new code.
+  Run `tools/msvc_c89.sh` before every commit, and again with
+  `CC=i686-w64-mingw32-gcc`. It compiles all that build compiles, takes
+  seconds, and fails on these; CI runs it first. gcc's own build passing
+  says nothing about this.
 - **No locks, no sleeps.** Threads hand work over through retro_atomic,
   SPSC rings and eventcount park/wake. No mutex, no spinning, no sleep
   or wall-clock poll: a thread waits on a real event.

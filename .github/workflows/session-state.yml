@@ -14,6 +14,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Every file is C that Visual C++ 2005 compiles
+        run: tools/msvc_c89.sh
+
       - name: Build core
         run: make -j$(nproc)
 
@@ -61,6 +64,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends gcc-mingw-w64-x86-64 gcc-mingw-w64-i686
+          CC=i686-w64-mingw32-gcc tools/msvc_c89.sh
           make -C tests/sound_unit clean
           make -C tests/sound_unit all CC=x86_64-w64-mingw32-gcc
           make -C tests/sound_unit clean

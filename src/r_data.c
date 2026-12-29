@@ -264,6 +264,9 @@ static void R_InitTextures (void)
 
   for (i=0 ; i<numtextures ; i++, directory++)
     {
+      const int head = (int)offsetof(maptexture_t, patches);
+      int       count = 0, w = 0, h = 0;
+
       if (i == numtextures1)
         {
           // Start looking in second texture file.
@@ -271,9 +274,6 @@ static void R_InitTextures (void)
           maxoff = maxoff2;
           directory = maptex+1;
         }
-
-      const int head = (int)offsetof(maptexture_t, patches);
-      int       count = 0, w = 0, h = 0;
 
       offset = LONG(*directory);
       mtexture = NULL;

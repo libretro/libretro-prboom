@@ -235,6 +235,9 @@ void HW_SceneDecals(hw_ctx_t *c);
 int  HW_SceneSkyCamera(fixed_t *x, fixed_t *y, fixed_t *z, unsigned *angle);
 const hw_texinfo_t *HW_TexLumpBright(int lump);
 void HW_SceneSky(hw_ctx_t *c, float vx, float vy, float vw, float vh);
+/* the order of a prim of HW_SceneSkyBehind, over this, is its portal */
+#define HW_SKY_AGAIN 1024
+void HW_SceneSkyBehind(hw_ctx_t *c, int portal, float depth, float vw, float vh);
 void HW_ScenePSprites(hw_ctx_t *c, float vx, float vy, float vw, float vh);
 
 #endif

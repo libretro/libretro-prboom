@@ -670,8 +670,10 @@ static void R_MapPlane(int y, int x1, int x2, draw_span_vars_t *dsvars)
       return;
    }
 
+   /* the horizon's row is half a row below it, as yslope has it: left out
+    * it would show what was there before */
    if ((dy = abs(centery - y)) == 0)
-      return; // skip early if there's no change
+      dy = 1;
 
    if (planeheight != cachedheight[y])
    {

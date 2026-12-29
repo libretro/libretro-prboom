@@ -940,6 +940,19 @@ void HW_RenderPlayerView(player_t *player)
       viewx = kx; viewy = ky; viewz = kz; viewangle = ka;
       hw_view = keep;
    }
+   frame.sky_again = !has_sky && num_portals > 1;
+   if (frame.sky_again)
+   {
+      float *m = frame.mvp[HW_VIEW_SKY];
+      hw_ortho(m, (float)frame.vp_w, (float)frame.vp_h);
+      m[10] = (hw_caps & HW_CAP_DEPTH_ZERO_ONE) ? 1.0f : 2.0f;
+      m[14] = (hw_caps & HW_CAP_DEPTH_ZERO_ONE) ? 0.0f : -1.0f;
+      memset(frame.lightplane[HW_VIEW_SKY], 0, sizeof(frame.lightplane[0]));
+      /* where a scene's slice ends and that of the one before it begins */
+      for (i = 1; i < num_portals; i++)
+         HW_SceneSkyBehind(&ctx[0], i, 1.0f - back_depth + back_slice * (float)(num_portals - i),
+               (float)frame.vp_w, (float)frame.vp_h);
+   }
    for (i = 0; i < num_portals; i++)
    {
       /* what a portal shows: the level again from the portal's camera,
@@ -1339,11 +1352,11 @@ static int hw_prim_rank(const hw_prim_t *p)
    if (p->state == HW_ST_SKYBG)
       return 0;
    if (p->view == HW_VIEW_SKY)
-      return 1;
+      return frame.sky_again ? 3 + 3 * ((int)p->order / HW_SKY_AGAIN) : 1;
    if (p->view >= HW_VIEW_SEAL)
-      return 4 + 2 * (int)(p->view - HW_VIEW_SEAL);
+      return 5 + 3 * (int)(p->view - HW_VIEW_SEAL);
    if (p->view >= HW_VIEW_PORTAL)
-      return 3 + 2 * (int)(p->view - HW_VIEW_PORTAL);
+      return 4 + 3 * (int)(p->view - HW_VIEW_PORTAL);
    if (p->view == HW_VIEW_2D)
       return 101;
    return (p->state == HW_ST_TRANS || p->state == HW_ST_ADD) ? 100 : 2;

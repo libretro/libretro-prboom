@@ -1183,18 +1183,19 @@ static void R_RenderHorizonView(int secnum, int fixedplane)
     if (t < 0) t = 0;
     if (b >= viewheight) b = viewheight - 1;
 
-    if (plc && t < horizon)
+    /* the horizon's own row is the floor's, if there is one */
+    if (plc && t < horizon + !plf)
     {
-      int cb = b < horizon - 1 ? b : horizon - 1;
+      int cb = b < horizon - !!plf ? b : horizon - !!plf;
       plc->top[x]    = (unsigned short)t;
       plc->bottom[x] = (unsigned short)cb;
       plc->modified  = 1;
       if (x < plc->minx) plc->minx = x;
       if (x > plc->maxx) plc->maxx = x;
     }
-    if (plf && b > horizon)
+    if (plf && b >= horizon)
     {
-      int ft = t > horizon + 1 ? t : horizon + 1;
+      int ft = t > horizon ? t : horizon;
       plf->top[x]    = (unsigned short)ft;
       plf->bottom[x] = (unsigned short)b;
       plf->modified  = 1;

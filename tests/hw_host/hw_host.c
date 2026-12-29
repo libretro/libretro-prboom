@@ -467,10 +467,40 @@ static bool environment(unsigned cmd, void *data)
  *   shade blocks of the view, 8 by 8, a good deal lighter or darker
  *         than the other frame has them, whatever their texels
  * bar=, far=, holes=, solid= and shade= are the most each may be before
- * the run fails. */
+ * the run fails.  line= is the longest run of one colour a row of the view
+ * may have where the rows over and under it have none a quarter as long: a
+ * row nothing drew.  It takes no other frame. */
 static const char *against;
-static unsigned max_bar = ~0u, max_far = ~0u, max_holes = ~0u, max_solid = ~0u, max_shade = ~0u;
+static unsigned max_bar = ~0u, max_far = ~0u, max_holes = ~0u, max_solid = ~0u, max_shade = ~0u, max_line = ~0u;
 static int measure_failed;
+
+/* the longest run of one colour in a row */
+static unsigned one_colour(const unsigned char *row, unsigned w)
+{
+   unsigned x, run = 1, most = 1;
+   for (x = 1; x < w; x++)
+   {
+      run = memcmp(row + x * 3, row + x * 3 - 3, 3) ? 1 : run + 1;
+      if (run > most)
+         most = run;
+   }
+   return most;
+}
+
+static void measure_lines(const unsigned char *rgb, unsigned w, unsigned h)
+{
+   unsigned y, most = 0;
+   for (y = 1; y + 1 < h; y++)
+   {
+      unsigned at = one_colour(rgb + (size_t)y * w * 3, w);
+      if (at > most && one_colour(rgb + (size_t)(y - 1) * w * 3, w) * 4 < at
+            && one_colour(rgb + (size_t)(y + 1) * w * 3, w) * 4 < at)
+         most = at;
+   }
+   printf("line %u: %u\n", frame_no, most);
+   if (most > max_line)
+      measure_failed = 1;
+}
 
 static void measure(const unsigned char *rgb, unsigned w, unsigned h)
 {
@@ -480,6 +510,8 @@ static void measure(const unsigned char *rgb, unsigned w, unsigned h)
    char name[512];
    FILE *f;
 
+   if (max_line != ~0u)
+      measure_lines(rgb, w, view_h);
    if (!against)
       return;
    sprintf(name, "%.480s_%04u.ppm", against, frame_no);
@@ -1655,39 +1687,57 @@ int main(int argc, char **argv)
     * them raises over the view when used.
     * mkcrowd=<path>: those two, the second full of bodies, which lie into
     * the floor and into each other.
+    * mkhidden=<path>: one room under the sky, parted by a slanting line;
+    * behind the wall that is a line portal onto a room elsewhere, wider
+    * than it, there are two others, which the walk of the nodes comes to
+    * and which are not to be seen, and beside it a wall is a Line_Horizon, under the sky.
     * mkopen=<path>: mkportal's windows alone, under the sky; mkopen2: with
     * the rooms they show not as deep */
    if (argc == 2 && (!strncmp(argv[1], "mkportal=", 9) || !strncmp(argv[1], "mkportals=", 10) || !strncmp(argv[1], "mkhorizon=", 10)
             || !strncmp(argv[1], "mkslope=", 8) || !strncmp(argv[1], "mkslab=", 7)
             || !strncmp(argv[1], "mkwater=", 8) || !strncmp(argv[1], "mkcrowd=", 8)
-            || !strncmp(argv[1], "mkopen=", 7) || !strncmp(argv[1], "mkopen2=", 8)))
+            || !strncmp(argv[1], "mkopen=", 7) || !strncmp(argv[1], "mkopen2=", 8)
+            || !strncmp(argv[1], "mkhidden=", 9)))
    {
-      int hor = argv[1][2] == 'h', slo = !strncmp(argv[1], "mkslope", 7), slab = !strncmp(argv[1], "mkslab", 6);
+      int hid = !strncmp(argv[1], "mkhidden", 8), hor = argv[1][2] == 'h' && !hid, slo = !strncmp(argv[1], "mkslope", 7), slab = !strncmp(argv[1], "mkslab", 6);
       int wet = !strncmp(argv[1], "mkwater", 7), crowd = !strncmp(argv[1], "mkcrowd", 7);
       int many = !strncmp(argv[1], "mkportals", 9), under = !strncmp(argv[1], "mkopen", 6);
       int deep = under && argv[1][6] == '2' ? 32 : 160;
+      static const short hid_vert[18][2] = {
+         {0, 0}, {0, 256}, {160, 256}, {96, 0}, {512, 256}, {512, 0},
+         {8, 264}, {8, 400}, {120, 400}, {120, 264},
+         {2048, 0}, {1800, 256}, {2700, 256}, {2208, 0},
+         {100, 450}, {100, 500}, {190, 500}, {190, 450} };
+      const int nv = hid ? 18 : 14, nl = hid ? 19 : 15, ns = hid ? 20 : 16, nn = hid ? 4 : 3;
       static const short vert[14][2] = {
          {0, 0}, {0, 256}, {128, 256}, {128, 0}, {256, 256}, {256, 0},
          {1024, 0}, {1024, 256}, {1280, 256}, {1280, 0},
          {2048, 0}, {2048, 256}, {2304, 256}, {2304, 0} };
       /* a line: its ends and its sector; the third is the two-sided one */
-      static const unsigned char line[15][3] = {
+      static const unsigned char line[19][3] = {
          {0, 1, 0}, {1, 2, 0}, {2, 3, 0}, {3, 0, 0},
          {2, 4, 1}, {4, 5, 1}, {5, 3, 1},
          {6, 7, 2}, {7, 8, 2}, {8, 9, 2}, {9, 6, 2},
-         {10, 11, 3}, {11, 12, 3}, {12, 13, 3}, {13, 10, 3} };
+         {10, 11, 3}, {11, 12, 3}, {12, 13, 3}, {13, 10, 3},
+         {14, 15, 2}, {15, 16, 2}, {16, 17, 2}, {17, 14, 2} };
       /* a seg: where it starts, its partner, its line and its side */
-      static const int seg[16][4] = {
+      static const int seg[20][4] = {
          {0, -1, 0, 0}, {1, -1, 1, 0}, {2, 4, 2, 0}, {3, -1, 3, 0},
          {3, 2, 2, 1}, {2, -1, 4, 0}, {4, -1, 5, 0}, {5, -1, 6, 0},
          {6, -1, 7, 0}, {7, -1, 8, 0}, {8, -1, 9, 0}, {9, -1, 10, 0},
-         {10, -1, 11, 0}, {11, -1, 12, 0}, {12, -1, 13, 0}, {13, -1, 14, 0} };
+         {10, -1, 11, 0}, {11, -1, 12, 0}, {12, -1, 13, 0}, {13, -1, 14, 0},
+         {14, -1, 15, 0}, {15, -1, 16, 0}, {16, -1, 17, 0}, {17, -1, 18, 0} };
       /* a node: the line that parts it, then top bottom left right of
        * its right and its left side, and the two children */
       static const int node[3][14] = {
          {128, 0, 0, 256,    256, 0, 128, 256,     256, 0, 0, 128,      -2, -1},
          {1664, 0, 0, 256,   256, 0, 2048, 2304,   256, 0, 1024, 1280,  -4, -3},
          {640, 0, 0, 256,    256, 0, 1024, 2304,   256, 0, 0, 256,       1, 0} };
+      static const int hid_node[4][14] = {
+         {0, 260, 128, 0,    256, 0, 0, 160,       500, 264, 8, 190,    -1, 2},
+         {1664, 0, 0, 256,   256, 0, 1800, 2700,   256, 0, 96, 512,     -4, -2},
+         {0, 425, 128, 0,    400, 264, 8, 120,     500, 450, 100, 190,  -3, -5},
+         {96, 0, 64, 256,    256, 0, 96, 2700,     500, 0, 0, 190,       1, 0} };
       static const char *const flat[4] = { "FLOOR4_8", "FLOOR4_8", "FLOOR5_2", "FLAT5_4" };
       static const char *const wall[4] = { "STARTAN2", "STARTAN2", "BROWN96", "STONE" };
       static const char *const names[4] = { "E1M1", "TEXTMAP", "ZNODES", "ENDMAP" };
@@ -1696,15 +1746,20 @@ int main(int argc, char **argv)
          {192, 128, 9077, 2}, {2240, 128, 9078, 2}, {1100, 200, 2035, 0},
          {1060, 40, 9083, 0} };
       static char map[524288];
-      unsigned char nodes[512], dir[16];
+      unsigned char nodes[640], dir[16];
       uint32_t len[4], pos = 12, v;
       int n = 0, k, m = 0;
       FILE *f = fopen(strchr(argv[1], '=') + 1, "wb");
       if (!f)
          return 2;
       m += sprintf(map + m, "namespace = \"%s\";\n", wet || crowd ? "doom" : "zdoom");
-      for (k = 0; k < 14; k++)
-         m += sprintf(map + m, "vertex { x = %d.0; y = %d.0; }\n", vert[k][0], vert[k][1]);
+      for (k = 0; k < nv; k++)
+         m += sprintf(map + m, "vertex { x = %d.0; y = %d.0; }\n",
+               hid ? hid_vert[k][0] : vert[k][0], hid ? hid_vert[k][1] : vert[k][1]);
+      for (k = 0; k < 4 && hid; k++)
+         m += sprintf(map + m, "sector { heightfloor = %d; heightceiling = %d; "
+               "texturefloor = \"%s\"; textureceiling = \"%s\"; lightlevel = %d; }\n",
+               k == 2 ? 50 : 0, k == 2 ? 120 : 128, flat[k], k < 2 ? "F_SKY1" : "CEIL3_5", 255);
       for (k = 0; k < 4 && slab; k++)
          m += sprintf(map + m, "sector { heightfloor = %d; heightceiling = %d; "
                "texturefloor = \"%s\"; textureceiling = \"%s\"; lightlevel = %d;%s }\n",
@@ -1717,21 +1772,22 @@ int main(int argc, char **argv)
                k < 2 ? 0 : 24, k == 1 ? 112 : 128, k == 2 ? "FWATER1" : flat[k],
                k == 2 ? "FLAT5_4" : "CEIL3_5", k < 2 ? 160 : 224,
                k < 2 ? " id = 7;" : k == 2 ? " id = 8;" : "");
-      for (k = 0; k < 4 && !slab && !wet; k++)
+      for (k = 0; k < 4 && !slab && !wet && !hid; k++)
          m += sprintf(map + m, "sector { heightfloor = %d; heightceiling = %d; "
                "texturefloor = \"%s\"; textureceiling = \"%s\"; lightlevel = %d;%s }\n",
                slo && k == 1 ? 40 : k < 2 ? 0 : -deep, slo && k == 1 ? 104 : k < 2 || under ? 128 : 0, k == 2 && hor ? "NUKAGE1" : flat[k],
                under && k < 2 ? "F_SKY1" : "CEIL3_5", k < 2 ? 160 : 255,
                k == 1 && hor ? " id = 6;" : k < 2 ? " id = 5;" : "");
-      for (k = 0; k < 15; k++)
+      for (k = 0; k < nl; k++)
          m += sprintf(map + m, "sidedef { sector = %d; texturemiddle = \"%s\"; }\n",
                line[k][2], k == 2 ? "-" : wall[line[k][2]]);
       m += sprintf(map + m, "sidedef { sector = 1; }\n");
-      for (k = 0; k < 15; k++)
+      for (k = 0; k < nl; k++)
          m += sprintf(map + m, "linedef { v1 = %d; v2 = %d; sidefront = %d; %s%s }\n",
                line[k][0], line[k][1], k,
-               k == 2 ? "sideback = 15; twosided = true;" : "blocking = true;",
-               crowd || under ? "" : wet ? k == 2 ? " special = 161; id = 8;" : k == 7 ? " special = 242; id = 7;" : ""
+               k == 2 ? hid ? "sideback = 19; twosided = true;" : "sideback = 15; twosided = true;" : "blocking = true;",
+               crowd || under ? "" : hid ? k == 1 ? " id = 10; special = 156; arg0 = 11; arg3 = 1;"
+                  : k == 14 ? " id = 11; special = 156; arg0 = 10; arg3 = 1;" : k == 4 ? " special = 9;" : "" : wet ? k == 2 ? " special = 161; id = 8;" : k == 7 ? " special = 242; id = 7;" : ""
                : slab ? k == 2 ? " special = 20; arg0 = 8; arg1 = 8; arg2 = 24; playeruse = true; repeatspecial = true;"
                   : k == 7 ? " special = 160; arg0 = 7; arg1 = 1; arg3 = 255;"
                   : k == 11 ? " special = 160; arg0 = 7; arg1 = 3; arg3 = 128;" : ""
@@ -1750,7 +1806,7 @@ int main(int argc, char **argv)
                /* and its ceiling a skybox portal: the camera stands in
                 * the second room */
                : k == 7 ? " special = 57; arg0 = 5; arg1 = 2; arg2 = 1;" : "");
-      for (k = 0; k < (hor || slo || slab || wet || crowd ? 1 : 7); k++)
+      for (k = 0; k < (hor || hid || slo || slab || wet || crowd ? 1 : 7); k++)
          m += sprintf(map + m, "thing { x = %d.0; y = %d.0; angle = %d; type = %d; id = %d; "
                "skill1 = true; skill2 = true; skill3 = true; skill4 = true; "
                "skill5 = true; single = true; }\n",
@@ -1768,24 +1824,29 @@ int main(int argc, char **argv)
 #define P32(x) do { v = (uint32_t)(x); memcpy(nodes + n, &v, 4); n += 4; } while (0)
 #define P16(x) do { uint16_t w16 = (uint16_t)(x); memcpy(nodes + n, &w16, 2); n += 2; } while (0)
       memcpy(nodes, "XGLN", 4); n = 4;
-      P32(14); P32(0);                /* the map's vertices, none added */
-      P32(4); P32(4); P32(4); P32(4); P32(4);
-      P32(16);
-      for (k = 0; k < 16; k++)
+      P32(nv); P32(0);                /* the map's vertices, none added */
+      P32(ns / 4);
+      for (k = 0; k < ns; k += 4)
+         P32(4);
+      P32(ns);
+      for (k = 0; k < ns; k++)
       {
          P32(seg[k][0]);
          P32(seg[k][1] < 0 ? 0xFFFFFFFFu : (uint32_t)seg[k][1]);
          P16(seg[k][2]);
          nodes[n++] = (unsigned char)seg[k][3];
       }
-      P32(3);
-      for (k = 0; k < 3; k++)
+      P32(nn);
+      for (k = 0; k < nn; k++)
       {
          int q;
          for (q = 0; q < 12; q++)
-            P16(node[k][q]);
+            P16(hid ? hid_node[k][q] : node[k][q]);
          for (q = 12; q < 14; q++)
-            P32(node[k][q] < 0 ? (0x80000000u | (uint32_t)(-node[k][q] - 1)) : (uint32_t)node[k][q]);
+         {
+            int to = hid ? hid_node[k][q] : node[k][q];
+            P32(to < 0 ? (0x80000000u | (uint32_t)(-to - 1)) : (uint32_t)to);
+         }
       }
 #undef P32
 #undef P16
@@ -1879,6 +1940,8 @@ int main(int argc, char **argv)
          want_hdr = atoi(argv[i] + 4);
       else if (!strncmp(argv[i], "shade=", 6))
          max_shade = (unsigned)strtoul(argv[i] + 6, NULL, 10);
+      else if (!strncmp(argv[i], "line=", 5))
+         max_line = (unsigned)strtoul(argv[i] + 5, NULL, 10);
       else if (!strncmp(argv[i], "solid=", 6))
          max_solid = (unsigned)strtoul(argv[i] + 6, NULL, 10);
       else if (!strncmp(argv[i], "holes=", 6))

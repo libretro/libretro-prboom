@@ -796,7 +796,7 @@ int main(int argc, char **argv)
    void *h;
    struct retro_game_info info;
    int s, i, sessions = 3, runs = 12, demo = 0, alt = 0, failmode = 0, nodesmode = 0;
-   int statemode = 0, reinit = 0, savemode = 0;
+   int statemode = 0, reinit = 0, savemode = 0, ratemode = 0;
    const char *altpath = NULL, *which_demo = "DEMO1";
    char demopath[1024];
    const char *content;
@@ -818,7 +818,7 @@ int main(int argc, char **argv)
    if (argc < 3)
    {
       fprintf(stderr, "usage: %s core.so iwad.wad [sessions] [runs] "
-                      "[demo|alt|fail|nodes|png|lumps|damage|state|reinit|savegame|coop]\n",
+                      "[demo|alt|fail|nodes|png|lumps|damage|state|reinit|savegame|rate|coop]\n",
             argv[0]);
       return 2;
    }
@@ -847,6 +847,11 @@ int main(int argc, char **argv)
     * when done; a buffer freed with the wrong allocator aborts here
     * (glibc) or is reported (ASan). */
    if (argc > 5 && !strcmp(argv[5], "savegame")) savemode = 1;
+   /* Rate mode: the menu's framerate is turned down to 35, at which nothing
+    * is smoothed, a new game is started, and it is turned up again: what
+    * moved in the first game was still down to be smoothed, in memory that
+    * was no longer its level's (ASan). */
+   if (argc > 5 && !strcmp(argv[5], "rate")) ratemode = 1;
    /* Coop mode: DEMO3 played on its own.  Freedoom's is of three players,
     * one of whom dies and starts again where another began, which took
     * that other one's body away: the next monster to look for him
@@ -1233,6 +1238,55 @@ int main(int argc, char **argv)
       }
       fflush(stdout);
 
+      if (ratemode)
+      {
+         static const struct press down_up[] = {
+            {  60, RETRO_DEVICE_ID_JOYPAD_START },  /* menu */
+            {  80, RETRO_DEVICE_ID_JOYPAD_A },      /* New Game */
+            {  90, RETRO_DEVICE_ID_JOYPAD_DOWN },
+            {  95, RETRO_DEVICE_ID_JOYPAD_DOWN },   /* E3M1: its walls scroll */
+            { 100, RETRO_DEVICE_ID_JOYPAD_A },      /* episode */
+            { 120, RETRO_DEVICE_ID_JOYPAD_A },      /* skill */
+            { 200, RETRO_DEVICE_ID_JOYPAD_START },  /* menu */
+            { 220, RETRO_DEVICE_ID_JOYPAD_DOWN },
+            { 240, RETRO_DEVICE_ID_JOYPAD_A },      /* Options */
+            { 260, RETRO_DEVICE_ID_JOYPAD_A },      /* General */
+            { 280, RETRO_DEVICE_ID_JOYPAD_A },      /* Framerate, 60 */
+            { 300, RETRO_DEVICE_ID_JOYPAD_LEFT },
+            { 310, RETRO_DEVICE_ID_JOYPAD_LEFT },
+            { 320, RETRO_DEVICE_ID_JOYPAD_LEFT },   /* 35 */
+            { 340, RETRO_DEVICE_ID_JOYPAD_A },
+            { 360, RETRO_DEVICE_ID_JOYPAD_START },  /* and back */
+            { 400, RETRO_DEVICE_ID_JOYPAD_START },
+            { 420, RETRO_DEVICE_ID_JOYPAD_UP },
+            { 440, RETRO_DEVICE_ID_JOYPAD_A },      /* New Game, on another map: */
+            { 450, RETRO_DEVICE_ID_JOYPAD_UP },     /* the same keeps its memory */
+            { 460, RETRO_DEVICE_ID_JOYPAD_A },
+            { 480, RETRO_DEVICE_ID_JOYPAD_A },
+            { 560, RETRO_DEVICE_ID_JOYPAD_START },
+            { 580, RETRO_DEVICE_ID_JOYPAD_DOWN },
+            { 600, RETRO_DEVICE_ID_JOYPAD_A },
+            { 620, RETRO_DEVICE_ID_JOYPAD_A },
+            { 640, RETRO_DEVICE_ID_JOYPAD_A },
+            { 660, RETRO_DEVICE_ID_JOYPAD_RIGHT },
+            { 670, RETRO_DEVICE_ID_JOYPAD_RIGHT },
+            { 680, RETRO_DEVICE_ID_JOYPAD_RIGHT },  /* 60 */
+            { 700, RETRO_DEVICE_ID_JOYPAD_A },
+            { 720, RETRO_DEVICE_ID_JOYPAD_START },
+            { -1, 0 }
+         };
+         script = down_up;
+         for (i = 0; i < runs; i++)
+         {
+            cur_run = i;
+            retro_run();
+         }
+         script  = NULL;
+         cur_run = -1;
+         printf("PASS: session %d turned the framerate down, and up in another game\n", s);
+         retro_unload_game();
+         continue;
+      }
       if (savemode)
       {
          static const struct press save_load[] = {

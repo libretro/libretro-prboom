@@ -284,6 +284,12 @@ void P_SetTarget(mobj_t **mop, mobj_t *targ)
 // pointer after calling the function, in case additional thinkers are
 // added at the end of the list.
 
+/* what moves is to be smoothed, though it has been for some tics */
+void P_ThinkersAreNew (void)
+{
+  newthinkerpresent = TRUE;
+}
+
 /*
 ===============
 =

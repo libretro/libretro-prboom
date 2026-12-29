@@ -38,6 +38,7 @@
 #include "r_defs.h"
 #include "r_state.h"
 #include "p_spec.h"
+#include "p_tick.h"
 #include "hexen/p_spec_hexen.h"
 #include "hexen/po_man.h"
 #include "r_demo.h"
@@ -76,6 +77,10 @@ static interpolation_t *curipos;
 typedef fixed_t fixed2_t[2];
 static fixed2_t *oldipos;
 static fixed2_t *bakipos;
+/* Where in the list something is: interp_head[interp_slot()] and on by
+ * interp_next, -1 at the end.  A level may have thousands of movers, and the
+ * list is asked for each of them as one more starts. */
+static int *interp_head, *interp_next;
 
 
 void R_InterpolateView (player_t *player)
@@ -313,9 +318,21 @@ static void R_DoAnInterpolation (int i, fixed_t smoothratio)
 
 void R_UpdateInterpolations()
 {
+  static dbool off;
   int i;
   if (!movement_smooth)
+  {
+    /* nothing is kept of what moves, and it is looked for again after */
+    if (numinterpolations)
+      R_StopAllInterpolations();
+    off = TRUE;
     return;
+  }
+  if (off)
+  {
+    off = FALSE;
+    P_ThinkersAreNew();
+  }
   for (i = numinterpolations-1; i >= 0; --i)
     R_CopyInterpToOld (i);
 }
@@ -330,11 +347,44 @@ void R_InterpolationDeinit(void)
    free(oldipos);
    free(bakipos);
    free(curipos);
+   free(interp_head);
+   free(interp_next);
+   interp_head        = NULL;
+   interp_next        = NULL;
    oldipos            = NULL;
    bakipos            = NULL;
    curipos            = NULL;
    interpolations_max = 0;
    numinterpolations  = 0;
+}
+
+static unsigned interp_slot(interpolation_type_e type, const void *address)
+{
+  size_t at = (size_t)address >> 3;
+  return (unsigned)((at ^ (at >> 11)) * 7u + (unsigned)type) & (unsigned)(interpolations_max - 1);
+}
+
+static int interp_find(interpolation_type_e type, const void *address)
+{
+  int i = interp_head[interp_slot(type, address)];
+  while (i >= 0 && (curipos[i].address != address || curipos[i].type != type))
+    i = interp_next[i];
+  return i;
+}
+
+static void interp_link(int i)
+{
+  int *head = &interp_head[interp_slot(curipos[i].type, curipos[i].address)];
+  interp_next[i] = *head;
+  *head          = i;
+}
+
+static void interp_unlink(int i)
+{
+  int *at = &interp_head[interp_slot(curipos[i].type, curipos[i].address)];
+  while (*at != i)
+    at = &interp_next[*at];
+  *at = interp_next[i];
 }
 
 static void R_SetInterpolation(interpolation_type_e type, void *posptr)
@@ -349,15 +399,21 @@ static void R_SetInterpolation(interpolation_type_e type, void *posptr)
     oldipos = (fixed2_t*)realloc(oldipos, sizeof(*oldipos) * interpolations_max);
     bakipos = (fixed2_t*)realloc(bakipos, sizeof(*bakipos) * interpolations_max);
     curipos = (interpolation_t*)realloc(curipos, sizeof(*curipos) * interpolations_max);
+    interp_head = (int*)realloc(interp_head, sizeof(*interp_head) * interpolations_max);
+    interp_next = (int*)realloc(interp_next, sizeof(*interp_next) * interpolations_max);
+    for (i = 0; i < interpolations_max; i++)
+      interp_head[i] = -1;
+    for (i = 0; i < numinterpolations; i++)
+      interp_link(i);
   }
 
-  for(i = numinterpolations-1; i >= 0; i--)
-    if (curipos[i].address == posptr && curipos[i].type == type)
-      return;
+  if (interp_find(type, posptr) >= 0)
+    return;
 
   curipos[numinterpolations].address = posptr;
   curipos[numinterpolations].type = type;
   R_CopyInterpToOld (numinterpolations);
+  interp_link(numinterpolations);
   numinterpolations++;
 }
 
@@ -368,19 +424,20 @@ static void R_StopInterpolation(interpolation_type_e type, void *posptr)
   if (!movement_smooth)
     return;
 
-  for(i=numinterpolations-1; i>= 0; --i)
-  {
-    if (curipos[i].address == posptr && curipos[i].type == type)
-    {
-      numinterpolations--;
-      oldipos[i][0] = oldipos[numinterpolations][0];
-      oldipos[i][1] = oldipos[numinterpolations][1];
-      bakipos[i][0] = bakipos[numinterpolations][0];
-      bakipos[i][1] = bakipos[numinterpolations][1];
-      curipos[i] = curipos[numinterpolations];
-      break;
-    }
-  }
+  if (!numinterpolations || (i = interp_find(type, posptr)) < 0)
+    return;
+  interp_unlink(i);
+  numinterpolations--;
+  if (i == numinterpolations)
+    return;
+  /* the last one takes its place */
+  interp_unlink(numinterpolations);
+  oldipos[i][0] = oldipos[numinterpolations][0];
+  oldipos[i][1] = oldipos[numinterpolations][1];
+  bakipos[i][0] = bakipos[numinterpolations][0];
+  bakipos[i][1] = bakipos[numinterpolations][1];
+  curipos[i]    = curipos[numinterpolations];
+  interp_link(i);
 }
 
 /* The movers being smoothed and where each was a tic ago, for a save
@@ -480,18 +537,9 @@ void R_StopAllInterpolations(void)
 {
   int i;
 
-  if (!movement_smooth)
-    return;
-
-  for(i=numinterpolations-1; i>= 0; --i)
-  {
-    numinterpolations--;
-    oldipos[i][0] = oldipos[numinterpolations][0];
-    oldipos[i][1] = oldipos[numinterpolations][1];
-    bakipos[i][0] = bakipos[numinterpolations][0];
-    bakipos[i][1] = bakipos[numinterpolations][1];
-    curipos[i] = curipos[numinterpolations];
-  }
+  numinterpolations = 0;
+  for (i = 0; i < interpolations_max; i++)
+    interp_head[i] = -1;
 }
 
 void R_DoInterpolations(fixed_t smoothratio)

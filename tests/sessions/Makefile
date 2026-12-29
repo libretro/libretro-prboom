@@ -63,6 +63,8 @@ REINITRUNS ?= 600
 # back from the menu; the load is done by run 470 and the game then has
 # to keep running.
 SAVERUNS ?= 600
+# The framerate lane is through the menus by run 720.
+RATERUNS ?= 800
 # The coop lane plays the iwad's DEMO3, in which a player starts again at
 # another's place 75 seconds in.
 COOPRUNS ?= 5000
@@ -90,6 +92,7 @@ check: all
 	./sessions_test $(CORE) $(IWAD) 1 60 lumps
 	./sessions_test $(CORE) $(IWAD) 1 $(NODERUNS) damage
 	./sessions_test $(CORE) $(IWAD) 1 $(SAVERUNS) savegame
+	./sessions_test $(CORE) $(IWAD) 1 $(RATERUNS) rate
 	./sessions_test $(CORE) $(IWAD) 1 $(COOPRUNS) coop
 
 clean:

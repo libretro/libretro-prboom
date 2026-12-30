@@ -1691,7 +1691,7 @@ static void R_DrawColumn16_PointUV_PointZ(draw_column_vars_t *dcvars)
                   dest += 16;
                   vf = _mm_add_epi32(vf, vfs);
                }
-               frac += (fixed_t)consumed * fracstep;
+               frac = WRAP_ADD(frac, consumed * (unsigned)fracstep);
                count -= consumed;
             }
 #elif defined(__ARM_NEON)
@@ -1717,7 +1717,7 @@ static void R_DrawColumn16_PointUV_PointZ(draw_column_vars_t *dcvars)
                   dest += 16;
                   vf = vaddq_s32(vf, vfs);
                }
-               frac += (fixed_t)consumed * fracstep;
+               frac = WRAP_ADD(frac, consumed * (unsigned)fracstep);
                count -= consumed;
             }
 #endif
@@ -6479,10 +6479,10 @@ void R_InitTranslationTables (void)
 static void R_DrawSpan16_PointUV_PointZ(draw_span_vars_t *dsvars)
 {
    unsigned count = dsvars->x2 - dsvars->x1 + 1;
-   fixed_t xfrac = dsvars->xfrac;
-   fixed_t yfrac = dsvars->yfrac;
-   const fixed_t xstep = dsvars->xstep;
-   const fixed_t ystep = dsvars->ystep;
+   unsigned xfrac = dsvars->xfrac;
+   unsigned yfrac = dsvars->yfrac;
+   const unsigned xstep = dsvars->xstep;
+   const unsigned ystep = dsvars->ystep;
    const uint8_t *source = dsvars->source;
 
    uint16_t *dest = drawvars.short_topleft + dsvars->y* SCREENWIDTH + dsvars->x1;
@@ -6548,8 +6548,8 @@ static void R_DrawSpan16_PointUV_PointZ(draw_span_vars_t *dsvars)
             vy = _mm_add_epi32(vy, vys);
          }
 
-         xfrac += (fixed_t)consumed * xstep;
-         yfrac += (fixed_t)consumed * ystep;
+         xfrac += consumed * xstep;
+         yfrac += consumed * ystep;
          count -= consumed;
       }
 #elif defined(__ARM_NEON)
@@ -6587,8 +6587,8 @@ static void R_DrawSpan16_PointUV_PointZ(draw_span_vars_t *dsvars)
             vy = vaddq_s32(vy, vys);
          }
 
-         xfrac += (fixed_t)consumed * xstep;
-         yfrac += (fixed_t)consumed * ystep;
+         xfrac += consumed * xstep;
+         yfrac += consumed * ystep;
          count -= consumed;
       }
 #endif
@@ -6655,8 +6655,8 @@ static void R_DrawSpan16_PointUV_PointZ(draw_span_vars_t *dsvars)
 
       /* Advance scalar accumulators past the vectorised prefix and
        * leave only count & 3 iterations for the scalar tail. */
-      xfrac += (fixed_t)consumed * xstep;
-      yfrac += (fixed_t)consumed * ystep;
+      xfrac += consumed * xstep;
+      yfrac += consumed * ystep;
       count -= consumed;
    }
 #elif defined(__ARM_NEON)
@@ -6702,8 +6702,8 @@ static void R_DrawSpan16_PointUV_PointZ(draw_span_vars_t *dsvars)
          vy = vaddq_s32(vy, vys);
       }
 
-      xfrac += (fixed_t)consumed * xstep;
-      yfrac += (fixed_t)consumed * ystep;
+      xfrac += consumed * xstep;
+      yfrac += consumed * ystep;
       count -= consumed;
    }
 #endif
@@ -6734,10 +6734,10 @@ static void R_DrawSpan16_PointUV_LinearZ(draw_span_vars_t *dsvars)
    }
    {
    unsigned count = dsvars->x2 - dsvars->x1 + 1;
-   fixed_t xfrac = dsvars->xfrac;
-   fixed_t yfrac = dsvars->yfrac;
-   const fixed_t xstep = dsvars->xstep;
-   const fixed_t ystep = dsvars->ystep;
+   unsigned xfrac = dsvars->xfrac;
+   unsigned yfrac = dsvars->yfrac;
+   const unsigned xstep = dsvars->xstep;
+   const unsigned ystep = dsvars->ystep;
    const uint8_t *source = dsvars->source;
 
 
@@ -6791,10 +6791,10 @@ static void R_DrawSpan16_LinearUV_PointZ(draw_span_vars_t *dsvars)
 
    {
       unsigned count = dsvars->x2 - dsvars->x1 + 1;
-      fixed_t xfrac = dsvars->xfrac;
-      fixed_t yfrac = dsvars->yfrac;
-      const fixed_t xstep = dsvars->xstep;
-      const fixed_t ystep = dsvars->ystep;
+      unsigned xfrac = dsvars->xfrac;
+      unsigned yfrac = dsvars->yfrac;
+      const unsigned xstep = dsvars->xstep;
+      const unsigned ystep = dsvars->ystep;
       const uint8_t *source = dsvars->source;
 
 
@@ -6834,10 +6834,10 @@ static void R_DrawSpan16_LinearUV_LinearZ(draw_span_vars_t *dsvars)
 
    {
       unsigned count = dsvars->x2 - dsvars->x1 + 1;
-      fixed_t xfrac = dsvars->xfrac;
-      fixed_t yfrac = dsvars->yfrac;
-      const fixed_t xstep = dsvars->xstep;
-      const fixed_t ystep = dsvars->ystep;
+      unsigned xfrac = dsvars->xfrac;
+      unsigned yfrac = dsvars->yfrac;
+      const unsigned xstep = dsvars->xstep;
+      const unsigned ystep = dsvars->ystep;
       const uint8_t *source = dsvars->source;
 
 
@@ -6887,10 +6887,10 @@ static void R_DrawSpan16_RoundedUV_PointZ(draw_span_vars_t *dsvars)
 
    {
       unsigned count = dsvars->x2 - dsvars->x1 + 1;
-      fixed_t xfrac = dsvars->xfrac;
-      fixed_t yfrac = dsvars->yfrac;
-      const fixed_t xstep = dsvars->xstep;
-      const fixed_t ystep = dsvars->ystep;
+      unsigned xfrac = dsvars->xfrac;
+      unsigned yfrac = dsvars->yfrac;
+      const unsigned xstep = dsvars->xstep;
+      const unsigned ystep = dsvars->ystep;
       const uint8_t *source = dsvars->source;
 
 
@@ -6927,10 +6927,10 @@ static void R_DrawSpan16_RoundedUV_LinearZ(draw_span_vars_t *dsvars)
 
    {
       unsigned count = dsvars->x2 - dsvars->x1 + 1;
-      fixed_t xfrac = dsvars->xfrac;
-      fixed_t yfrac = dsvars->yfrac;
-      const fixed_t xstep = dsvars->xstep;
-      const fixed_t ystep = dsvars->ystep;
+      unsigned xfrac = dsvars->xfrac;
+      unsigned yfrac = dsvars->yfrac;
+      const unsigned xstep = dsvars->xstep;
+      const unsigned ystep = dsvars->ystep;
       const uint8_t *source = dsvars->source;
 
 
@@ -6968,10 +6968,10 @@ static void R_DrawSpan16_RoundedUV_LinearZ(draw_span_vars_t *dsvars)
 static void R_DrawSpan16_TL(draw_span_vars_t *dsvars)
 {
    unsigned count = dsvars->x2 - dsvars->x1 + 1;
-   fixed_t xfrac = dsvars->xfrac;
-   fixed_t yfrac = dsvars->yfrac;
-   const fixed_t xstep = dsvars->xstep;
-   const fixed_t ystep = dsvars->ystep;
+   unsigned xfrac = dsvars->xfrac;
+   unsigned yfrac = dsvars->yfrac;
+   const unsigned xstep = dsvars->xstep;
+   const unsigned ystep = dsvars->ystep;
    const uint8_t *source = dsvars->source;
    uint16_t *dest = drawvars.short_topleft + dsvars->y * SCREENWIDTH + dsvars->x1;
    const uint16_t *lut = R_SpanComposedColormap(dsvars, dsvars->colormap);
@@ -7022,8 +7022,8 @@ static void R_DrawSpan16_TL(draw_span_vars_t *dsvars)
          vy = _mm_add_epi32(vy, vys);
       }
 
-      xfrac += (fixed_t)consumed * xstep;
-      yfrac += (fixed_t)consumed * ystep;
+      xfrac += consumed * xstep;
+      yfrac += consumed * ystep;
       count -= consumed;
    }
 #elif defined(__ARM_NEON)
@@ -7069,8 +7069,8 @@ static void R_DrawSpan16_TL(draw_span_vars_t *dsvars)
          vy = vaddq_s32(vy, vys);
       }
 
-      xfrac += (fixed_t)consumed * xstep;
-      yfrac += (fixed_t)consumed * ystep;
+      xfrac += consumed * xstep;
+      yfrac += consumed * ystep;
       count -= consumed;
    }
 #endif

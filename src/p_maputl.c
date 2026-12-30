@@ -56,8 +56,8 @@ fixed_t P_AproxDistance(fixed_t dx, fixed_t dy)
   dx = D_abs(dx);
   dy = D_abs(dy);
   if (dx < dy)
-    return dx+dy-(dx>>1);
-  return dx+dy-(dy>>1);
+    return WRAP_ADD(dx-(dx>>1), dy);
+  return WRAP_ADD(dx, dy-(dy>>1));
 }
 
 //
@@ -148,9 +148,9 @@ static void P_MakeDivline(const line_t *li, divline_t *dl)
 fixed_t P_InterceptVector2(const divline_t *v2, const divline_t *v1)
 {
   fixed_t den;
-  return (den = FixedMul(v1->dy>>8, v2->dx) - FixedMul(v1->dx>>8, v2->dy)) ?
-    FixedDiv(FixedMul((v1->x - v2->x)>>8, v1->dy) +
-             FixedMul((v2->y - v1->y)>>8, v1->dx), den) : 0;
+  return (den = WRAP_SUB(FixedMul(v1->dy>>8, v2->dx), FixedMul(v1->dx>>8, v2->dy))) ?
+    FixedDiv(WRAP_ADD(FixedMul(WRAP_SUB(v1->x, v2->x)>>8, v1->dy),
+                      FixedMul(WRAP_SUB(v2->y, v1->y)>>8, v1->dx)), den) : 0;
 }
 
 fixed_t P_InterceptVector(const divline_t *v2, const divline_t *v1)

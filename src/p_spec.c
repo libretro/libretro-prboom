@@ -3132,8 +3132,8 @@ void T_Scroll(scroll_t *s)
 
   if (s->control != -1)
     {   // compute scroll amounts based on a sector's height changes
-      fixed_t height = sectors[s->control].floorheight +
-        sectors[s->control].ceilingheight;
+      fixed_t height = WRAP_ADD(sectors[s->control].floorheight,
+        sectors[s->control].ceilingheight);
       fixed_t delta = height - s->last_height;
       s->last_height = height;
       dx = FixedMul(dx, delta);
@@ -3237,7 +3237,7 @@ static void Add_Scroller(int type, fixed_t dx, fixed_t dy,
   s->vdx = s->vdy = 0;
   if ((s->control = control) != -1)
     s->last_height =
-      sectors[control].floorheight + sectors[control].ceilingheight;
+      WRAP_ADD(sectors[control].floorheight, sectors[control].ceilingheight);
   s->affectee = affectee;
   P_AddThinker(&s->thinker);
 }
@@ -3673,7 +3673,7 @@ static dbool PIT_PushThing(mobj_t* thing)
 
       speed = (tmpusher->magnitude -
                ((P_AproxDistance(thing->x - sx,thing->y - sy)
-                 >>FRACBITS)>>1))<<(FRACBITS-PUSH_FACTOR-1);
+                 >>FRACBITS)>>1))*(1<<(FRACBITS-PUSH_FACTOR-1));
 
       // killough 10/98: make magnitude decrease with square
       // of distance, making it more in line with real nature,
@@ -3828,8 +3828,8 @@ void T_Pusher(pusher_t *p)
                     yspeed = p->y_mag;
                     }
             }
-        thing->momx += xspeed<<(FRACBITS-PUSH_FACTOR);
-        thing->momy += yspeed<<(FRACBITS-PUSH_FACTOR);
+        thing->momx += xspeed*(1<<(FRACBITS-PUSH_FACTOR));
+        thing->momy += yspeed*(1<<(FRACBITS-PUSH_FACTOR));
         }
 }
 

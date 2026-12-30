@@ -97,18 +97,22 @@ static int      worldbottom;
 static int      worldhigh;
 static int      worldlow;
 static dbool    rw_anyslope;    /* any sloped plane borders this seg */
-static fixed_t  pixhigh;
-static fixed_t  pixlow;
-static fixed_t  pixhighstep;
-static fixed_t  pixlowstep;
-static fixed_t  topfrac;
-static fixed_t  topstep;
-static fixed_t  bottomfrac;
-static fixed_t  bottomstep;
-static fixed_t  waterfrac;       // 3D-floor water surface screen-y, per column
-static fixed_t  waterstep;
-static fixed_t  mwfrac[MAXMOREWATER];   // stacked see-through surfaces, per column
-static fixed_t  mwstep[MAXMOREWATER];
+/* Where a wall's edge is on the screen. R_FixWiggle takes care that a tall
+ * wall fits a fixed_t, but not one far above or below the eye. */
+typedef int64_t edge_t;
+
+static edge_t   pixhigh;
+static edge_t   pixlow;
+static edge_t   pixhighstep;
+static edge_t   pixlowstep;
+static edge_t   topfrac;
+static edge_t   topstep;
+static edge_t   bottomfrac;
+static edge_t   bottomstep;
+static edge_t   waterfrac;       // 3D-floor water surface screen-y, per column
+static edge_t   waterstep;
+static edge_t   mwfrac[MAXMOREWATER];   // stacked see-through surfaces, per column
+static edge_t   mwstep[MAXMOREWATER];
 static int      *maskedtexturecol; // dropoff overflow
 
 //
@@ -417,7 +421,7 @@ void R_RenderMaskedSegRange(drawseg_t *ds, int x1, int x2)
       int wx, y, ylmin = viewheight, yhmax = -1;
       for (wx = x1; wx <= x2; wx++, sc += rw_scalestep)
       {
-         int64_t st = ((int64_t) centeryfrac << FRACBITS) -
+         int64_t st = (int64_t) centeryfrac * FRACUNIT -
                       (int64_t)(water_surfz - viewz) * sc;
          int surf = (int)(st >> (FRACBITS*2));
          int yl = surf;
@@ -487,8 +491,10 @@ void R_RenderMaskedSegRange(drawseg_t *ds, int x1, int x2)
          continue;
 
       // calculate texture offset - POPE
-      angle = (ds->rw_centerangle + xtoviewangle[dcvars.x]) >> ANGLETOFINESHIFT;
-      dcvars.texu = ds->rw_offset - FixedMul(finetangent[angle], ds->rw_distance);
+      /* masked as in R_RenderSegLoop */
+      angle = ((ds->rw_centerangle + xtoviewangle[dcvars.x]) >> ANGLETOFINESHIFT)
+            & (FINEANGLES/2 - 1);
+      dcvars.texu = WRAP_SUB(ds->rw_offset, FixedMul(finetangent[angle], ds->rw_distance));
       if (drawvars.filterwall == RDRAW_FILTER_LINEAR)
       {
          /* see R_RenderSegLoop: keep both linear taps inside the seg */
@@ -528,7 +534,7 @@ void R_RenderMaskedSegRange(drawseg_t *ds, int x1, int x2)
       // mapping to screen coordinates is totally out of range:
 
       {
-         int64_t t = ((int64_t) centeryfrac << FRACBITS) -
+         int64_t t = (int64_t) centeryfrac * FRACUNIT -
             (int64_t) dcvars.texturemid * spryscale;
          if (t + (int64_t) textureheight[texnum] * spryscale < 0 ||
                t > (int64_t) MAX_SCREENHEIGHT << FRACBITS*2)
@@ -678,8 +684,9 @@ void R_RenderThickSides(drawseg_t *ds)
                continue;
          }
 
-         angle = (ds->rw_centerangle + xtoviewangle[x]) >> ANGLETOFINESHIFT;
-         texu  = ds->rw_offset - FixedMul(finetangent[angle], ds->rw_distance);
+         angle = ((ds->rw_centerangle + xtoviewangle[x]) >> ANGLETOFINESHIFT)
+               & (FINEANGLES/2 - 1);
+         texu  = WRAP_SUB(ds->rw_offset, FixedMul(finetangent[angle], ds->rw_distance));
          tc    = texu >> FRACBITS;
 
          dcvars.x         = x;
@@ -888,6 +895,17 @@ static void R_EmitLitWallColumn(draw_column_vars_t *dc, R_DrawColumn_f cf,
    dc->yh = yh;
 }
 
+static INLINE edge_t R_EdgeMul(fixed_t a, fixed_t b)
+{
+   return (edge_t)a * b >> FRACBITS;
+}
+
+static INLINE int R_EdgeRow(edge_t e)
+{
+   e >>= heightbits;
+   return e > SHRT_MAX ? SHRT_MAX : e < SHRT_MIN ? SHRT_MIN : (int)e;
+}
+
 static void R_RenderSegLoop (void)
 {
    const rpatch_t *tex_patch;
@@ -1004,8 +1022,8 @@ static void R_RenderSegLoop (void)
       int col_lit = 0, col_wx = 0, col_wy = 0;
 
       /* mark floor / ceiling areas */
-      int yh = bottomfrac>>heightbits;
-      int yl = (topfrac+heightunit-1)>>heightbits;
+      int yh = R_EdgeRow(bottomfrac);
+      int yl = R_EdgeRow(topfrac+heightunit-1);
 
       // no space above wall?
       int bottom,top = cc_rwx+1;
@@ -1058,7 +1076,7 @@ static void R_RenderSegLoop (void)
        * bound and the ceiling clip as the upper. */
       if (waterplane)
       {
-         int wtop = waterfrac >> heightbits;
+         int wtop = R_EdgeRow(waterfrac);
          if (wtop < cc_rwx + 1)
             wtop = cc_rwx + 1;
          if (wtop <= bottom)
@@ -1078,13 +1096,13 @@ static void R_RenderSegLoop (void)
       if (nmorewater)
       {
          int w;
-         int above = (waterplane ? (waterfrac - waterstep) >> heightbits
+         int above = (waterplane ? R_EdgeRow(waterfrac - waterstep)
                                  : cc_rwx) ;
          if (above < cc_rwx)
             above = cc_rwx;
          for (w = 0; w < nmorewater; w++)
          {
-            int wtop = mwfrac[w] >> heightbits;
+            int wtop = R_EdgeRow(mwfrac[w]);
             if (wtop < above + 1)
                wtop = above + 1;
             if (wtop <= bottom)
@@ -1093,8 +1111,8 @@ static void R_RenderSegLoop (void)
                morewater[w]->bottom[rw_x] = bottom;
                morewater[w]->modified = 1;
             }
-            if ((mwfrac[w] >> heightbits) > above)
-               above = mwfrac[w] >> heightbits;
+            if (R_EdgeRow(mwfrac[w]) > above)
+               above = R_EdgeRow(mwfrac[w]);
             mwfrac[w] += mwstep[w];
          }
       }
@@ -1112,7 +1130,7 @@ static void R_RenderSegLoop (void)
          angle_t angle = ((rw_centerangle+xtoviewangle[rw_x])
                           >>ANGLETOFINESHIFT) & (FINEANGLES/2 - 1);
 
-         texturecolumn = rw_offset-FixedMul(finetangent[angle],rw_distance);
+         texturecolumn = WRAP_SUB(rw_offset, FixedMul(finetangent[angle], rw_distance));
          if (linear_filter)
          {
             /* The linear kernel blends floor(u - 1/2) and the next
@@ -1241,7 +1259,7 @@ static void R_RenderSegLoop (void)
          if (toptexture)
          {
             // top wall
-            int mid = pixhigh>>heightbits;
+            int mid = R_EdgeRow(pixhigh);
             pixhigh += pixhighstep;
 
             if (mid >= fc_rwx)
@@ -1289,7 +1307,7 @@ static void R_RenderSegLoop (void)
 
          if (bottomtexture)          // bottom wall
          {
-            int mid = (pixlow+heightunit-1)>>heightbits;
+            int mid = R_EdgeRow(pixlow+heightunit-1);
             pixlow += pixlowstep;
 
             // no space above wall?
@@ -1755,7 +1773,7 @@ void R_StoreWallRange(const int start, const int stop)
    {
       rw_offset = FixedMul (hyp, -finesine[offsetangle >>ANGLETOFINESHIFT]);
 
-      rw_offset += sidedef->textureoffset + curline->offset;
+      rw_offset = WRAP_ADD(rw_offset, sidedef->textureoffset + curline->offset);
 
       /* The seg covers whole screen columns, so the first and last
        * column's ray centres land slightly past the seg's vertices
@@ -1815,19 +1833,19 @@ void R_StoreWallRange(const int start, const int stop)
    worldtop >>= invhgtbits;
    worldbottom >>= invhgtbits;
 
-   topstep = -FixedMul (rw_scalestep, worldtop);
-   topfrac = (centeryfrac >> invhgtbits) - FixedMul (worldtop, rw_scale);
+   topstep = -R_EdgeMul(rw_scalestep, worldtop);
+   topfrac = (centeryfrac >> invhgtbits) - R_EdgeMul(worldtop, rw_scale);
 
-   bottomstep = -FixedMul (rw_scalestep,worldbottom);
-   bottomfrac = (centeryfrac >> invhgtbits) - FixedMul (worldbottom, rw_scale);
+   bottomstep = -R_EdgeMul(rw_scalestep,worldbottom);
+   bottomfrac = (centeryfrac >> invhgtbits) - R_EdgeMul(worldbottom, rw_scale);
 
    /* 3D-floor (swimmable) water surface: project its height the same way as
     * the wall edges so R_RenderSegLoop can bound the translucent span. */
    if (waterplane)
    {
       int worldwater = (waterplane->height - viewz) >> invhgtbits;
-      waterstep = -FixedMul (rw_scalestep, worldwater);
-      waterfrac = (centeryfrac >> invhgtbits) - FixedMul (worldwater, rw_scale);
+      waterstep = -R_EdgeMul(rw_scalestep, worldwater);
+      waterfrac = (centeryfrac >> invhgtbits) - R_EdgeMul(worldwater, rw_scale);
    }
 
    /* same projection for each stacked see-through surface below the topmost */
@@ -1836,8 +1854,8 @@ void R_StoreWallRange(const int start, const int stop)
       for (w = 0; w < nmorewater; w++)
       {
          int worldw = (morewater[w]->height - viewz) >> invhgtbits;
-         mwstep[w] = -FixedMul (rw_scalestep, worldw);
-         mwfrac[w] = (centeryfrac >> invhgtbits) - FixedMul (worldw, rw_scale);
+         mwstep[w] = -R_EdgeMul(rw_scalestep, worldw);
+         mwfrac[w] = (centeryfrac >> invhgtbits) - R_EdgeMul(worldw, rw_scale);
       }
    }
 
@@ -1848,13 +1866,13 @@ void R_StoreWallRange(const int start, const int stop)
 
       if (worldhigh < worldtop)
       {
-         pixhigh = (centeryfrac >> invhgtbits) - FixedMul (worldhigh, rw_scale);
-         pixhighstep = -FixedMul (rw_scalestep,worldhigh);
+         pixhigh = (centeryfrac >> invhgtbits) - R_EdgeMul(worldhigh, rw_scale);
+         pixhighstep = -R_EdgeMul(rw_scalestep,worldhigh);
       }
       if (worldlow > worldbottom)
       {
-         pixlow = (centeryfrac >> invhgtbits) - FixedMul (worldlow, rw_scale);
-         pixlowstep = -FixedMul (rw_scalestep,worldlow);
+         pixlow = (centeryfrac >> invhgtbits) - R_EdgeMul(worldlow, rw_scale);
+         pixlowstep = -R_EdgeMul(rw_scalestep,worldlow);
       }
    }
 
@@ -1879,9 +1897,9 @@ void R_StoreWallRange(const int start, const int stop)
                        - viewz) >> invhgtbits;
          fixed_t z2 = (P_PlaneZatPoint(frontsector->ceiling_slope, wx2, wy2)
                        - viewz) >> invhgtbits;
-         fixed_t f2;
-         topfrac = (centeryfrac >> invhgtbits) - FixedMul(z1, s1);
-         f2      = (centeryfrac >> invhgtbits) - FixedMul(z2, s2);
+         edge_t f2;
+         topfrac = (centeryfrac >> invhgtbits) - R_EdgeMul(z1, s1);
+         f2      = (centeryfrac >> invhgtbits) - R_EdgeMul(z2, s2);
          topstep = span > 0 ? (f2 - topfrac) / span : 0;
       }
       if (frontsector->floor_slope)
@@ -1890,9 +1908,9 @@ void R_StoreWallRange(const int start, const int stop)
                        - viewz) >> invhgtbits;
          fixed_t z2 = (P_PlaneZatPoint(frontsector->floor_slope, wx2, wy2)
                        - viewz) >> invhgtbits;
-         fixed_t f2;
-         bottomfrac = (centeryfrac >> invhgtbits) - FixedMul(z1, s1);
-         f2         = (centeryfrac >> invhgtbits) - FixedMul(z2, s2);
+         edge_t f2;
+         bottomfrac = (centeryfrac >> invhgtbits) - R_EdgeMul(z1, s1);
+         f2         = (centeryfrac >> invhgtbits) - R_EdgeMul(z2, s2);
          bottomstep = span > 0 ? (f2 - bottomfrac) / span : 0;
       }
       if (backsector)
@@ -1903,9 +1921,9 @@ void R_StoreWallRange(const int start, const int stop)
                           - viewz) >> invhgtbits;
             fixed_t z2 = (P_PlaneZatPoint(backsector->ceiling_slope, wx2, wy2)
                           - viewz) >> invhgtbits;
-            fixed_t f2;
-            pixhigh = (centeryfrac >> invhgtbits) - FixedMul(z1, s1);
-            f2      = (centeryfrac >> invhgtbits) - FixedMul(z2, s2);
+            edge_t f2;
+            pixhigh = (centeryfrac >> invhgtbits) - R_EdgeMul(z1, s1);
+            f2      = (centeryfrac >> invhgtbits) - R_EdgeMul(z2, s2);
             pixhighstep = span > 0 ? (f2 - pixhigh) / span : 0;
          }
          if (worldlow > worldbottom && backsector->floor_slope)
@@ -1914,9 +1932,9 @@ void R_StoreWallRange(const int start, const int stop)
                           - viewz) >> invhgtbits;
             fixed_t z2 = (P_PlaneZatPoint(backsector->floor_slope, wx2, wy2)
                           - viewz) >> invhgtbits;
-            fixed_t f2;
-            pixlow = (centeryfrac >> invhgtbits) - FixedMul(z1, s1);
-            f2     = (centeryfrac >> invhgtbits) - FixedMul(z2, s2);
+            edge_t f2;
+            pixlow = (centeryfrac >> invhgtbits) - R_EdgeMul(z1, s1);
+            f2     = (centeryfrac >> invhgtbits) - R_EdgeMul(z2, s2);
             pixlowstep = span > 0 ? (f2 - pixlow) / span : 0;
          }
       }

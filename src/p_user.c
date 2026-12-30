@@ -1349,8 +1349,8 @@ dbool P_UseArtifact(player_t *player, int arti)
             mo->angle = player->mo->angle
                       + (((P_Random(pr_heretic) & 7) - 4) * (1 << 24));
             mo->momz = 4 * FRACUNIT
-                     + (player->lookdir << (FRACBITS - 4));
-            mo->z += player->lookdir << (FRACBITS - 4);
+                     + (player->lookdir * (FRACUNIT / 16));
+            mo->z += player->lookdir * (FRACUNIT / 16);
             P_ThrustMobj(mo, mo->angle, mo->info->speed);
             mo->momx += player->mo->momx >> 1;
             mo->momy += player->mo->momy >> 1;

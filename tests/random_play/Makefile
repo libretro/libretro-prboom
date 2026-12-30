@@ -1,0 +1,52 @@
+# Regression lane: random play, for ASan and UBSan to watch. random_play_test.c
+# says what it does.
+#
+#   make -C tests/random_play check SAN=address,undefined \
+#        IWAD=/abs/path/to/freedoom1.wad
+#
+# SAN= builds the harness under a sanitizer, to be paired with a core built
+# the same way.  check-one CONTENT= plays any wad or .m3u: one of Hexen's or
+# Heretic's maps, which no free IWAD has, or a mod's.  HARDY=1 has nothing hurt
+# the player.
+
+CORE    ?= ../../prboom_libretro.so
+IWAD    ?= freedoom1.wad
+CONTENT ?= $(IWAD)
+SEEDS   ?= 1 2 3 4
+FRAMES  ?= 3000
+HARDY   ?=
+RA      := ../..
+CFLAGS  ?= -O1 -g -Wall -W
+CFLAGS  += -I$(RA)/libretro/libretro-common/include
+ifneq ($(SAN),)
+CFLAGS  += -fsanitize=$(SAN) -fno-omit-frame-pointer
+endif
+
+all: random_play_test
+
+random_play_test: random_play_test.c
+	$(CC) $(CFLAGS) -o $@ $< -ldl
+
+# a thing that sanitizers only say is made an error
+export UBSAN_OPTIONS ?= halt_on_error=1:print_stacktrace=1
+
+check: all
+	@test -f $(IWAD) || { echo "no IWAD at $(IWAD); pass IWAD=<path>"; exit 2; }
+	@for e in 0 1 2 3; do rm -f random_play.state; for s in $(SEEDS); do \
+	   echo "episode $$((e + 1)), seed $$s"; \
+	   RANDOM_PLAY_STATE=random_play.state \
+	   ./random_play_test $(CORE) $(IWAD) $$s $(FRAMES) $$e $$((s % 5)) $(HARDY) || exit 1; \
+	done; done
+
+check-one: all
+	@rm -f random_play.state; for s in $(SEEDS); do \
+	   echo "$(CONTENT), seed $$s"; \
+	   RANDOM_PLAY_STATE=random_play.state \
+	   ./random_play_test $(CORE) $(CONTENT) $$s $(FRAMES) 0 $$((s % 5)) $(HARDY) || exit 1; \
+	done
+
+clean:
+	rm -f random_play_test random_play.state
+	rm -rf freedoom1
+
+.PHONY: all check check-one clean

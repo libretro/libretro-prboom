@@ -4190,8 +4190,8 @@ void A_PotteryCheck(mobj_t *actor)
     return;
   pmo = players[consoleplayer].mo;
   if (pmo && P_CheckSight(actor, pmo) &&
-      (abs((int)R_PointToAngle2(pmo->x, pmo->y, actor->x, actor->y)
-           - (int)pmo->angle) <= ANG45))
+      (abs((int)(R_PointToAngle2(pmo->x, pmo->y, actor->x, actor->y)
+                 - pmo->angle)) <= ANG45))
   {
     /* a player is looking at the bit: back up one state (the waiting frame) */
     P_SetMobjState(actor, (statenum_t)(actor->state - &states[0] - 1));
@@ -6060,10 +6060,10 @@ static void DragonSeek(mobj_t *actor, angle_t thresh, angle_t turnMax)
           mo_y = mo->y;
         }
         angleToSpot = R_PointToAngle2(actor->x, actor->y, mo_x, mo_y);
-        if ((angle_t) abs((int) angleToSpot - (int) angleToTarget) <
+        if ((angle_t) abs((int) (angleToSpot - angleToTarget)) <
             bestAngle)
         {
-          bestAngle = abs((int) angleToSpot - (int) angleToTarget);
+          bestAngle = abs((int) (angleToSpot - angleToTarget));
           bestArg = i;
         }
       }
@@ -6122,13 +6122,13 @@ void A_DragonFlight(mobj_t *actor)
     }
     angle = R_PointToAngle2(actor->x, actor->y, actor->target->x,
                             actor->target->y);
-    if (abs((int) actor->angle - (int) angle) < ANG45 / 2
+    if (abs((int) (actor->angle - angle)) < ANG45 / 2
         && P_CheckMeleeRange(actor))
     {
       P_DamageMobj(actor->target, actor, actor, HX_HITDICE(8));
       S_StartSound(actor, hexen_sfx_dragon_attack);
     }
-    else if (abs((int) actor->angle - (int) angle) <= ANG1 * 20)
+    else if (abs((int) (actor->angle - angle)) <= ANG1 * 20)
     {
       P_SetMobjState(actor, actor->info->missilestate);
       S_StartSound(actor, hexen_sfx_dragon_attack);
@@ -6995,8 +6995,8 @@ void A_BishopPainBlur(mobj_t *actor)
   r1 = P_SubRandom();
   r2 = P_SubRandom();
   r3 = P_SubRandom();
-  mo = P_SpawnMobj(actor->x + (r3 << 12), actor->y + (r2 << 12),
-                   actor->z + (r1 << 11), HEXEN_MT_BISHOPPAINBLUR);
+  mo = P_SpawnMobj(actor->x + r3 * (1 << 12), actor->y + r2 * (1 << 12),
+                   actor->z + r1 * (1 << 11), HEXEN_MT_BISHOPPAINBLUR);
   if (mo)
     mo->angle = actor->angle;
 }
@@ -7018,11 +7018,11 @@ void A_BishopMissileWeave(mobj_t *actor)
   weaveXY = actor->special2.i >> 16;
   weaveZ = actor->special2.i & 0xFFFF;
   angle = (actor->angle + ANG90) >> ANGLETOFINESHIFT;
-  newX = actor->x - FixedMul(finecosine[angle], FloatBobOffsets[weaveXY] << 1);
-  newY = actor->y - FixedMul(finesine[angle], FloatBobOffsets[weaveXY] << 1);
+  newX = actor->x - FixedMul(finecosine[angle], FloatBobOffsets[weaveXY] * 2);
+  newY = actor->y - FixedMul(finesine[angle], FloatBobOffsets[weaveXY] * 2);
   weaveXY = (weaveXY + 2) & 63;
-  newX += FixedMul(finecosine[angle], FloatBobOffsets[weaveXY] << 1);
-  newY += FixedMul(finesine[angle], FloatBobOffsets[weaveXY] << 1);
+  newX += FixedMul(finecosine[angle], FloatBobOffsets[weaveXY] * 2);
+  newY += FixedMul(finesine[angle], FloatBobOffsets[weaveXY] * 2);
   P_TryMove(actor, newX, newY, 0);
   actor->z -= FloatBobOffsets[weaveZ];
   weaveZ = (weaveZ + 2) & 63;

@@ -719,10 +719,10 @@ static void R_MapPlane(int y, int x1, int x2, draw_span_vars_t *dsvars)
     * which spans are near and flips the overflow on and off).  Vanilla
     * narrowly avoided this at 320-wide; widescreen does not. */
    dx = x1 - centerx;
-   dsvars->xfrac = xoffs + viewx + FixedMul(viewcos, distance)
-                 + (fixed_t)((int64_t)dx * dsvars->xstep);
-   dsvars->yfrac = yoffs - viewy - FixedMul(viewsin, distance)
-                 + (fixed_t)((int64_t)dx * dsvars->ystep);
+   dsvars->xfrac = (fixed_t)((int64_t)dx * dsvars->xstep
+                 + xoffs + viewx + FixedMul(viewcos, distance));
+   dsvars->yfrac = (fixed_t)((int64_t)dx * dsvars->ystep
+                 + yoffs - viewy - FixedMul(viewsin, distance));
 
    if (drawvars.filterfloor == RDRAW_FILTER_LINEAR) {
       dsvars->xfrac -= (FRACUNIT>>1);

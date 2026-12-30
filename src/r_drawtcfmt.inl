@@ -643,10 +643,10 @@ static void RDF(R_FlushQuadFuzz)(void)
 static void RDF(R_DrawSpanTL)(draw_span_vars_t *dsvars)
 {
    unsigned count = dsvars->x2 - dsvars->x1 + 1;
-   fixed_t xfrac = dsvars->xfrac;
-   fixed_t yfrac = dsvars->yfrac;
-   const fixed_t xstep = dsvars->xstep;
-   const fixed_t ystep = dsvars->ystep;
+   unsigned xfrac = dsvars->xfrac;
+   unsigned yfrac = dsvars->yfrac;
+   const unsigned xstep = dsvars->xstep;
+   const unsigned ystep = dsvars->ystep;
    const uint8_t *source = dsvars->source;
    uint32_t *dest = ((uint32_t *)drawvars.int_topleft) + dsvars->y * SCREENWIDTH + dsvars->x1;
    const uint32_t *lut = R_GetComposedColormapTC(dsvars->colormap);
@@ -693,8 +693,8 @@ static void RDF(R_DrawSpanTL)(draw_span_vars_t *dsvars)
          vy = _mm_add_epi32(vy, vys);
       }
 
-      xfrac += (fixed_t)consumed * xstep;
-      yfrac += (fixed_t)consumed * ystep;
+      xfrac += consumed * xstep;
+      yfrac += consumed * ystep;
       count -= consumed;
    }
 #elif defined(WALL_RUN_NEON) && !defined(RDF_HDR)
@@ -740,8 +740,8 @@ static void RDF(R_DrawSpanTL)(draw_span_vars_t *dsvars)
          vy = vaddq_s32(vy, vys);
       }
 
-      xfrac += (fixed_t)consumed * xstep;
-      yfrac += (fixed_t)consumed * ystep;
+      xfrac += consumed * xstep;
+      yfrac += consumed * ystep;
       count -= consumed;
    }
 #endif

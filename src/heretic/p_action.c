@@ -394,9 +394,9 @@ void A_BeastPuff(mobj_t * actor)
         r1 = P_SubRandom();
         r2 = P_SubRandom();
         r3 = P_SubRandom();
-        P_SpawnMobj(actor->x + (r3 << 10),
-                    actor->y + (r2 << 10),
-                    actor->z + (r1 << 10), HERETIC_MT_PUFFY);
+        P_SpawnMobj(actor->x + r3 * (1 << 10),
+                    actor->y + r2 * (1 << 10),
+                    actor->z + r1 * (1 << 10), HERETIC_MT_PUFFY);
     }
 }
 
@@ -595,8 +595,8 @@ void A_DripBlood(mobj_t * actor)
     r1 = P_SubRandom();
     r2 = P_SubRandom();
 
-    mo = P_SpawnMobj(actor->x + (r2 << 11),
-                     actor->y + (r1 << 11), actor->z,
+    mo = P_SpawnMobj(actor->x + r2 * (1 << 11),
+                     actor->y + r1 * (1 << 11), actor->z,
                      HERETIC_MT_BLOOD);
     mo->momx = P_SubRandom() * (1 << 10);
     mo->momy = P_SubRandom() * (1 << 10);
@@ -1207,8 +1207,8 @@ void A_MntrFloorFire(mobj_t * actor)
     r2 = P_SubRandom();
 
     actor->z = actor->floorz;
-    mo = P_SpawnMobj(actor->x + (r2 << 10),
-                     actor->y + (r1 << 10), ONFLOORZ,
+    mo = P_SpawnMobj(actor->x + r2 * (1 << 10),
+                     actor->y + r1 * (1 << 10), ONFLOORZ,
                      g_mntr_fire);
     P_SetTarget(&mo->target, actor->target);
     mo->momx = 1;               // Force block checking

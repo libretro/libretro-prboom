@@ -61,7 +61,7 @@ static INLINE int D_abs(int x)
 {
   int _t = (x),_s;
   _s = _t >> (8*sizeof _t-1);
-  return (_t^_s)-_s;
+  return WRAP_SUB(_t^_s, _s); /* the smallest stays as it is */
 }
 
 /*

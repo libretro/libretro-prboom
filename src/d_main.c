@@ -1988,6 +1988,7 @@ bool D_DoomMainSetup(void)
    * table and define some of these editor numbers natively. */
   if (!hexen && !heretic)
     U_RegisterZDoomUtilityThings();
+  U_DecorateTablesMade();
 
   /* ZDoom LOADACS: register the global ACS libraries named by a root
    * LOADACS lump so they are loaded for every map (alongside the map's own

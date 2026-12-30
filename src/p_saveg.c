@@ -37,6 +37,8 @@
 #include "p_spec.h"
 #include "p_tick.h"
 #include "p_saveg.h"
+#include "info.h"
+#include "dsda_hacked.h"
 #include "p_setup.h"
 #include "p_user.h"
 #include "p_map.h"
@@ -131,6 +133,73 @@ void P_ArchivePlayers (void)
       }
 }
 
+/* A savegame of other tables than there are now, made by another build from
+ * the same wad (U_DecorateTables).  The numbers in it past the wad's own mean
+ * something else: the weapon is brought to its ready state, a thing of the map
+ * is what its editor number says, and what is in such a state starts again. */
+static dbool other_tables;
+
+void P_SetOtherTables(dbool other)
+{
+  other_tables = other;
+}
+
+static dbool P_StateIsLost(uintptr_t state)
+{
+  int first_state, first_type;
+
+  if (state >= (uintptr_t)num_states)
+    return TRUE;
+  U_DecorateTables(&first_state, &first_type);
+  return other_tables && state >= (uintptr_t)first_state;
+}
+
+static void P_MendPsprites(player_t *player)
+{
+  pspdef_t *psp = player->psprites;
+  int j;
+
+  if ((unsigned)player->readyweapon >= NUMWEAPONS)
+    player->readyweapon = WP_PISTOL;
+  for (j = 0; j < NUMPSPRITES; j++, psp++)
+    if (P_StateIsLost((uintptr_t)psp->state))
+    {
+      const int to = j == ps_weapon ? weaponinfo[player->readyweapon].readystate : 0;
+      psp->state = (state_t *)(uintptr_t)to;
+      psp->tics  = 1;
+      psp->sx    = FRACUNIT;
+      psp->sy    = 32 * FRACUNIT;
+    }
+}
+
+/* its state is a number still */
+static void P_MendThing(mobj_t *mobj)
+{
+  int first_state, first_type, to;
+
+  U_DecorateTables(&first_state, &first_type);
+  if (other_tables && (int)mobj->type >= first_type && mobj->spawnpoint.type
+      && (to = P_TypeOfMapThing(mobj->spawnpoint.type)) >= 0)
+  {
+    mobj->type = (mobjtype_t)to;
+    if (mobj->health > 0)
+      mobj->flags |= mobjinfo[to].flags & MF_SOLID;
+  }
+  if ((unsigned)mobj->type >= (unsigned)num_mobj_types)
+    mobj->type = MT_PUFF;
+  if (P_StateIsLost((uintptr_t)mobj->state))
+  {
+    const mobjinfo_t *info = &mobjinfo[mobj->type];
+    to = mobj->health <= 0 && info->deathstate ? info->deathstate : info->spawnstate;
+    if ((unsigned)to >= (unsigned)num_states)
+      to = S_NULL;
+    mobj->state  = (state_t *)(uintptr_t)to;
+    mobj->tics   = states[to].tics;
+    mobj->sprite = states[to].sprite;
+    mobj->frame  = states[to].frame;
+  }
+}
+
 //
 // P_UnArchivePlayers
 //
@@ -158,6 +227,8 @@ void P_UnArchivePlayers (void)
         players[i].rain2 = NULL;
         players[i].poisoner = NULL;
 
+        if (!raven)
+          P_MendPsprites(&players[i]);
         for (j=0 ; j<NUMPSPRITES ; j++)
           if (players[i]. psprites[j].state)
             players[i]. psprites[j].state =
@@ -754,6 +825,8 @@ void P_UnArchiveThinkers (void)
         memset ((char *)mobj + copied, 0, sizeof(mobj_t) - copied);
       }
       }
+      if (!raven)
+        P_MendThing(mobj);
       mobj->state = states + (uintptr_t) mobj->state;
 
       if (mobj->player)

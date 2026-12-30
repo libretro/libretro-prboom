@@ -24,6 +24,8 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include <encodings/crc32.h>
+
 #include "doomtype.h"
 #include "doomstat.h"
 #include "doomdef.h"
@@ -2012,11 +2014,18 @@ static void inherit_from_parents(void)
       inherit_one(actors[i]);
 }
 
+/* Where the states and types made here begin, and what tells one set of them
+ * from another: a savegame has numbers of both. */
+static int      made_state, made_type;
+static uint32_t made_id;
+
 static void parse_decorate(void)
 {
   int lump;
 
   parsed = 1;
+  made_state = num_states;
+  made_type  = num_mobj_types;
   num_decorate_sounds = 0;
   lump = (W_CheckNumForName)("DECORATE", ns_global);
   if (lump < 0)
@@ -4220,6 +4229,45 @@ void U_RegisterDecorateMonsters(void)
             n);
 }
 
+uint32_t U_DecorateTables(int *first_state, int *first_type)
+{
+  *first_state = made_state;
+  *first_type  = made_type;
+  return made_id;
+}
+
+void U_DecorateTablesMade(void)
+{
+  int i;
+
+  made_id = 0;
+  if (!parsed || !num_actors)
+    return;
+  for (i = 0; i < NUMWEAPONS; i++)
+  {
+    int32_t of[5];
+    of[0] = weaponinfo[i].upstate;
+    of[1] = weaponinfo[i].downstate;
+    of[2] = weaponinfo[i].readystate;
+    of[3] = weaponinfo[i].atkstate;
+    of[4] = weaponinfo[i].flashstate;
+    made_id = encoding_crc32(made_id, (const uint8_t *)of, sizeof(of));
+  }
+  for (i = made_type; i < num_mobj_types; i++)
+    if (mobjinfo[i].actorname)
+    {
+      int32_t of[3];
+      of[0] = i;
+      of[1] = mobjinfo[i].spawnstate;
+      of[2] = mobjinfo[i].deathstate;
+      made_id = encoding_crc32(made_id, (const uint8_t *)of, sizeof(of));
+      made_id = encoding_crc32(made_id, (const uint8_t *)mobjinfo[i].actorname,
+                               strlen(mobjinfo[i].actorname));
+    }
+  if (!made_id)
+    made_id = 1;
+}
+
 /* The replacement mobjtype for a stock editor number, or -1. */
 int U_DecorateReplacementType(int doomednum)
 {
@@ -4804,5 +4852,6 @@ void U_FreeDecorate(void)
   decorate_bluepuff_type   = -1;
   decorate_puff_override   = -1;
 
-  parsed = 0;
+  made_id = 0;
+  parsed  = 0;
 }

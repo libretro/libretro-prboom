@@ -2251,6 +2251,16 @@ mobj_t *P_FindMobjFromTID(short tid, int *searchPosition)
   return NULL;
 }
 
+/* What an editor number is a thing of here, or -1. */
+int P_TypeOfMapThing(int doomednum)
+{
+  int i = U_DecorateReplacementType(doomednum);
+
+  if (i < 0)
+    i = P_FindDoomedNum(doomednum);
+  return i >= num_mobj_types ? -1 : i;
+}
+
 //
 // P_SpawnMapThing
 // The fields of the mapthing should

@@ -506,6 +506,10 @@ ever edited in this core.
 - **Where a wad has an MBF21 DEHACKED lump as well, its weapons and
   monsters are that one's** (`decorate_yields`): DECORATE is there for
   ZDoom, and what is made of it here is only near it.
+- **A savegame says which tables it is of** (`U_DecorateTables`, after the
+  wads' names). The states and types made here are numbers past the wad's
+  own, and another build may make others: such a savegame is mended as it is
+  read (`P_MendPsprites`, `P_MendThing`), and no number in one is trusted.
 - **No states a mod writes may stop the game.** A weapon's block always goes
   somewhere (`weapon_goes_to`), and states that go round in no time end the
   tic (`PSPR_STEPS`, and the cycle check in `P_SetMobjState`). So with

@@ -63,6 +63,11 @@ void U_RegisterDecorateMonsters(void);
 void U_RegisterDecorateSexActors(void);
 int  U_DecorateReplacementType(int doomednum);
 
+/* What tells these tables from others, 0 where there are none: once all is
+ * registered (Made), and with the first state and type that are of them. */
+void     U_DecorateTablesMade(void);
+uint32_t U_DecorateTables(int *first_state, int *first_type);
+
 /* ZDoom editor-only map things (particle fountains, interpolation points,
  * camera/view stacks, editor cameras): skip without a warning. */
 dbool U_IsInertZDoomThing(int doomednum);

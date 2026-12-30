@@ -86,6 +86,7 @@
 #include "d_deh.h"              // Ty 3/27/98 deh declarations
 #include "p_inter.h"
 #include "g_game.h"
+#include "u_decorate.h"
 #include "dsda_hacked.h"
 #include "lprintf.h"
 #include "i_main.h"
@@ -2048,6 +2049,8 @@ extern dbool   setsizeneeded;
 
 //CPhipps - savename variable redundant
 
+#define SAVE_TABLES_MARK '\001'
+
 /* killough 12/98:
  * This function returns a signature for the current wad.
  * It is used to distinguish between wads, for the purposes
@@ -2255,6 +2258,13 @@ static int G_DoLoadGameFromSaveBuffer(int length)
     save_p += sizeof checksum;
    }
 
+  /* the names of the wads, and what DECORATE's tables were */
+  {
+    int first_state, first_type;
+    const uint32_t is  = U_DecorateTables(&first_state, &first_type);
+    const char    *was = strrchr((const char*)save_p, SAVE_TABLES_MARK);
+    P_SetOtherTables(is && (!was || strtoul(was + 1, NULL, 16) != is));
+  }
   save_p += strlen((const char*)save_p)+1;
 
   compatibility_level = (savegame_compatibility >= prboom_4_compatibility) ? *save_p : savegame_compatibility;
@@ -2599,6 +2609,14 @@ static int G_DoSaveGameToSaveBuffer(void) {
         save_p += strlen((const char*)save_p);
         *save_p++ = '\n';
       }
+    /* it is in with them for the builds that know nothing of it */
+    {
+      int first_state, first_type;
+      const uint32_t is = U_DecorateTables(&first_state, &first_type);
+      CheckSaveGame(16);
+      if (is)
+        save_p += sprintf((char*)save_p, "%c%08x", SAVE_TABLES_MARK, (unsigned)is);
+    }
     *save_p++ = 0;
   }
 

@@ -26,7 +26,7 @@ check: all
 	./decorate_weapon_test $(CORE) $(IWAD)
 
 clean:
-	rm -f decorate_weapon_test decorate_weapon.wad decorate_weapon.m3u
+	rm -f decorate_weapon_test decorate_weapon.wad decorate_weapon.m3u decorate_weapon.state
 	rm -rf decorate_weapon
 
 .PHONY: all check clean

@@ -34,6 +34,8 @@
 #ifndef __P_SAVEG__
 #define __P_SAVEG__
 
+#include "doomtype.h"
+
 #include <stddef.h>
 #include <stdint.h>
 
@@ -41,6 +43,9 @@
  * These are the load / save game routines. */
 void P_ArchivePlayers(void);
 void P_UnArchivePlayers(void);
+/* Whether the states and types in what is loaded are of other tables than
+ * those there are now; to be set before the players are read. */
+void P_SetOtherTables(dbool other);
 void P_ArchiveWorld(void);
 void P_UnArchiveWorld(void);
 void P_ArchiveThinkers(void);

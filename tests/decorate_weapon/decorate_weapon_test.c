@@ -9,9 +9,12 @@
  *   pistol   a pistol with other pictures, and a flash that ends "LightDone"
  *   mbf21    that pistol, in a wad that has a DEHACKED lump for MBF21 too
  *
+ *   older    the same, with a state loaded that the one before it saved: as a
+ *            build that made other weapons of the wad would have
+ *
  * None may hang.  The gun has to look after the shot as before it, and not
  * during it; the pistol unlike the stock one; and with the DEHACKED lump the
- * weapon is what that says, here the stock one. */
+ * weapon is what that says, here the stock one, in that state too. */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -29,9 +32,10 @@
 #define BEFORE     (FIRE_AT - 2)
 #define DURING     (FIRE_AT + 14)
 #define AFTER      (FRAMES - 2)
+#define STATE_AT   400
 #define TOO_LONG   100          /* seconds, for a session of three or so */
 
-enum { STOCK, FIST, ROUND, PISTOL, MBF21, SESSIONS };
+enum { STOCK, FIST, ROUND, PISTOL, MBF21, OLDER, SESSIONS };
 
 static int      mode;
 static int      frame_no;
@@ -172,7 +176,7 @@ static int write_map(const char *path, int s)
    FILE *f;
    const char *decorate = s == FIST ? fist : s == ROUND ? round_
                         : s == STOCK ? "" : pistol;
-   const int lumps = s == STOCK ? LUMPS - 2 : s == MBF21 ? LUMPS : LUMPS - 1;
+   const int lumps = s == STOCK ? LUMPS - 2 : s >= MBF21 ? LUMPS : LUMPS - 1;
 
    put16(things, 160); put16(things + 2, 96);
    put16(things + 4, 90); put16(things + 6, 1); put16(things + 8, 7);
@@ -274,6 +278,9 @@ static int run_session(const char *core, const char *path, int fd)
    void (*retro_init)(void);
    void (*retro_deinit)(void);
    void (*retro_run)(void);
+   size_t (*retro_serialize_size)(void);
+   bool (*retro_serialize)(void*, size_t);
+   bool (*retro_unserialize)(const void*, size_t);
    bool (*retro_load_game)(const struct retro_game_info*);
    void (*retro_unload_game)(void);
    void (*retro_set_controller_port_device)(unsigned, unsigned);
@@ -289,6 +296,9 @@ static int run_session(const char *core, const char *path, int fd)
    SYM(h, retro_init);
    SYM(h, retro_deinit);
    SYM(h, retro_run);
+   SYM(h, retro_serialize_size);
+   SYM(h, retro_serialize);
+   SYM(h, retro_unserialize);
    SYM(h, retro_load_game);
    SYM(h, retro_unload_game);
    SYM(h, retro_set_controller_port_device);
@@ -315,7 +325,31 @@ static int run_session(const char *core, const char *path, int fd)
    }
    retro_set_controller_port_device(0, RETRO_DEVICE_KEYBOARD);
    for (frame_no = 0; frame_no < FRAMES; frame_no++)
+   {
+      if (frame_no == STATE_AT && (mode == PISTOL || mode == OLDER))
+      {
+         const size_t size = retro_serialize_size();
+         void *state = malloc(size);
+         FILE *f = fopen("decorate_weapon.state", mode == PISTOL ? "wb" : "rb");
+         int ok = f && state;
+         if (ok && mode == PISTOL)
+            ok = retro_serialize(state, size) && fwrite(state, 1, size, f) == size;
+         else if (ok)
+         {
+            const size_t got = fread(state, 1, size, f);
+            ok = got && retro_unserialize(state, got);
+         }
+         if (f)
+            fclose(f);
+         free(state);
+         if (!ok)
+         {
+            fprintf(stderr, "no state\n");
+            return 2;
+         }
+      }
       retro_run();
+   }
    retro_unload_game();
    retro_deinit();
    if (write(fd, out, sizeof(out)) != (ssize_t)sizeof(out))
@@ -325,7 +359,7 @@ static int run_session(const char *core, const char *path, int fd)
 
 int main(int argc, char **argv)
 {
-   static const char *const what[SESSIONS] = { "stock", "fist", "round", "pistol", "mbf21" };
+   static const char *const what[SESSIONS] = { "stock", "fist", "round", "pistol", "mbf21", "older" };
    uint32_t got[SESSIONS][3];
    char cwd[PATH_MAX], iwad[PATH_MAX], m3u[PATH_MAX + 32];
    FILE *f;
@@ -402,6 +436,11 @@ int main(int argc, char **argv)
    if (memcmp(got[MBF21], got[STOCK], sizeof(got[STOCK])))
    {
       printf("FAIL: DECORATE has a weapon that DEHACKED is to have\n");
+      return 1;
+   }
+   if (memcmp(got[OLDER], got[STOCK], sizeof(got[STOCK])))
+   {
+      printf("FAIL: the weapon is lost in a state of other weapons\n");
       return 1;
    }
    printf("decorate_weapon: they fire, and are ready again\n");

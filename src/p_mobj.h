@@ -585,6 +585,7 @@ int      P_FaceMobj(mobj_t *source, mobj_t *target, angle_t *delta);
 mobj_t  *P_RoughTargetSearch(mobj_t *mo, angle_t fov, int distance);
 dbool   P_IsDoomnumAllowed(int doomnum);
 void    P_SpawnMapThing (const mapthing_t*  mthing);
+int     P_TypeOfMapThing(int doomednum);
 void    P_SpawnPlayer(int n, const mapthing_t *mthing);
 void    P_CheckMissileSpawn(mobj_t*);  // killough 8/2/98
 void    P_ExplodeMissile(mobj_t*);    // killough

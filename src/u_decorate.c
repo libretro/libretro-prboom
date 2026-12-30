@@ -166,8 +166,9 @@ typedef struct
   char activesound[32];
 
   /* DECORATE weapon (": <Base>" / "replaces <Base>" rooted in a known
-   * weapon slot).  Each of the five engine weapon states is captured as a
-   * frame sequence with per-frame weapon actions; the registrar builds the
+   * weapon slot).  Each of the five engine weapon states, and the blocks
+   * under labels of its own that those go on to, is captured as a frame
+   * sequence with per-frame weapon actions; the registrar builds the
    * chains and repoints weaponinfo[slot].  wpn_slot < 0 => not a weapon. */
   int  wpn_slot;                /* weapontype_t of the replaced weapon     */
 #define WST_READY  0
@@ -176,15 +177,24 @@ typedef struct
 #define WST_FIRE   3
 #define WST_FLASH  4
 #define WST_COUNT  5
+#define WST_ROOM   16           /* with the labels of its own */
+/* where a block goes that is not one of the weapon's */
+#define WDST_NONE      -1
+#define WDST_LIGHTDONE -2
 #define MAX_WSTATE_FRAMES 24
-  struct {
+  struct decorate_wblock_s {
     struct { char spr[5]; short frame; short tics; short act; short snd; }
          fr[MAX_WSTATE_FRAMES];
+    char name[24];
     int  len;
-    int  loops;                 /* terminator: 1 loop, 0 stop/goto         */
+    int  loops;                 /* terminator: 1 loop, 2 wait, 0 stop/goto */
     int  present;
-    int  goto_dst;              /* WST_* the block's "goto" targets, or -1  */
-  } wst[WST_COUNT];
+    int  goto_dst;              /* the block it goes to, or WDST_*         */
+    int  goto_off;              /* and how many frames into it             */
+    int  inherited;             /* "goto Super::": the replaced weapon's   */
+  } *wst;                       /* WST_ROOM of them, for a weapon          */
+  int  wst_falls;               /* the block that runs into the next one,
+                                 * + 1                                     */
 
   /* DECORATE user variables this actor declares ("var int name;" or
    * "var int name[N];").  Each maps a name to a base slot and length in the
@@ -237,6 +247,7 @@ static void decorate_free_actor(decorate_actor_t *a)
   free(a->seq);
   free(a->seqop);
   free(a->seqflow);
+  free(a->wst);
   free(a);
 }
 
@@ -924,6 +935,9 @@ enum {
   WA_LOWER,            /* A_Lower */
   WA_GUNFLASH,         /* A_GunFlash */
   WA_REFIRE,           /* A_ReFire */
+  WA_LIGHT0,           /* A_Light0 to A_Light2 */
+  WA_LIGHT1,
+  WA_LIGHT2,
   WA_BASEFIRE,         /* delegate to the replaced weapon's native attack */
   WA_PLAYSOUND         /* A_PlaySound("name") -> play on the player via a
                         * weapon-safe codepointer (the sfx id rides in a side
@@ -1014,9 +1028,8 @@ static const char *skip_space(const char *p, const char *end);
 static const char *read_word(const char *p, const char *end,
                              char *out, size_t outsz);
 
-/* Identify a weapon-state label.  Returns the WST_* index or -1.  ZDoom
- * weapons name many states; only the five the engine's weaponinfo can hold
- * are captured, plus the common aliases. */
+/* Identify a weapon-state label.  Returns the WST_* index or -1.  These are
+ * the five the engine's weaponinfo can hold, plus the common aliases. */
 static int weapon_state_label(const char *w)
 {
   if (!strcasecmp(w, "Ready"))                            return WST_READY;
@@ -1039,6 +1052,9 @@ static int weapon_action_of(const char *fn)
   if (!strcasecmp(fn, "A_GunFlash"))     return WA_GUNFLASH;
   if (!strcasecmp(fn, "A_ReFire") ||
       !strcasecmp(fn, "A_Refire"))       return WA_REFIRE;
+  if (!strcasecmp(fn, "A_Light0"))       return WA_LIGHT0;
+  if (!strcasecmp(fn, "A_Light1"))       return WA_LIGHT1;
+  if (!strcasecmp(fn, "A_Light2"))       return WA_LIGHT2;
   if (!strncasecmp(fn, "A_Fire", 6) ||
       !strcasecmp(fn, "A_Saw") ||
       !strcasecmp(fn, "A_Punch") ||
@@ -1052,6 +1068,29 @@ static int weapon_action_of(const char *fn)
   if (!strcasecmp(fn, "A_PlaySound") ||
       !strcasecmp(fn, "A_StartSound")) return WA_PLAYSOUND;
   return WA_NONE;
+}
+
+/* The block of a weapon that a label names, one of its own too, or -1. */
+static int weapon_block(decorate_actor_t *a, const char *w)
+{
+  int i = weapon_state_label(w);
+  if (i >= 0)
+    return i;
+  for (i = WST_COUNT; i < WST_ROOM; i++)
+  {
+    if (!a->wst[i].name[0])
+    {
+      size_t len = strlen(w);
+      if (len >= sizeof(a->wst[i].name))
+        len = sizeof(a->wst[i].name) - 1;
+      memcpy(a->wst[i].name, w, len);
+      a->wst[i].name[len] = 0;
+      return i;
+    }
+    if (!strncasecmp(a->wst[i].name, w, sizeof(a->wst[i].name) - 1))
+      return i;
+  }
+  return -1;
 }
 
 /* Capture the frames of one weapon-state block into a->wst[idx].  p points
@@ -1069,7 +1108,12 @@ static const char *parse_weapon_state_block(decorate_actor_t *a, int idx,
   a->wst[idx].present = 1;
   a->wst[idx].len     = 0;
   a->wst[idx].loops   = 0;
-  a->wst[idx].goto_dst = -1;
+  a->wst[idx].goto_dst = WDST_NONE;
+  a->wst[idx].goto_off = 0;
+  a->wst[idx].inherited = 0;
+  if (a->wst_falls && a->wst_falls - 1 != idx)
+    a->wst[a->wst_falls - 1].goto_dst = idx;
+  a->wst_falls = 0;
 
   while (p < end)
   {
@@ -1099,23 +1143,36 @@ static const char *parse_weapon_state_block(decorate_actor_t *a, int idx,
     if (p < end && *p == ':')
     {
       p = save;
+      a->wst_falls = idx + 1;
       break;
     }
     /* block terminators */
-    if (!strcasecmp(spr, "loop") || !strcasecmp(spr, "wait"))
+    if (!strcasecmp(spr, "loop"))
     { a->wst[idx].loops = 1; break; }
+    if (!strcasecmp(spr, "wait"))
+    { a->wst[idx].loops = 2; break; }
     if (!strcasecmp(spr, "stop") || !strcasecmp(spr, "fail"))
     { a->wst[idx].loops = 0; break; }
     if (!strcasecmp(spr, "goto"))
     {
-      /* "goto Label": record which of our captured states it targets so the
-       * registrar can thread the terminal nextstate there (commonly Ready).
-       * A goto to a state we do not model leaves goto_dst -1 -> freeze. */
-      char dst[MAX_NAME];
+      /* "goto [Super::]Label[+n]": record which block it targets so the
+       * registrar can thread the terminal nextstate there (commonly Ready). */
+      char dst[MAX_NAME], *plus;
       a->wst[idx].loops = 0;
       p = skip_space(p, end);
       p = read_word(p, end, dst, sizeof(dst));
-      a->wst[idx].goto_dst = weapon_state_label(dst);
+      if (p + 1 < end && p[0] == ':' && p[1] == ':')
+      {
+        a->wst[idx].inherited = 1;
+        p = read_word(p + 2, end, dst, sizeof(dst));
+      }
+      if ((plus = strchr(dst, '+')))
+      {
+        a->wst[idx].goto_off = atoi(plus + 1);
+        *plus = 0;
+      }
+      a->wst[idx].goto_dst = !strcasecmp(dst, "LightDone") ? WDST_LIGHTDONE
+                                                 : weapon_block(a, dst);
       break;
     }
 
@@ -1220,7 +1277,7 @@ static const char *parse_weapon_state_block(decorate_actor_t *a, int idx,
       if (t < 0) t = 0;
       if (t > 32767) t = 32767;
 
-      /* one entry per frame letter; the action fires on the first */
+      /* one entry per frame letter, and the action on each */
       for (fi = 0, fr_ptr = fr; fr_ptr[fi]; fi++)
       {
         short fval;
@@ -1236,8 +1293,8 @@ static const char *parse_weapon_state_block(decorate_actor_t *a, int idx,
           memcpy(a->wst[idx].fr[k].spr, use_spr, 5);
           a->wst[idx].fr[k].frame = (short)(fval | bright);
           a->wst[idx].fr[k].tics  = (short)t;
-          a->wst[idx].fr[k].act   = (short)((fi == 0) ? act : WA_NONE);
-          a->wst[idx].fr[k].snd   = (short)((fi == 0) ? snd : -1);
+          a->wst[idx].fr[k].act   = (short)act;
+          a->wst[idx].fr[k].snd   = snd;
           prev_frame = fval;
           memcpy(prev_spr, use_spr, 5);
         }
@@ -1569,6 +1626,9 @@ static void parse_header(const char *p, const char *end)
     a->wpn_slot = weapon_base_slot(a->replaces);
   if (a->wpn_slot < 0 && a->parent[0])
     a->wpn_slot = weapon_base_slot(a->parent);
+  if (a->wpn_slot >= 0
+      && !(a->wst = calloc(WST_ROOM, sizeof(*a->wst))))
+    a->wpn_slot = -1;
 
   actors[num_actors++] = a;
 }
@@ -2134,7 +2194,7 @@ static void parse_body(decorate_actor_t *a, const char *p, const char *end)
        * wired into weaponinfo at registration */
       if (a->wpn_slot >= 0)
       {
-        int wi = weapon_state_label(word);
+        int wi = in_spawn ? -1 : weapon_block(a, word);
         if (wi >= 0)
         {
           p = parse_weapon_state_block(a, wi, p, end);
@@ -3397,6 +3457,7 @@ int U_SoundRandomId(int id)
 }
 
 static int decorate_sprite_index(const char *name, int *sp_next);
+static dbool decorate_yields(void);
 
 /* Resolve a DECORATE class name to a registered mobjtype via its actorname,
  * or -1.  Used to wire A_SpawnItemEx targets to the type they spawn. */
@@ -4133,6 +4194,8 @@ void U_RegisterDecorateMonsters(void)
     parse_decorate();
 
   num_decorate_repls = 0;
+  if (decorate_yields())
+    return;
   for (i = 0; i < num_actors; i++)
   {
     decorate_actor_t *a = actors[i];
@@ -4256,9 +4319,11 @@ void U_RegisterDecorateSexActors(void)
   int i, s, sp_next = num_sprites, n = 0;
   int st_cursor = num_states;
   int mt_cursor = num_mobj_types;
+  dbool yields;
 
   if (!parsed)
     parse_decorate();
+  yields = decorate_yields();
 
   /* First register any class named by an A_SpawnItemEx frame that is not
    * already a registered type (e.g. PrettyHeart), so the spawn action can
@@ -4294,6 +4359,8 @@ void U_RegisterDecorateSexActors(void)
     decorate_actor_t *a = actors[i];
     if (a->seq_len <= 0)
       continue;
+    if (yields)
+      break;
     if (a->replaces[0] && !strcasecmp(a->replaces, "BulletPuff"))
     {
       int mt = register_spawnonly_actor(a, &st_cursor, &mt_cursor, &sp_next);
@@ -4318,6 +4385,8 @@ void U_RegisterDecorateSexActors(void)
   for (i = 0; i < num_actors; i++)
   {
     decorate_actor_t *a = actors[i];
+    if (yields)
+      break;
     if (a->seq_len <= 0 || !a->replaces[0] ||
         strcasecmp(a->replaces, "BFGBall"))
       continue;
@@ -4428,7 +4497,8 @@ static int build_weapon_chain(decorate_actor_t *a, int wi, int slot,
     st->sprite    = spr;
     st->frame     = a->wst[wi].fr[f].frame;
     st->tics      = a->wst[wi].fr[f].tics;
-    st->nextstate = last ? (a->wst[wi].loops ? first : cur) : cur + 1;
+    st->nextstate = last && a->wst[wi].loops == 1 ? first
+                  : last ? cur : cur + 1;
     st->misc1 = st->misc2 = 0;
     st->action.arg0 = (arg0_t)NULL;
 
@@ -4439,6 +4509,9 @@ static int build_weapon_chain(decorate_actor_t *a, int wi, int slot,
       case WA_LOWER:    st->action.arg0 = (arg0_t)A_Lower;       break;
       case WA_GUNFLASH: st->action.arg0 = (arg0_t)A_GunFlash;    break;
       case WA_REFIRE:   st->action.arg0 = (arg0_t)A_ReFire;      break;
+      case WA_LIGHT0:   st->action.arg0 = (arg0_t)A_Light0;      break;
+      case WA_LIGHT1:   st->action.arg0 = (arg0_t)A_Light1;      break;
+      case WA_LIGHT2:   st->action.arg0 = (arg0_t)A_Light2;      break;
       case WA_BASEFIRE:
         /* a weapon that named the blue laser puff uses the blue-puff wrapper
          * (which also squelches the stock sound); one that supplies its own
@@ -4473,6 +4546,78 @@ static int build_weapon_chain(decorate_actor_t *a, int wi, int slot,
   return first;
 }
 
+/* The state a weapon's block goes to: one of its own, or the replaced
+ * weapon's where it has no such block (a custom Fire that ends "goto Ready"
+ * and inherits the Ready).  Always one to go on from: what ends with "stop",
+ * or goes where nothing is known of, goes back to being ready, and a flash
+ * ends. */
+static int weapon_goes_to(const decorate_actor_t *a, int slot, int wi,
+                          const int *first_of)
+{
+  int from = wi, hops, dst, off, inherited;
+
+  for (hops = 0; hops < WST_ROOM; hops++)
+  {
+    dst       = a->wst[from].goto_dst;
+    off       = a->wst[from].goto_off;
+    inherited = a->wst[from].inherited;
+    if (dst == WDST_LIGHTDONE)
+      return S_LIGHTDONE;
+    if (dst < 0)
+      break;
+    if (!inherited && first_of[dst] >= 0)
+      return first_of[dst] + (off > 0 && off < a->wst[dst].len ? off : 0);
+    if (inherited || !a->wst[dst].present)
+      switch (dst)
+      {
+        case WST_READY:  return weaponinfo[slot].readystate;
+        case WST_SELECT: return weaponinfo[slot].upstate;
+        case WST_DESEL:  return weaponinfo[slot].downstate;
+        case WST_FIRE:   return weaponinfo[slot].atkstate;
+        case WST_FLASH:  return weaponinfo[slot].flashstate;
+        default: break;
+      }
+    /* a label with no frames before the next */
+    if (inherited || !a->wst[dst].present || a->wst[dst].loops)
+      break;
+    from = dst;
+  }
+  if (wi == WST_FLASH)
+    return S_NULL;
+  return first_of[WST_READY] >= 0 ? first_of[WST_READY]
+                                  : (int)weaponinfo[slot].readystate;
+}
+
+/* Whether the wad of the DECORATE lump says the same in a DEHACKED lump in
+ * terms this engine has all of ("Doom version = 2021", which is MBF21's).
+ * The weapons and monsters are then that one's: it is what the wad was made
+ * and its demos were recorded with, and what is made of DECORATE is only
+ * near it. */
+static dbool decorate_yields(void)
+{
+  static const char key[] = "doom version";
+  int lump = (W_CheckNumForName)("DECORATE", ns_global), p = -1;
+
+  if (lump < 0)
+    return FALSE;
+  while ((p = W_ListNumFromName("DEHACKED", p)) >= 0)
+  {
+    const char *t, *end;
+    if (lumpinfo[p].wadfile != lumpinfo[lump].wadfile)
+      continue;
+    t   = (const char *)W_CacheLumpNum(p);
+    end = t + W_LumpLength(p);
+    for (; end - t > (int)sizeof(key); t++)
+      if (!strncasecmp(t, key, sizeof(key) - 1))
+        break;
+    for (t += sizeof(key) - 1; t < end && (*t == ' ' || *t == '\t' || *t == '='); t++)
+      ;
+    if (end - t >= 4 && !strncmp(t, "2021", 4))
+      return TRUE;
+  }
+  return FALSE;
+}
+
 void U_RegisterDecorateWeapons(void)
 {
   int i, nweap = 0;
@@ -4482,13 +4627,15 @@ void U_RegisterDecorateWeapons(void)
 
   if (!parsed)
     parse_decorate();
+  if (decorate_yields())
+    return;
 
   for (i = 0; i < num_actors; i++)
   {
     decorate_actor_t *a = actors[i];
     int slot = a->wpn_slot;
     int ready, up, down, atk, flash;
-    int first_of[WST_COUNT];
+    int first_of[WST_ROOM];
     int wi;
 
     if (slot < 0 || slot >= NUMWEAPONS)
@@ -4498,51 +4645,24 @@ void U_RegisterDecorateWeapons(void)
     if (!a->wst[WST_READY].present && !a->wst[WST_FIRE].present)
       continue;
 
-    ready = build_weapon_chain(a, WST_READY,  slot, &st_cursor, &sp_next);
-    up    = build_weapon_chain(a, WST_SELECT, slot, &st_cursor, &sp_next);
-    down  = build_weapon_chain(a, WST_DESEL,  slot, &st_cursor, &sp_next);
-    atk   = build_weapon_chain(a, WST_FIRE,   slot, &st_cursor, &sp_next);
-    flash = build_weapon_chain(a, WST_FLASH,  slot, &st_cursor, &sp_next);
-
-    first_of[WST_READY]  = ready;
-    first_of[WST_SELECT] = up;
-    first_of[WST_DESEL]  = down;
-    first_of[WST_FIRE]   = atk;
-    first_of[WST_FLASH]  = flash;
-
-    /* thread each block's "goto Label" terminator to the first state of the
-     * target chain (e.g. a Fire block ending "goto Ready" must return to the
-     * ready loop, or the weapon would freeze after one shot).  When the actor
-     * did not provide the target block itself (a common case: a custom Fire
-     * state that ends "goto Ready" while inheriting the stock Ready state), the
-     * built chain has no first state for it, so fall back to the base weapon's
-     * inherited state for that label.  Without this the terminal state keeps
-     * its self-loop and the weapon freezes after one shot. */
+    for (wi = 0; wi < WST_ROOM; wi++)
+      first_of[wi] = build_weapon_chain(a, wi, slot, &st_cursor, &sp_next);
+    /* thread each block's end to where it goes (e.g. a Fire block ending
+     * "goto Ready" must return to the ready loop, or the weapon would freeze
+     * after one shot) */
+    for (wi = 0; wi < WST_ROOM; wi++)
+      if (first_of[wi] >= 0 && !a->wst[wi].loops)
+        dsda_GetState(first_of[wi] + a->wst[wi].len - 1)->nextstate =
+          weapon_goes_to(a, slot, wi, first_of);
+    /* a label straight before another one is that one */
     for (wi = 0; wi < WST_COUNT; wi++)
-    {
-      int base = first_of[wi];
-      int dst;
-      if (base < 0 || !a->wst[wi].present || a->wst[wi].len <= 0)
-        continue;
-      if (a->wst[wi].goto_dst < 0)
-        continue;
-      dst = first_of[a->wst[wi].goto_dst];
-      if (dst < 0)
-      {
-        /* target block not built here -- use the base weapon's state */
-        switch (a->wst[wi].goto_dst)
-        {
-          case WST_READY:  dst = weaponinfo[slot].readystate;  break;
-          case WST_SELECT: dst = weaponinfo[slot].upstate;     break;
-          case WST_DESEL:  dst = weaponinfo[slot].downstate;   break;
-          case WST_FIRE:   dst = weaponinfo[slot].atkstate;    break;
-          case WST_FLASH:  dst = weaponinfo[slot].flashstate;  break;
-          default: break;
-        }
-      }
-      if (dst >= 0)
-        dsda_GetState(base + a->wst[wi].len - 1)->nextstate = dst;
-    }
+      if (first_of[wi] < 0 && a->wst[wi].present && a->wst[wi].goto_dst >= 0)
+        first_of[wi] = weapon_goes_to(a, slot, wi, first_of);
+    ready = first_of[WST_READY];
+    up    = first_of[WST_SELECT];
+    down  = first_of[WST_DESEL];
+    atk   = first_of[WST_FIRE];
+    flash = first_of[WST_FLASH];
 
     /* repoint only the states the DECORATE actually provided; leave the
      * base weapon's own state for any the actor omitted */

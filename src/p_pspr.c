@@ -92,9 +92,11 @@ static const int recoil_values[] = {    // phares
 // P_SetPsprite
 //
 
+#define PSPR_STEPS 4096         /* far more than any weapon has in a tic */
 static void P_SetPsprite(player_t *player, int position, statenum_t stnum)
 {
    pspdef_t *psp = &player->psprites[position];
+   int steps = 0;
 
    do
    {
@@ -146,6 +148,10 @@ static void P_SetPsprite(player_t *player, int position, statenum_t stnum)
             break;
       }
       stnum = psp->state->nextstate;
+      /* A mod's states may go round without a tic, for good.  Then the
+       * weapon does so once a tic, and the game goes on. */
+      if (!psp->tics && ++steps == PSPR_STEPS)
+         psp->tics = 1;
    }while (!psp->tics);     /* an initial state of 0 could cycle through */
 }
 

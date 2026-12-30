@@ -501,6 +501,15 @@ ever edited in this core.
   core has no implicit-declaration warning: GCC 14 makes it an error, and
   older compilers cut the returned pointer to an int.
 
+## DECORATE and DEHACKED (src/u_decorate.c)
+
+- **Where a wad has an MBF21 DEHACKED lump as well, its weapons and
+  monsters are that one's** (`decorate_yields`): DECORATE is there for
+  ZDoom, and what is made of it here is only near it.
+- **No states a mod writes may stop the game.** A weapon's block always goes
+  somewhere (`weapon_goes_to`), and states that go round in no time end the
+  tic (`PSPR_STEPS`, and the cycle check in `P_SetMobjState`).
+
 ## Discs and archives (src/w_disc.c)
 
 - **The IWAD off a CD image or out of an archive is a memory image** that
@@ -638,6 +647,8 @@ load a game need an IWAD: `IWAD=<path to freedoom1.wad>`.
   three players, one of whom starts again where another began.
 - `dead_click` - the left mouse button starting a dead player again on
   the RetroKeyboard/Mouse device, in a map the test writes.
+- `decorate_weapon` - weapons a DECORATE lump makes fire and are ready
+  again after, whatever their states do, in wads the test writes.
 - `run_state` - Always Run: gamepad and keyboard moving alike, the toggle
   kept as the menu's setting, and save states leaving it alone.
 - `hdr_negotiate`, `hdr_rolloff` - HDR negotiation and tone mapping.

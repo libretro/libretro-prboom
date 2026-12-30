@@ -222,8 +222,16 @@ and nothing of Doom.
   four columns at once where there is SSE2: change both ways alike. A
   part is put behind a line only where the line hides some of it
   (`hw_line_hides`): behind a low step it would be behind all else there.
+  Feet over a ledge that is hardly under the eye come only to before what
+  hides them (`hw_sprite_lip`), not to the view.
   See-through things on one spot are blended in the order the others are
   drawn over each other (`order`, not `dist`).
+- **Water with a sky for a ceiling in its control sector has a floor over
+  the view**, which software draws as far under it, and past the walls
+  (`hw_sunk`).
+- **A subsector is given another sector's planes by what it is open to**
+  (`sub_planes`). What is behind a wall, or where no polygon is, has no
+  part in that (`line_at`, `sub_is_at`).
 - **The near plane comes closer where the eye is at a floor or a ceiling**
   (`hw_set_near`); `HW_VIEW_NEAR` is the most it is, and the least a sprite
   is drawn at.

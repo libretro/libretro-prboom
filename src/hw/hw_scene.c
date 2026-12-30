@@ -2001,10 +2001,11 @@ static const sector_t *seg_front(const seg_t *seg)
 /* The sector whose planes end at a point on a line, seen from (ix, iy), or
  * -1 where no line ends any.  It is the one of the subsector the line's seg
  * is in, not the one beside it: a node builder may leave the seg in a
- * subsector of no width, and that one can be of another sector. */
+ * subsector of no width, and that one can be of another sector.  -2 is the
+ * back of a wall: what is there has no part in the room in front of it. */
 static int line_at(float x, float y, float ix, float iy)
 {
-   int bx, by, near_id = -1, side, k, seen[4];
+   int bx, by, near_id = -1, shut = 0, side, k, seen[4];
    float best = 4.0f;
    /* a line this far off is farther than that however it rounds */
    const float lo_x = x - 4.0f, hi_x = x + 4.0f, lo_y = y - 4.0f, hi_y = y + 4.0f;
@@ -2047,6 +2048,8 @@ static int line_at(float x, float y, float ix, float iy)
             continue;
          /* the piece of it that is there, on the side asked from */
          inside = (ix - HW_F(l->v1->x)) * dy - (iy - HW_F(l->v1->y)) * dx > 0.0f;
+         if (!l->backsector && !inside && t > 0.0f && t < 1.0f)
+            shut = 1;
          for (k = line_first[*list]; k < line_first[*list + 1]; k++)
          {
             const seg_t *seg = &segs[line_seg[k]];
@@ -2061,7 +2064,7 @@ static int line_at(float x, float y, float ix, float iy)
          }
       }
    }
-   return near_id;
+   return near_id < 0 && shut ? -2 : near_id;
 }
 
 /* Subsectors of one sector that run into each other: how much of the edge
@@ -2079,6 +2082,23 @@ static int run_of(subrun_t *run, int i)
    while (run[i].of != i)
       i = run[i].of = run[run[i].of].of;
    return i;
+}
+
+/* whether a subsector's polygon, which its walls have cut, is at a point
+ * that its nodes lead to */
+static int sub_is_at(int num, float x, float y)
+{
+   const float *xy = sub_xy + sub_first[num] * 2;
+   int i;
+   for (i = 1; i + 1 < sub_count[num]; i++)
+   {
+      const float dx = xy[i * 2 + 2] - xy[i * 2], dy = xy[i * 2 + 3] - xy[i * 2 + 1];
+      const float in = (xy[0] - xy[i * 2]) * dy - (xy[1] - xy[i * 2 + 1]) * dx;
+      const float at = (x - xy[i * 2]) * dy - (y - xy[i * 2 + 1]) * dx;
+      if ((in < 0.0f ? -at : at) < -(float)(fabs(dx) + fabs(dy)))
+         return 0;                  /* a unit out, or so */
+   }
+   return sub_count[num] > 3;
 }
 
 static void sub_planes(void)
@@ -2161,14 +2181,17 @@ static void sub_planes(void)
             if (!pass)
                ends[sub_first[i] + k] = line_at(x, y, xy[0], xy[1]);
             id = ends[sub_first[i] + k];
-            if (pass && id == own)
+            if (pass && (id == own || id == -2))
                run[run_of(run, i)].lined += len;
-            if (id == own)
+            if (id == own || id == -2)
                continue;
             if (id < 0)
             {
-               int other = (int)(R_PointInSubsector((fixed_t)((x + dy / len * side) * 65536.0f),
-                        (fixed_t)((y - dx / len * side) * 65536.0f)) - subsectors);
+               const float ox = x + dy / len * side, oy = y - dx / len * side;
+               int other = (int)(R_PointInSubsector((fixed_t)(ox * 65536.0f),
+                        (fixed_t)(oy * 65536.0f)) - subsectors);
+               if (!sub_is_at(other, ox, oy))
+                  continue;
                id = (int)(subsectors[other].sector - sectors);
                if (id == own)
                {
@@ -5386,6 +5409,74 @@ static void hw_under(hw_ctx_t *c, int num)
    }
 }
 
+/* Under water that a control sector with a sky makes, the floor has the
+ * height of the water, which is over the view, and yet software has it down
+ * there: by the distance alone, so as far under the view as it is over it
+ * (floorplane in R_Subsector), and past the walls, which end over the
+ * view, on both sides of it.  So with a ceiling that is under the view, over what has a sky for a
+ * floor.  From a view that is in neither, such a plane is behind a wall. */
+#define SUNK_FAR 10              /* how often twice as far, past a wall */
+static void hw_sunk(hw_ctx_t *c, int num)
+{
+   const subsector_t *sub = &subsectors[num];
+   const sector_t *water;
+   sector_t sec;
+   int light[2], k, i, step, n;
+   const int in = viewplayer->mo->subsector->sector->heightsec;
+   if (in == -1 || sub->sector->heightsec == -1
+         || (viewz > sectors[in].floorheight && viewz < sectors[in].ceilingheight))
+      return;
+   water = &sectors[sub->sector->heightsec];
+   if (water->ceilingpic != skyflatnum && water->floorpic != skyflatnum)
+      return;
+   R_FakeFlat(sub->sector, &sec, &light[0], &light[1], FALSE);
+   for (k = 0; k < 2; k++)
+   {
+      const fixed_t at = k ? sec.ceilingheight : sec.floorheight;
+      const int pic = k ? sec.ceilingpic : sec.floorpic;
+      const float ox = HW_F(k ? sec.ceiling_xoffs : sec.floor_xoffs);
+      const float oy = HW_F(k ? sec.ceiling_yoffs : sec.floor_yoffs);
+      const int lit = light[k] + (hw_view.extralight << 4), bright = u_glow_present && U_GlowForFlat(pic) ? 255 : 0;
+      float z, tw, th;
+      unsigned ref;
+      if ((k ? water->floorpic : water->ceilingpic) != skyflatnum || (k ? at >= viewz : at <= viewz)
+            || (k ? sec.ceiling_slope : sec.floor_slope) || pic == skyflatnum || (pic & PL_SKYFLAT))
+         continue;
+      if (k)
+         sec.ceilingheight = WRAP_SUB(WRAP_ADD(viewz, viewz), at);
+      else
+         sec.floorheight = WRAP_SUB(WRAP_ADD(viewz, viewz), at);
+      hw_plane(c, num, &sec, k, pic, lit, k ? sec.ceiling_xoffs : sec.floor_xoffs,
+            k ? sec.ceiling_yoffs : sec.floor_yoffs, HW_ST_OPAQUE, 255);
+      z   = HW_F(k ? sec.ceilingheight : sec.floorheight);
+      ref = HW_TEXREF(HW_TK_FLAT, HW_FLAT(pic));
+      HW_TexSize(ref, &tw, &th);
+      for (i = 0; i < sub->numlines; i++)
+      {
+         const seg_t *seg = &segs[sub->firstline + i];
+         float x[2], y[2], d, t = 1.0f;
+         if (seg->miniseg || !seg->linedef || seg_po[sub->firstline + i] || R_PointOnSegSide(viewx, viewy, seg))
+            continue;
+         x[0] = HW_F(seg->v1->x) - hw_view.x; y[0] = HW_F(seg->v1->y) - hw_view.y;
+         x[1] = HW_F(seg->v2->x) - hw_view.x; y[1] = HW_F(seg->v2->y) - hw_view.y;
+         d = ((x[0] + x[1]) * hw_view.fx + (y[0] + y[1]) * hw_view.fy) * 0.5f;
+         for (step = 0; step < SUNK_FAR * 2; step++, t = step == SUNK_FAR ? 1.0f : t * 2.0f)
+         {
+            hw_vertex_t *v = HW_Alloc(c, ref, HW_ST_OPAQUE, c->view, 4, d * t);
+            if (!v)
+               return;
+            for (n = 0; n < 4; n++)
+            {
+               const float to = n == 1 || n == 2 ? t * 2.0f : t;
+               const float px = hw_view.x + x[n >> 1] * to, py = hw_view.y + y[n >> 1] * to;
+               hw_put_further(v + n, px, py, step < SUNK_FAR ? z : HW_F(at), (px + ox) / tw, (-py + oy) / th, lit & ~15, bright, 255,
+                     PLANE_FURTHER);
+            }
+         }
+      }
+   }
+}
+
 /* a subsector's own planes and segs, all as plain as a kept one's are */
 static void keep_shapes(hw_ctx_t *c, int num, const subsector_t *sub)
 {
@@ -5607,6 +5698,7 @@ void HW_SceneSubsectors(hw_ctx_t *c, int first, int last, int step)
                gaps >>= 1;
          }
          hw_under(c, num);
+         hw_sunk(c, num);
          c->num_lit = -1;
          for (po = sub->poly; po; po = po->subnext)
             for (i = 0; i < po->numsegs; i++)
@@ -5659,6 +5751,7 @@ void HW_SceneSubsectors(hw_ctx_t *c, int first, int last, int step)
          front = own;
       }
       hw_under(c, num);
+      hw_sunk(c, num);
 
       hw_slabs(c, num, sub->sector, ex);
 
@@ -5882,14 +5975,56 @@ static void hw_voxel(hw_ctx_t *c, const voxel_model_t *vox, float x, float y,
  * nearest depth the row wants. */
 #define SPR_LIFT 0.125f    /* off the plane, towards the view */
 
+/* How near the foot has to come, of its distance, where the plane alone
+ * would have it next to the view: that of a thing on a ledge, seen from no
+ * higher than the ledge, only to before the nearest edge that would hide it. */
+#define LIP_STEP  8.0f
+#define LIP_UNDER 2.0f        /* so near the eye is the ledge */
+static int hw_sprite_lip_hides(const hw_drawn_t *d, float x, float y, float t)
+{
+   const float z = HW_F(R_PointInSubsector((fixed_t)((hw_view.x + x * t) * 65536.0f),
+            (fixed_t)((hw_view.y + y * t) * 65536.0f))->sector->floorheight);
+   return z <= d->lo && z > hw_view.z - (hw_view.z - d->zb) * t;
+}
+
+static float hw_sprite_lip(const hw_drawn_t *d, float least)
+{
+   const float eye = hw_view.z, from = (eye - d->lo) / (eye - d->zb);
+   float lip = 1.0f;
+   int i, k;
+   for (i = 0; i < 3; i++)
+   {
+      const float x = (i == 0 ? d->x : i == 1 ? d->x0 : d->x1) - hw_view.x;
+      const float y = (i == 0 ? d->y : i == 1 ? d->y0 : d->y1) - hw_view.y;
+      const float step = hw_max(LIP_STEP / d->dist, 1.0f / 64.0f);
+      float out = hw_max(from, least), in = out;
+      /* from the view on, the first place there that is hidden */
+      while (in < lip && !hw_sprite_lip_hides(d, x, y, in))
+      {
+         out = in;
+         in  = hw_min(in + step, lip);
+      }
+      for (k = 0; k < 5 && out < in; k++)
+      {
+         const float mid = (in + out) * 0.5f;
+         if (hw_sprite_lip_hides(d, x, y, mid))
+            in = mid;
+         else
+            out = mid;
+      }
+      lip = hw_min(lip, in);
+   }
+   return lip - 1.0f / d->dist;
+}
+
 static int hw_sprite_rows(hw_sprow_t *r, float zt, float zb, int h, int beyond,
-      float lo, float hi)
+      float lo, float hi, float least)
 {
    int n = 0, i;
    float eye = hw_view.z, step = h > 0 ? (zt - zb) / (float)h : 0.0f;
    /* a plane matters only from the side it is seen on */
    int over  = (beyond & 2) && zt > hi && eye < hi - 1.0f;
-   int under = (beyond & 1) && zb < lo && eye > lo + 1.0f;
+   int under = (beyond & 1) && zb < lo && eye >= lo;
    int first = 0, last = h, stride = 1;
    if (step <= 0.0f || (!over && !under))
    {
@@ -5925,7 +6060,7 @@ static int hw_sprite_rows(hw_sprow_t *r, float zt, float zb, int h, int beyond,
       if (over && z > hi)
          r[n].pull = (hi - SPR_LIFT - eye) / (z - eye);
       else if (under && z < lo)
-         r[n].pull = (eye - lo - SPR_LIFT) / (eye - z);
+         r[n].pull = hw_max((eye - lo - SPR_LIFT) / (eye - z), least);
       n++;
    }
    return n;
@@ -6037,7 +6172,8 @@ static void hw_sprite_wall(hw_sprcols_t *e, const float *run, int front, float a
 }
 
 /* Whether a line hides any of a thing behind it that is seen from z0 to z1:
- * over a step no higher than SPR_STEP all of it is in the opening.  Put
+ * over a step no higher than SPR_STEP all of it is in the opening.  What is
+ * under its own floor counts where that is over the view: there it does.  Put
  * behind the line for that, it would be behind all else that is there. */
 #define SPR_STEP 2.0f
 static int hw_line_hides(const line_t *l, float z0, float z1)
@@ -6447,15 +6583,20 @@ static void hw_sprites_cut(hw_sprset_t *s)
    {
       hw_drawn_t *d = &s->drawn[i];
       hw_sprow_t rows[SPR_ROWS];
-      float cols[SPR_COLS], *dist, eye = 1.0f / d->dist;
+      float cols[SPR_COLS], *dist, eye = 1.0f / d->dist, least;
       int upto[SPR_COLS], row, col, n;
       hw_spredge_t *e;
       if (nquads + SPR_ROWS * SPR_COLS > SPR_QUADS)
          break;
-      n = hw_sprite_rows(rows, d->zt, d->zb, d->h, d->beyond, d->lo, d->hi);
+      least = hw_min((HW_VIEW_NEAR + 1.0f) * eye, 1.0f);
+      if ((d->beyond & 1) && d->zb < d->lo && hw_view.z >= d->lo
+            && hw_view.z - d->lo < hw_min(LIP_UNDER, (hw_view.z - d->zb) * 0.7f))
+         least = hw_max(least, hw_sprite_lip(d, least));
+      n = hw_sprite_rows(rows, d->zt, d->zb, d->h, d->beyond, d->lo, d->hi, least);
       d->nrows = (short)(n - 1);
       d->ncols = (short)hw_sprite_cols(cols, upto, d->x, d->y, d->x0, d->y0, d->x1, d->y1, d->dist,
-            hw_max(d->zb, d->lo), hw_min(d->zt, d->hi));
+            hw_view.z < d->lo ? d->zb : hw_max(d->zb, d->lo),
+            hw_view.z > d->hi ? d->zt : hw_min(d->zt, d->hi));
       d->row  = nrow;
       d->edge = nedge;
       d->quad = nquads;

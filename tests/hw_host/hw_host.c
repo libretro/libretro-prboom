@@ -1703,6 +1703,12 @@ int main(int argc, char **argv)
     * way there.  mklow=: that room five units high, the eye one off the floor.
     * mktree=: a step one unit high there, a tree close behind it and before a pillar, and one of
     * the hanging legs, the most of which is under where it is, overhead.
+    * mkledge=: with the farther half a ledge one unit under the eye, and
+    * bodies on it, whose feet hang over its edge.
+    * mksunk=<path>: mkwater's, under water from the start, with the sky over
+    * the control sector.
+    * mkvoid=<path>: mkslope's two rooms, level, the second up a step and with
+    * one of its walls in a subsector of its own that is all behind the wall.
     * mkopen=<path>: mkportal's windows alone, under the sky; mkopen2: with
     * the rooms they show not as deep */
    if (argc == 2 && (!strncmp(argv[1], "mkportal=", 9) || !strncmp(argv[1], "mkportals=", 10) || !strncmp(argv[1], "mkhorizon=", 10)
@@ -1712,14 +1718,17 @@ int main(int argc, char **argv)
             || !strncmp(argv[1], "mkhidden=", 9) || !strncmp(argv[1], "mkskies=", 8)
             || !strncmp(argv[1], "mkboxes=", 8) || !strncmp(argv[1], "mkboxes2=", 9) || !strncmp(argv[1], "mkboxes3=", 9)
             || !strncmp(argv[1], "mkstep=", 7) || !strncmp(argv[1], "mklow=", 6)
-            || !strncmp(argv[1], "mktree=", 7)))
+            || !strncmp(argv[1], "mktree=", 7) || !strncmp(argv[1], "mkledge=", 8)
+            || !strncmp(argv[1], "mksunk=", 7) || !strncmp(argv[1], "mkvoid=", 7)))
    {
       int boxes = !strncmp(argv[1], "mkboxes", 7), low = !strncmp(argv[1], "mkboxes3", 8),
           box2 = low || !strncmp(argv[1], "mkboxes2", 8),
           step = !strncmp(argv[1], "mkstep", 6), tree = !strncmp(argv[1], "mktree", 6),
+          ledge = !strncmp(argv[1], "mkledge", 7), sunk = !strncmp(argv[1], "mksunk", 6),
+          hollow = !strncmp(argv[1], "mkvoid", 6),
           five = tree || !strncmp(argv[1], "mklow", 5), skies = boxes || !strncmp(argv[1], "mkskies", 7),
-          hid = skies || step || five || !strncmp(argv[1], "mkhidden", 8), hor = argv[1][2] == 'h' && !hid, slo = !strncmp(argv[1], "mkslope", 7), slab = !strncmp(argv[1], "mkslab", 6);
-      int wet = !strncmp(argv[1], "mkwater", 7), crowd = !strncmp(argv[1], "mkcrowd", 7);
+          hid = skies || step || five || ledge || !strncmp(argv[1], "mkhidden", 8), hor = argv[1][2] == 'h' && !hid, slo = !strncmp(argv[1], "mkslope", 7), slab = !strncmp(argv[1], "mkslab", 6);
+      int wet = sunk || !strncmp(argv[1], "mkwater", 7), crowd = !strncmp(argv[1], "mkcrowd", 7);
       int many = !strncmp(argv[1], "mkportals", 9), under = !strncmp(argv[1], "mkopen", 6);
       int deep = under && argv[1][6] == '2' ? 32 : 160;
       static const short hid_vert[18][2] = {
@@ -1727,7 +1736,7 @@ int main(int argc, char **argv)
          {8, 264}, {8, 400}, {120, 400}, {120, 264},
          {2048, 0}, {1800, 256}, {2700, 256}, {2208, 0},
          {100, 450}, {100, 500}, {190, 500}, {190, 450} };
-      const int nv = hid ? 18 : 14, nl = hid ? 19 : 15, ns = hid ? 20 : 16, nn = hid ? 4 : 3;
+      const int nv = hid ? 18 : 14, nl = hid ? 19 : 15, ns = hid ? 20 : hollow ? 18 : 16, nn = hid || hollow ? 4 : 3;
       static const short vert[14][2] = {
          {0, 0}, {0, 256}, {128, 256}, {128, 0}, {256, 256}, {256, 0},
          {1024, 0}, {1024, 256}, {1280, 256}, {1280, 0},
@@ -1757,6 +1766,18 @@ int main(int argc, char **argv)
          {1664, 0, 0, 256,   256, 0, 1800, 2700,   256, 0, 96, 512,     -4, -2},
          {0, 425, 128, 0,    400, 264, 8, 120,     500, 450, 100, 190,  -3, -5},
          {96, 0, 64, 256,    256, 0, 96, 2700,     500, 0, 0, 190,       1, 0} };
+      /* the second room without one of its walls, and that one by itself */
+      static const int void_seg[18][4] = {
+         {0, -1, 0, 0}, {1, -1, 1, 0}, {2, 4, 2, 0}, {3, -1, 3, 0},
+         {3, 2, 2, 1}, {2, -1, -1, 0}, {4, -1, 5, 0}, {5, -1, 6, 0},
+         {6, -1, 7, 0}, {7, -1, 8, 0}, {8, -1, 9, 0}, {9, -1, 10, 0},
+         {10, -1, 11, 0}, {11, -1, 12, 0}, {12, -1, 13, 0}, {13, -1, 14, 0},
+         {2, -1, 4, 0}, {4, -1, -1, 0} };
+      static const int void_node[4][14] = {
+         {128, 256, 128, 0,  256, 0, 128, 256,     256, 256, 128, 256,  -2, -5},
+         {1664, 600, 0, 256, 856, 600, 2048, 2304, 856, 600, 1024, 1280, -4, -3},
+         {128, 0, 0, 256,    256, 0, 128, 256,     256, 0, 0, 128,      0, -1},
+         {640, 0, 0, 256,    856, 600, 1024, 2304, 256, 0, 0, 256,      1, 2} };
       static const char *const flat[4] = { "FLOOR4_8", "FLOOR4_8", "FLOOR5_2", "FLAT5_4" };
       static const char *const wall[4] = { "STARTAN2", "STARTAN2", "BROWN96", "STONE" };
       static const char *const names[4] = { "E1M1", "TEXTMAP", "ZNODES", "ENDMAP" };
@@ -1774,11 +1795,11 @@ int main(int argc, char **argv)
       m += sprintf(map + m, "namespace = \"%s\";\n", wet || crowd ? "doom" : "zdoom");
       for (k = 0; k < nv; k++)
          m += sprintf(map + m, "vertex { x = %d.0; y = %d.0; }\n",
-               hid ? hid_vert[k][0] : vert[k][0], hid ? hid_vert[k][1] : vert[k][1]);
+               hid ? hid_vert[k][0] : vert[k][0], hid ? hid_vert[k][1] : vert[k][1] + (hollow && k > 5 ? 600 : 0));
       for (k = 0; k < 4 && hid; k++)
          m += sprintf(map + m, "sector { heightfloor = %d; heightceiling = %d; "
                "texturefloor = \"%s\"; textureceiling = \"%s\"; lightlevel = %d; }\n",
-               k == 2 ? 50 : k == 1 && step ? 56 : k == 1 && tree ? 1 : 0, k < 2 && five ? tree ? 110 : 5 : k == 2 ? 120 : k == 1 && step ? 56 : k == 3 && skies ? 72 : k == 0 && low ? 60 : 128,
+               k == 2 ? 50 : k == 1 && step ? 56 : k == 1 && tree ? 1 : k == 1 && ledge ? 40 : 0, k < 2 && five ? tree ? 110 : 5 : k == 2 ? 120 : k == 1 && step ? 56 : k == 3 && skies ? 72 : k == 0 && low ? 60 : 128,
                k < 2 && step ? "F_SKY1" : flat[k],
                k < 2 || skies ? "F_SKY1" : "CEIL3_5", 255);
       for (k = 0; k < 4 && slab; k++)
@@ -1790,24 +1811,25 @@ int main(int argc, char **argv)
       for (k = 0; k < 4 && wet; k++)
          m += sprintf(map + m, "sector { heightfloor = %d; heightceiling = %d; "
                "texturefloor = \"%s\"; textureceiling = \"%s\"; lightlevel = %d;%s }\n",
-               k < 2 ? 0 : 24, k == 1 ? 112 : 128, k == 2 ? "FWATER1" : flat[k],
-               k == 2 ? "FLAT5_4" : "CEIL3_5", k < 2 ? 160 : 224,
+               k < 2 ? 0 : sunk ? 60 : 24, k == 1 ? 112 : 128, k == 2 ? "FWATER1" : flat[k],
+               k == 2 ? sunk ? "F_SKY1" : "FLAT5_4" : "CEIL3_5", k < 2 ? 160 : 224,
                k < 2 ? " id = 7;" : k == 2 ? " id = 8;" : "");
       for (k = 0; k < 4 && !slab && !wet && !hid; k++)
          m += sprintf(map + m, "sector { heightfloor = %d; heightceiling = %d; "
                "texturefloor = \"%s\"; textureceiling = \"%s\"; lightlevel = %d;%s }\n",
-               slo && k == 1 ? 40 : k < 2 ? 0 : -deep, slo && k == 1 ? 104 : k < 2 || under ? 128 : 0, k == 2 && hor ? "NUKAGE1" : flat[k],
+               slo && k == 1 ? 40 : hollow && k == 1 ? 24 : k < 2 ? 0 : -deep, slo && k == 1 ? 104 : k < 2 || under ? 128 : 0, (k == 2 && hor) || (k == 1 && hollow) ? "NUKAGE1" : flat[k],
                under && k < 2 ? "F_SKY1" : "CEIL3_5", k < 2 ? 160 : 255,
                k == 1 && hor ? " id = 6;" : k < 2 ? " id = 5;" : "");
       for (k = 0; k < nl; k++)
-         m += sprintf(map + m, "sidedef { sector = %d; texturemiddle = \"%s\"; }\n",
-               line[k][2], k == 2 ? "-" : wall[line[k][2]]);
+         m += sprintf(map + m, "sidedef { sector = %d; texturemiddle = \"%s\";%s }\n",
+               line[k][2], k == 2 ? "-" : wall[line[k][2]],
+               k == 2 && (ledge || hollow) ? " texturebottom = \"BROWN96\"; texturetop = \"BROWN96\";" : "");
       m += sprintf(map + m, "sidedef { sector = 1; }\n");
       for (k = 0; k < nl; k++)
          m += sprintf(map + m, "linedef { v1 = %d; v2 = %d; sidefront = %d; %s%s }\n",
                line[k][0], line[k][1], k,
                k == 2 ? hid ? "sideback = 19; twosided = true;" : "sideback = 15; twosided = true;" : "blocking = true;",
-               crowd || under ? "" : step || five ? "" : hid ? k == 1 ? " id = 10; special = 156; arg0 = 11; arg3 = 1;"
+               crowd || under || hollow ? "" : step || five || ledge ? "" : hid ? k == 1 ? " id = 10; special = 156; arg0 = 11; arg3 = 1;"
                   : k == (skies ? 12 : 14) ? " id = 11; special = 156; arg0 = 10; arg3 = 1;" : k == 4 ? " special = 9;" : "" : wet ? k == 2 ? " special = 161; id = 8;" : k == 7 ? " special = 242; id = 7;" : ""
                : slab ? k == 2 ? " special = 20; arg0 = 8; arg1 = 8; arg2 = 24; playeruse = true; repeatspecial = true;"
                   : k == 7 ? " special = 160; arg0 = 7; arg1 = 1; arg3 = 255;"
@@ -1827,7 +1849,7 @@ int main(int argc, char **argv)
                /* and its ceiling a skybox portal: the camera stands in
                 * the second room */
                : k == 7 ? " special = 57; arg0 = 5; arg1 = 2; arg2 = 1;" : "");
-      for (k = 0; k < (hor || hid || slo || slab || wet || crowd ? 1 : 7); k++)
+      for (k = 0; k < (hor || hid || slo || slab || wet || crowd || hollow ? 1 : 7); k++)
          m += sprintf(map + m, "thing { x = %d.0; y = %d.0; angle = %d; type = %d; id = %d; "
                "skill1 = true; skill2 = true; skill3 = true; skill4 = true; "
                "skill5 = true; single = true; }\n",
@@ -1837,6 +1859,10 @@ int main(int argc, char **argv)
                "skill1 = true; skill2 = true; skill3 = true; skill4 = true; "
                "skill5 = true; single = true; }\n", k == 2 ? 129 : k ? 48 : 150,
                k == 2 ? 142 : k ? 36 : 110, k == 2 ? 48 : k ? 62 : 54);
+      for (k = 0; k < 2 && ledge; k++)
+         m += sprintf(map + m, "thing { x = %d.0; y = %d.0; angle = 0; type = %d; "
+               "skill1 = true; skill2 = true; skill3 = true; skill4 = true; "
+               "skill5 = true; single = true; }\n", k ? 134 : 126, k ? 66 : 96, k ? 15 : 21);
       /* so many at once that the flash is a strong one */
       for (k = 0; k < 4 && step; k++)
          m += sprintf(map + m, "thing { x = 70.0; y = 70.0; angle = 0; type = 2014; "
@@ -1866,26 +1892,28 @@ int main(int argc, char **argv)
 #define P16(x) do { uint16_t w16 = (uint16_t)(x); memcpy(nodes + n, &w16, 2); n += 2; } while (0)
       memcpy(nodes, "XGLN", 4); n = 4;
       P32(nv); P32(0);                /* the map's vertices, none added */
-      P32(ns / 4);
+      P32((ns + 3) / 4);
       for (k = 0; k < ns; k += 4)
-         P32(4);
+         P32(ns - k < 4 ? ns - k : 4);
       P32(ns);
       for (k = 0; k < ns; k++)
       {
-         P32(seg[k][0]);
-         P32(seg[k][1] < 0 ? 0xFFFFFFFFu : (uint32_t)seg[k][1]);
-         P16(seg[k][2]);
-         nodes[n++] = (unsigned char)seg[k][3];
+         const int *sg = hollow ? void_seg[k] : seg[k];
+         P32(sg[0]);
+         P32(sg[1] < 0 ? 0xFFFFFFFFu : (uint32_t)sg[1]);
+         P16(sg[2]);
+         nodes[n++] = (unsigned char)sg[3];
       }
       P32(nn);
       for (k = 0; k < nn; k++)
       {
+         const int *nd = hid ? hid_node[k] : hollow ? void_node[k] : node[k];
          int q;
          for (q = 0; q < 12; q++)
-            P16(hid ? hid_node[k][q] : node[k][q]);
+            P16(nd[q]);
          for (q = 12; q < 14; q++)
          {
-            int to = hid ? hid_node[k][q] : node[k][q];
+            int to = nd[q];
             P32(to < 0 ? (0x80000000u | (uint32_t)(-to - 1)) : (uint32_t)to);
          }
       }

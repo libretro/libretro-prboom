@@ -93,6 +93,9 @@ HIDDEN_LINE  ?= 40
 # eye one unit off the floor, which the near plane cut; a hanging thing that
 # software gave up for being over the view, and a tree put behind a pillar
 # for a step one unit high: 3433, 7858, 2715 and 2565, now 4
+# and feet that hang over a ledge one unit under the eye and not over one that
+# is above it; water under a sky, whose floor is over the view; and a room given
+# another's planes for a wall in a subsector by itself: 39, 3074 and 171, now 1
 STEP_ARGS    ?= bar=0 far=12 holes=8 solid=4
 STEP_FRAMES  ?= frames=422 dump=398,400,401,402,403,410,420 press=3@100,8@140,8@180,8@220,4@400+25
 PORTAL_PRESS ?= 3@100,8@140,8@180,8@220
@@ -632,7 +635,7 @@ check: all
 	      grep -c '^against' check_cmp.txt | grep -q '^1$$' || { echo "FAILED: $$r compared no frame"; exit 1; }; \
 	   done; \
 	done; \
-	for m in step low tree; do \
+	for m in step low tree ledge sunk void; do \
 	   ./hw_host mk$$m=check_$$m.wad; \
 	   printf '%s\n%s\n' "$(abspath $(IWAD))" check_$$m.wad > check_$$m.m3u; \
 	   ./hw_host $(CORE) check_$$m.m3u $(STEP_FRAMES) out=check_isw $(SAME) \
@@ -780,11 +783,11 @@ check-d3d: hw_host_d3d.exe
 	   || { cat check.log; echo "FAILED: software reference under Wine"; exit 1; }; \
 	$(D3DMELT) out=check_dmsw prboom-renderer=software >check_cmp.txt 2>check.log \
 	   || { cat check.log; echo "FAILED: software reference under Wine, the melt"; exit 1; }; \
-	for m in dim cmap lights glow hidden skies boxes boxes2 boxes3 step low tree; do \
-	   case $$m in lights|glow|hidden|skies|boxes*|step|low|tree) x=check_$$m.wad;; *) x=$(IWAD)=check_$$m.wad;; esac; \
+	for m in dim cmap lights glow hidden skies boxes boxes2 boxes3 step low tree ledge sunk void; do \
+	   case $$m in lights|glow|hidden|skies|boxes*|step|low|tree|ledge|sunk|void) x=check_$$m.wad;; *) x=$(IWAD)=check_$$m.wad;; esac; \
 	   $(WINE) wine hw_host_d3d.exe mk$$m=$$x 2>check.log; \
 	   printf '%s\n%s\n' "$(IWAD)" check_$$m.wad > check_$$m.m3u; \
-	   case $$m in dim) x="$(D3DDIM_ARGS)";; cmap) x="$(D3DCMAP_ARGS)";; glow) x="$(D3DGLOW_ARGS)";; hidden|skies|boxes*) x="$(D3DHIDDEN_ARGS)";; step|low|tree) x="$(D3DSTEP_ARGS)";; *) x="$(D3DLIGHTS_ARGS)";; esac; \
+	   case $$m in dim) x="$(D3DDIM_ARGS)";; cmap) x="$(D3DCMAP_ARGS)";; glow) x="$(D3DGLOW_ARGS)";; hidden|skies|boxes*) x="$(D3DHIDDEN_ARGS)";; step|low|tree|ledge|sunk|void) x="$(D3DSTEP_ARGS)";; *) x="$(D3DLIGHTS_ARGS)";; esac; \
 	   $(D3DLIGHT) $$x $(SAME) out=check_d$$m prboom-renderer=software >check_cmp.txt 2>check.log \
 	      || { cat check.log; echo "FAILED: software reference under Wine, $$m"; exit 1; }; \
 	done; \
@@ -809,8 +812,8 @@ check-d3d: hw_host_d3d.exe
 	   $(D3DMELT) out=check_dmcmp prboom-renderer=$$d misses=0 against=check_dmsw bar=0 far=$(MELT_FAR) \
 	      >check_cmp.txt 2>check.log \
 	      || { grep '^against' check_cmp.txt; cat check.log; echo "FAILED: $$r, the melt"; exit 1; }; \
-	   for m in dim cmap lights glow hidden skies boxes boxes2 boxes3 step low tree; do \
-	      case $$m in dim) x="$(D3DDIM_ARGS)";; cmap) x="$(D3DCMAP_ARGS)";; glow) x="$(D3DGLOW_ARGS)";; hidden|skies|boxes*) x="$(D3DHIDDEN_ARGS)";; step|low|tree) x="$(D3DSTEP_ARGS)";; *) x="$(D3DLIGHTS_ARGS)";; esac; \
+	   for m in dim cmap lights glow hidden skies boxes boxes2 boxes3 step low tree ledge sunk void; do \
+	      case $$m in dim) x="$(D3DDIM_ARGS)";; cmap) x="$(D3DCMAP_ARGS)";; glow) x="$(D3DGLOW_ARGS)";; hidden|skies|boxes*) x="$(D3DHIDDEN_ARGS)";; step|low|tree|ledge|sunk|void) x="$(D3DSTEP_ARGS)";; *) x="$(D3DLIGHTS_ARGS)";; esac; \
 	      o=check_dicmp; a=check_d$$m; [ $$r = d3d9 ] && o=check_d9$$m; \
 	      [ $${r}+$(filter d3d9,$(D3DS)) = d3d9sm2+d3d9 ] && a=check_d9$$m && x="$$x $(D3DSM2_ARGS)"; \
 	      $(D3DLIGHT) $$x $(SAME) out=$$o prboom-renderer=$$d misses=0 against=$$a bar=0 \
@@ -868,9 +871,9 @@ check-deko3d: hw_host_dk
 	./hw_host_dk mklights=check_lights.wad; ./hw_host_dk mkglow=check_glow.wad; \
 	./hw_host_dk mkvoxel=check_vox.wad; ./hw_host_dk mkportal=check_portal.wad; \
 	./hw_host_dk mkhorizon=check_horizon.wad; ./hw_host_dk mkhidden=check_hidden.wad; ./hw_host_dk mkskies=check_skies.wad; \
-	for m in boxes boxes2 boxes3 step low tree; do ./hw_host_dk mk$$m=check_$$m.wad; done; \
+	for m in boxes boxes2 boxes3 step low tree ledge sunk void; do ./hw_host_dk mk$$m=check_$$m.wad; done; \
 	for m in dim invuln cmap; do ./hw_host_dk mk$$m=$(IWAD)=check_$$m.wad; done; \
-	for m in lights glow vox portal horizon hidden skies boxes boxes2 boxes3 step low tree dim invuln cmap; do \
+	for m in lights glow vox portal horizon hidden skies boxes boxes2 boxes3 step low tree ledge sunk void dim invuln cmap; do \
 	   printf '%s\n%s\n' "$(abspath $(IWAD))" check_$$m.wad > check_$$m.m3u; \
 	done; \
 	pair "dynamic lights" A= check_lights.m3u "bar=0 far=$(LIGHT_FAR) holes=8 kept=$(LIT_KEPT)" frames=$(LONG) dump=$(LONG_DUMP); \
@@ -887,6 +890,9 @@ check-deko3d: hw_host_dk
 	pair "a sky step and a flash" A= check_step.m3u "$(STEP_ARGS)" $(STEP_FRAMES); \
 	pair "an eye at the floor" A= check_low.m3u "$(STEP_ARGS)" $(STEP_FRAMES); \
 	pair "a leg and a tree" A= check_tree.m3u "$(STEP_ARGS)" $(STEP_FRAMES); \
+	pair "feet over a ledge" A= check_ledge.m3u "$(STEP_ARGS)" $(STEP_FRAMES); \
+	pair "water under the sky" A= check_sunk.m3u "$(STEP_ARGS)" $(STEP_FRAMES); \
+	pair "a wall by itself" A= check_void.m3u "$(STEP_ARGS)" $(STEP_FRAMES); \
 	pair "a dim room" A= check_dim.m3u bar=0 frames=1402 $(DIM_ARGS); \
 	pair "invulnerability" A= check_invuln.m3u "bar=0 kept=$(INVULN_KEPT)" frames=1402 $(INVULN_ARGS); \
 	pair "a colormap" A= check_cmap.m3u bar=0 frames=1402 $(CMAP_ARGS); \
@@ -971,9 +977,9 @@ check-metal: hw_host_mtl
 	./hw_host_mtl mklights=check_lights.wad; ./hw_host_mtl mkglow=check_glow.wad; \
 	./hw_host_mtl mkvoxel=check_vox.wad; ./hw_host_mtl mkportal=check_portal.wad; \
 	./hw_host_mtl mkhorizon=check_horizon.wad; ./hw_host_mtl mkhidden=check_hidden.wad; ./hw_host_mtl mkskies=check_skies.wad; \
-	for m in boxes boxes2 boxes3 step low tree; do ./hw_host_mtl mk$$m=check_$$m.wad; done; \
+	for m in boxes boxes2 boxes3 step low tree ledge sunk void; do ./hw_host_mtl mk$$m=check_$$m.wad; done; \
 	for m in dim invuln cmap; do ./hw_host_mtl mk$$m=$(IWAD)=check_$$m.wad; done; \
-	for m in lights glow vox portal horizon hidden skies boxes boxes2 boxes3 step low tree dim invuln cmap; do \
+	for m in lights glow vox portal horizon hidden skies boxes boxes2 boxes3 step low tree ledge sunk void dim invuln cmap; do \
 	   printf '%s\n%s\n' "$(abspath $(IWAD))" check_$$m.wad > check_$$m.m3u; \
 	done; \
 	pair "dynamic lights" A= check_lights.m3u "bar=0 far=$(LIGHT_FAR) holes=8 kept=$(LIT_KEPT)" same frames=$(LONG) dump=$(LONG_DUMP); \
@@ -990,6 +996,9 @@ check-metal: hw_host_mtl
 	pair "a sky step and a flash" A= check_step.m3u "$(STEP_ARGS)" same $(STEP_FRAMES); \
 	pair "an eye at the floor" A= check_low.m3u "$(STEP_ARGS)" same $(STEP_FRAMES); \
 	pair "a leg and a tree" A= check_tree.m3u "$(STEP_ARGS)" same $(STEP_FRAMES); \
+	pair "feet over a ledge" A= check_ledge.m3u "$(STEP_ARGS)" same $(STEP_FRAMES); \
+	pair "water under the sky" A= check_sunk.m3u "$(STEP_ARGS)" same $(STEP_FRAMES); \
+	pair "a wall by itself" A= check_void.m3u "$(STEP_ARGS)" same $(STEP_FRAMES); \
 	pair "a dim room" A= check_dim.m3u bar=0 same frames=1402 $(DIM_ARGS); \
 	pair "invulnerability" A= check_invuln.m3u "bar=0 kept=$(INVULN_KEPT)" same frames=1402 $(INVULN_ARGS); \
 	pair "a colormap" A= check_cmap.m3u bar=0 same frames=1402 $(CMAP_ARGS); \
@@ -1056,8 +1065,8 @@ check-metal-mac: hw_host_mtl_mac
 	pair "the menu and the automap" A= $(IWAD) far=4 same frames=$(UI_FRAMES) dump=$(UI_DUMP) press=$(UI_PRESS); \
 	./hw_host_mtl_mac mklights=check_lights.wad; ./hw_host_mtl_mac mkhorizon=check_horizon.wad; \
 	./hw_host_mtl_mac mkhidden=check_hidden.wad; ./hw_host_mtl_mac mkskies=check_skies.wad; \
-	for m in boxes boxes2 boxes3 step low tree; do ./hw_host_mtl_mac mk$$m=check_$$m.wad; done; \
-	for m in lights horizon hidden skies boxes boxes2 boxes3 step low tree; do printf '%s\n%s\n' "$(abspath $(IWAD))" check_$$m.wad > check_$$m.m3u; done; \
+	for m in boxes boxes2 boxes3 step low tree ledge sunk void; do ./hw_host_mtl_mac mk$$m=check_$$m.wad; done; \
+	for m in lights horizon hidden skies boxes boxes2 boxes3 step low tree ledge sunk void; do printf '%s\n%s\n' "$(abspath $(IWAD))" check_$$m.wad > check_$$m.m3u; done; \
 	pair "dynamic lights" A= check_lights.m3u "bar=0 far=$(LIGHT_FAR) holes=8 kept=$(LIT_KEPT)" same frames=$(LONG) dump=$(LONG_DUMP); \
 	pair "horizons" A= check_horizon.m3u "bar=0 $(HORIZON_ARGS)" same frames=402 dump=400 press=$(PORTAL_PRESS); \
 	pair "two windows under the sky" A= check_hidden.m3u "$(HIDDEN_ARGS)" same frames=402 dump=400 press=$(PORTAL_PRESS); \
@@ -1068,6 +1077,9 @@ check-metal-mac: hw_host_mtl_mac
 	pair "a sky step and a flash" A= check_step.m3u "$(STEP_ARGS)" same $(STEP_FRAMES); \
 	pair "an eye at the floor" A= check_low.m3u "$(STEP_ARGS)" same $(STEP_FRAMES); \
 	pair "a leg and a tree" A= check_tree.m3u "$(STEP_ARGS)" same $(STEP_FRAMES); \
+	pair "feet over a ledge" A= check_ledge.m3u "$(STEP_ARGS)" same $(STEP_FRAMES); \
+	pair "water under the sky" A= check_sunk.m3u "$(STEP_ARGS)" same $(STEP_FRAMES); \
+	pair "a wall by itself" A= check_void.m3u "$(STEP_ARGS)" same $(STEP_FRAMES); \
 	pair "HDR" A= $(IWAD) "bar=0 far=$(HDR_FAR) holes=16 solid=5" hdr $(HDR_ARGS); \
 	pair "HDR and a melt" A= $(IWAD) "bar=0 far=$(MELT_FAR)" hdr hdr=1 \
 	   frames=$(MELT_FRAMES) dump=$(MELT_DUMP) press=$(MELT_PRESS); \
@@ -1114,7 +1126,7 @@ clean:
 	   check_switch.wad check_switch.m3u check_slab.wad check_slab.m3u check_water.wad check_water.m3u \
 	   check_crowd.wad check_crowd.m3u check_horde.m3u check_black.wad check_black.m3u check_black.prboom.cfg check_yard.wad check_yard.m3u check_yard2.wad check_yard2.m3u check_marks.wad check_marks.m3u check_near.wad check_near.m3u check_far.wad check_far.m3u check_court.wad check_court.m3u check_court2.wad check_court2.m3u check_field.wad check_field.m3u check_open.wad check_open.m3u check_open2.wad check_open2.m3u \
 	   check_portals.wad check_portals.m3u \
-	   check_horizon.wad check_horizon.m3u check_hidden.wad check_hidden.m3u check_skies.wad check_skies.m3u check_boxes*.wad check_boxes*.m3u check_step.wad check_step.m3u check_low.wad check_low.m3u check_tree.wad check_tree.m3u
-	rm -rf check_wine check_switch check_fade check_sink check_dim check_invuln check_cmap check_hz check_nopnames check_lights check_glow check_vox check_portal check_horizon check_slope check_slab check_water check_crowd check_yard check_yard2 check_marks check_near check_far check_court check_court2 check_field check_open check_open2 check_portals check_hidden check_skies check_boxes check_boxes2 check_boxes3 check_step check_low check_tree
+	   check_horizon.wad check_horizon.m3u check_hidden.wad check_hidden.m3u check_skies.wad check_skies.m3u check_boxes*.wad check_boxes*.m3u check_step.wad check_step.m3u check_low.wad check_low.m3u check_tree.wad check_tree.m3u check_ledge.wad check_ledge.m3u check_sunk.wad check_sunk.m3u check_void.wad check_void.m3u
+	rm -rf check_wine check_switch check_fade check_sink check_dim check_invuln check_cmap check_hz check_nopnames check_lights check_glow check_vox check_portal check_horizon check_slope check_slab check_water check_crowd check_yard check_yard2 check_marks check_near check_far check_court check_court2 check_field check_open check_open2 check_portals check_hidden check_skies check_boxes check_boxes2 check_boxes3 check_step check_low check_tree check_ledge check_sunk check_void
 
 .PHONY: all check check-d3d check-deko3d check-deko3d-san check-metal check-metal-san check-metal-mac clean

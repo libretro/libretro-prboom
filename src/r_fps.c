@@ -91,6 +91,7 @@ void R_InterpolateView (player_t *player)
   fixed_t eye_z      = player->viewz;
   fixed_t prev_z     = player->prev_viewz;
   angle_t prev_angle = player->prev_viewangle;
+  angle_t prev_pitch = player->prev_viewpitch;
 
   dbool   NoInterpolate = paused || (menuactive && !demoplayback);
 
@@ -146,6 +147,7 @@ void R_InterpolateView (player_t *player)
   {
     eye_z      = prev_z = player->mo->z + player->viewheight;
     prev_angle = R_SmoothPlaying_Get(player->mo->angle);
+    prev_pitch = player->mo->pitch;
   }
 
   if (movement_smooth)
@@ -155,7 +157,7 @@ void R_InterpolateView (player_t *player)
     viewz = prev_z + FixedMul (frac, eye_z - prev_z);
 
     viewangle = prev_angle + FixedMul (frac, R_SmoothPlaying_Get(player->mo->angle) - prev_angle) + viewangleoffset;
-    viewpitch = player->prev_viewpitch + FixedMul (frac, player->mo->pitch - player->prev_viewpitch) + viewpitchoffset;
+    viewpitch = prev_pitch + FixedMul (frac, player->mo->pitch - prev_pitch) + viewpitchoffset;
   }
   else
   {

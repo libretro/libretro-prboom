@@ -142,7 +142,9 @@ static void SV_Write(const void *buffer, size_t size)
     ma_p->buffer = realloc(ma_p->buffer, ma_p->size);
     buffer_p = ma_p->buffer + delta;
   }
-  memcpy(buffer_p, buffer, size);
+  /* a map with no scripts has nothing there, and nowhere */
+  if (size)
+    memcpy(buffer_p, buffer, size);
   buffer_p += size;
 }
 
@@ -150,7 +152,8 @@ static void SV_Read(void *buffer, size_t size)
 {
   if ((size_t)(buffer_p - ma_p->buffer) + size > ma_p->size)
     I_Error("SV_Read: invalid map archive");
-  memcpy(buffer, buffer_p, size);
+  if (size)
+    memcpy(buffer, buffer_p, size);
   buffer_p += size;
 }
 
@@ -1047,6 +1050,8 @@ void SV_MapTeleport(int map, int position)
         start = &playerstarts[0][i];
       P_SpawnPlayer(i, start);
     }
+    /* the height of the eye is the last map's until the first tic */
+    players[i].viewz = 1;
 
     if (targetPlayerMobj == NULL)
       targetPlayerMobj = players[i].mo;

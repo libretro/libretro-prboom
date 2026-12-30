@@ -774,6 +774,31 @@ hw_host_d3d.exe: hw_host.c hw_host_d3d.c hw_host_d3d.h
 	$(MINGW) -O1 -g -Wall -W -Wno-unused-parameter -DHOST_D3D -I../../libretro/libretro-common/include \
 	   -o $@ hw_host.c hw_host_d3d.c -ld3d9 -ld3d11 -ld3d12 -ldxguid -static-libgcc
 
+# Going from one Hexen map to another: HEXEN=<its IWAD>, which is not free and
+# not in the CI.  Where neither has a text to end with there were two melts,
+# the first to a picture nothing had drawn: 2846 solid blocks unlike software's,
+# which melted the old one into itself.  And in the first picture of the new map
+# the eye was on its way there from the height it had in the old one: 1474.
+# The melt's edge goes over the status bar, a pixel off here and there.
+HEXEN      ?=
+HUB_FRAMES ?= frames=402 press=3@100,8@140,8@180,8@220,4@250+230
+check-hexen: hw_host
+	@test -f "$(HEXEN)" || { echo "pass HEXEN=<path of hexen.wad>"; exit 2; }
+	@set -e; for m in hub hub2; do \
+	   if test $$m = hub; then d=310,320,330,340,350,360,400; n=7; b=9000; else d=286,288,290,291,292,293,294,295; n=8; b=0; fi; \
+	   ./hw_host mk$$m=check_$$m.wad; \
+	   printf '%s\n%s\n' "$(abspath $(HEXEN))" check_$$m.wad > check_$$m.m3u; \
+	   ./hw_host $(CORE) check_$$m.m3u $(HUB_FRAMES) dump=$$d out=check_isw $(SAME) \
+	      prboom-renderer=software >/dev/null 2>check.log \
+	      || { cat check.log; echo "FAILED: software, $$m"; exit 1; }; \
+	   for r in gl1 arb2 es2 es3 es31 vulkan; do \
+	      VK_ICD_FILENAMES=$(LVP) ./hw_host $(CORE) check_$$m.m3u $(HUB_FRAMES) dump=$$d out=check_icmp \
+	         $(SAME) prboom-renderer=$$r misses=0 against=check_isw bar=$$b far=2 holes=2 solid=20 2>check.log >check_cmp.txt \
+	         || { grep '^against' check_cmp.txt; cat check.log; echo "FAILED: $$r against the software renderer, $$m"; exit 1; }; \
+	      test "$$(grep -c '^against' check_cmp.txt)" = $$n || { echo "FAILED: $$r compared too few frames"; exit 1; }; \
+	   done; \
+	done; echo "OK: from one Hexen map to another"
+
 check-d3d: hw_host_d3d.exe
 	@test -f $(IWAD) || { echo "no IWAD at $(IWAD); pass IWAD=<path>"; exit 2; }
 	@set -e; e=; for f in d3d12.dll d3d12core.dll; do \
@@ -1126,7 +1151,7 @@ clean:
 	   check_switch.wad check_switch.m3u check_slab.wad check_slab.m3u check_water.wad check_water.m3u \
 	   check_crowd.wad check_crowd.m3u check_horde.m3u check_black.wad check_black.m3u check_black.prboom.cfg check_yard.wad check_yard.m3u check_yard2.wad check_yard2.m3u check_marks.wad check_marks.m3u check_near.wad check_near.m3u check_far.wad check_far.m3u check_court.wad check_court.m3u check_court2.wad check_court2.m3u check_field.wad check_field.m3u check_open.wad check_open.m3u check_open2.wad check_open2.m3u \
 	   check_portals.wad check_portals.m3u \
-	   check_horizon.wad check_horizon.m3u check_hidden.wad check_hidden.m3u check_skies.wad check_skies.m3u check_boxes*.wad check_boxes*.m3u check_step.wad check_step.m3u check_low.wad check_low.m3u check_tree.wad check_tree.m3u check_ledge.wad check_ledge.m3u check_sunk.wad check_sunk.m3u check_void.wad check_void.m3u
+	   check_horizon.wad check_horizon.m3u check_hidden.wad check_hidden.m3u check_skies.wad check_skies.m3u check_boxes*.wad check_boxes*.m3u check_step.wad check_step.m3u check_low.wad check_low.m3u check_tree.wad check_tree.m3u check_ledge.wad check_ledge.m3u check_sunk.wad check_sunk.m3u check_void.wad check_void.m3u check_hub.wad check_hub.m3u check_hub2.wad check_hub2.m3u
 	rm -rf check_wine check_switch check_fade check_sink check_dim check_invuln check_cmap check_hz check_nopnames check_lights check_glow check_vox check_portal check_horizon check_slope check_slab check_water check_crowd check_yard check_yard2 check_marks check_near check_far check_court check_court2 check_field check_open check_open2 check_portals check_hidden check_skies check_boxes check_boxes2 check_boxes3 check_step check_low check_tree check_ledge check_sunk check_void
 
-.PHONY: all check check-d3d check-deko3d check-deko3d-san check-metal check-metal-san check-metal-mac clean
+.PHONY: all check check-hexen check-d3d check-deko3d check-deko3d-san check-metal check-metal-san check-metal-mac clean

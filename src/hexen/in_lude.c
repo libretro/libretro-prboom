@@ -482,6 +482,11 @@ static void DrawHubText(void)
   }
 }
 
+dbool Hexen_IN_Blank(void)
+{
+  return !intermission || interstate || (gametype == SINGLE && !HubCount);
+}
+
 void Hexen_IN_Drawer(void)
 {
   if (!intermission)

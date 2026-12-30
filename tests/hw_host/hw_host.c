@@ -1211,6 +1211,108 @@ static int make_switch(const char *path, int marks)
    return 0;
 }
 
+/* Two maps for Hexen's IWAD, a room each, the first's walls all leading to
+ * the second when walked into, whose floor is far over the first's.  They are
+ * of two clusters, neither with a text to leave it with, or of the same. */
+static int make_hub(const char *path, int same)
+{
+   static const char *const names[12] = { "", "THINGS", "LINEDEFS", "SIDEDEFS", "VERTEXES", "SEGS",
+      "SSECTORS", "NODES", "SECTORS", "REJECT", "BLOCKMAP", "BEHAVIOR" };
+   char info[] =
+      "map 1 \"ONE\"\ncluster 6\nwarptrans 1\nnext 2\nsky1 SKY1 0\n"
+      "map 2 \"TWO\"\ncluster 7\nwarptrans 2\nnext 1\nsky1 SKY1 0\n";
+   static const short corner[4][2] = { { 0, 0 }, { 0, 512 }, { 512, 512 }, { 512, 0 } };
+   static const short way[4] = { 0x4000, 0, -0x4000, -0x8000 };
+   unsigned char lump[512], dir[25 * 16];
+   uint32_t pos = 12, v;
+   int map, i, k, n, ents = 0;
+   FILE *f = fopen(path, "wb");
+   if (!f)
+      return 2;
+   if (same)
+      *strchr(info, '7') = '6';
+#define B16(x) do { lump[n++] = (unsigned char)(x); lump[n++] = (unsigned char)((unsigned)(x) >> 8); } while (0)
+   memset(dir, 0, sizeof(dir));
+   fwrite("PWAD            ", 1, 12, f);
+   for (map = 1; map <= 2; map++)
+      for (i = 0; i < 12; i++)
+      {
+         n = 0;
+         memset(lump, 0, sizeof(lump));
+         if (i == 1)
+         {
+            const int thing[7] = { 0, 256, 256, 0, 0, 1, 0x7e7 };
+            for (k = 0; k < 7; k++)
+               B16(thing[k]);
+            n += 6;
+         }
+         for (k = 0; k < 4; k++)
+         {
+            if (i == 2)
+            {
+               B16(k); B16((k + 1) & 3); B16(map == 1 ? 1 | 4 << 10 : 1);
+               lump[n++] = map == 1 ? 74 : 0; lump[n++] = map == 1 ? 2 : 0; n += 4;
+               B16(k); B16(-1);
+            }
+            else if (i == 3)
+            {
+               n += 4;
+               memcpy(lump + n, "-", 1);          n += 8;
+               memcpy(lump + n, "-", 1);          n += 8;
+               memcpy(lump + n, map == 1 ? "FOREST01" : "CASTLE07", 8); n += 8;
+               B16(0);
+            }
+            else if (i == 4)
+            {
+               B16(corner[k][0]); B16(corner[k][1]);
+            }
+            else if (i == 5)
+            {
+               B16(k); B16((k + 1) & 3); B16(way[k]); B16(k); B16(0); B16(0);
+            }
+         }
+         if (i == 6)
+         {
+            B16(4); B16(0);
+         }
+         else if (i == 8)
+         {
+            B16(map == 1 ? 0 : 512); B16(map == 1 ? 128 : 640);
+            memcpy(lump + n, map == 1 ? "F_001" : "F_010", 5); n += 8;
+            memcpy(lump + n, "F_011", 5); n += 8;
+            B16(200); B16(0); B16(0);
+         }
+         else if (i == 11)
+         {
+            memcpy(lump, "ACS", 3); lump[4] = 8; n = 16;
+         }
+         fwrite(lump, 1, (size_t)n, f);
+         memcpy(dir + ents * 16, &pos, 4);
+         v = (uint32_t)n;
+         memcpy(dir + ents * 16 + 4, &v, 4);
+         if (i)
+            memcpy(dir + ents * 16 + 8, names[i], strlen(names[i]));
+         else
+            memcpy(dir + ents * 16 + 8, map == 1 ? "MAP01" : "MAP02", 5);
+         pos += v;
+         ents++;
+      }
+#undef B16
+   v = (uint32_t)sizeof(info) - 1;
+   fwrite(info, 1, v, f);
+   memcpy(dir + ents * 16, &pos, 4);
+   memcpy(dir + ents * 16 + 4, &v, 4);
+   memcpy(dir + ents * 16 + 8, "MAPINFO", 7);
+   pos += v;
+   ents++;
+   fwrite(dir, 16, (size_t)ents, f);
+   fseek(f, 4, SEEK_SET);
+   v = (uint32_t)ents;
+   fwrite(&v, 4, 1, f);
+   fwrite(&pos, 4, 1, f);
+   return fclose(f) ? 2 : 0;
+}
+
 static int make_yard(const char *path, int court, int flash)
 {
    static const char *const names[5] = { "E1M1", "TEXTMAP", "ZNODES", "ENDMAP", "DEHACKED" };
@@ -1658,6 +1760,10 @@ int main(int argc, char **argv)
       return make_switch(argv[1] + 7, 2);
    if (argc == 2 && !strncmp(argv[1], "mkfar=", 6))
       return make_switch(argv[1] + 6, 3);
+   if (argc == 2 && !strncmp(argv[1], "mkhub=", 6))
+      return make_hub(argv[1] + 6, 0);
+   if (argc == 2 && !strncmp(argv[1], "mkhub2=", 7))
+      return make_hub(argv[1] + 7, 1);
    if (argc == 2 && !strncmp(argv[1], "mkyard=", 7))
       return make_yard(argv[1] + 7, 0, 0);
    if (argc == 2 && !strncmp(argv[1], "mkyard2=", 8))

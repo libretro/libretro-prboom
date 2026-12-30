@@ -5462,7 +5462,9 @@ static int I_WipeSnapshotWanted(void)
 {
    if (   gameaction != ga_nothing
        || advancedemo
-       || gamestate  != wipegamestate)
+       || gamestate  != wipegamestate
+         /* its text can end, and with it the drawing, on any tic */
+       || (hexen && gamestate == GS_INTERMISSION))
       wipe_src_hold = 3;
    else if (wipe_src_hold > 0)
       wipe_src_hold--;
@@ -5481,6 +5483,19 @@ dbool I_WipeSourceValid(void)
    if (hw_active)
       return HW_WipeReady() ? true : false;
    return wipe_src_valid ? true : false;
+}
+
+void I_RepeatFrame(void)
+{
+   bool dupes = false;
+   if (!video_cb || !in_retro_run)
+      return;
+   if (hw_active)
+      video_cb(NULL, SCREENWIDTH * hw_scale_option, SCREENHEIGHT * hw_scale_option, 0);
+   else if (environ_cb(RETRO_ENVIRONMENT_GET_CAN_DUPE, &dupes) && dupes)
+      video_cb(NULL, SCREENWIDTH, SCREENHEIGHT, SCREENPITCH);
+   else
+      video_cb(screen_buf, SCREENWIDTH, SCREENHEIGHT, SCREENPITCH);
 }
 
 void I_FinishUpdate (void)

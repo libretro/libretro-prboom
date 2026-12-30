@@ -111,6 +111,7 @@ static int hw_plain_last;
 #include "u_dynlight.h"
 #include "u_voxel.h"
 #include "u_decaldef.h"
+#include "hexen/in_lude.h"
 
 void GetFirstMap(int *ep, int *map); // Ty 08/29/98 - add "-warp x" functionality
 static void D_PageDrawer(void);
@@ -268,6 +269,15 @@ void D_Display (void)
      D_Wipe();
      I_EndDisplay();
      return;
+  }
+
+  /* The tics between two Hexen maps that have nothing to show: the last
+   * picture stays, and the melt is from that to the next map. */
+  if (hexen && gamestate == GS_INTERMISSION && !menuactive && !paused && Hexen_IN_Blank())
+  {
+    wipegamestate = -1;
+    I_RepeatFrame();
+    return;
   }
 
   /* Issue #183: detect the wipe transition and capture the start

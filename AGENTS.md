@@ -187,6 +187,8 @@ and nothing of Doom.
   next one is (`HW_CAP_SHOWN`); OpenGL's framebuffer is the frontend's,
   so there the frame is copied when a melt may follow. The first still
   stands until the melt ends, for a load that takes the melt back.
+  The tics between two Hexen maps with no text show the last frame again
+  (`I_RepeatFrame`), so that there is one melt.
 - **A frame's list is put in order in storage sized with the streams**
   (`hw_prim_sort`). The C library's `qsort` may allocate. Prims that do
   not blend are strung together by key first (`hw_prim_string`), and a
@@ -648,7 +650,8 @@ load a game need an IWAD: `IWAD=<path to freedoom1.wad>`.
 - `hw_host` - the hardware renderers, on Mesa's software OpenGL and
   Vulkan drivers: every OpenGL mode and Vulkan draw the demo, nothing is
   made on the draw path, and the upscaler's inputs arrive; and deko3d and
-  Metal on stand-ins for them.
+  Metal on stand-ins for them. `check-hexen HEXEN=<its IWAD>` goes from one
+  Hexen map to another; the CI has no such IWAD.
 - `memory` - a wad is in memory once, and nothing is read in play; and mods
   laid out in the ways that went wrong play as they should.
 - `disc` - CD images and archives of an IWAD, which it makes, play as the

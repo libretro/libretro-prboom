@@ -56,6 +56,9 @@ void I_FinishUpdate (void);
  * from; the caller draws the transition without a melt in that case. */
 dbool I_WipeSourceValid(void);
 
+/* Presents the last frame again: nothing has been drawn. */
+void I_RepeatFrame(void);
+
 /* I_StartTic
  * Called by D_DoomLoop,
  * called before processing each tic in a frame.

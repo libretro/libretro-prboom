@@ -505,7 +505,22 @@ static vissprite_t *R_NewVisSprite(void)
 int   *mfloorclip;   // dropoff overflow
 int   *mceilingclip; // dropoff overflow
 fixed_t spryscale;
-fixed_t sprtopscreen;
+int64_t sprtopscreen;  /* close to a tall one it is far off the screen */
+
+/* The rows of a post that are in between two, where they are any. */
+static INLINE dbool R_PostRows(const rpost_t *post, int highest, int lowest, int *yl, int *yh)
+{
+  const int64_t topscreen    = sprtopscreen + (int64_t)spryscale * post->topdelta;
+  const int64_t bottomscreen = topscreen + (int64_t)spryscale * post->length;
+  const int64_t t = (topscreen + FRACUNIT - 1) >> FRACBITS;
+  const int64_t b = (bottomscreen - 1) >> FRACBITS;
+
+  if (t > lowest || b < highest)
+    return FALSE;
+  *yl = t < highest ? highest : (int)t;
+  *yh = b > lowest  ? lowest  : (int)b;
+  return *yl <= *yh;
+}
 
 /* Per-column fullbright mask base for the sprite currently being drawn by
  * R_DrawVisSprite (column-major, aligned to the sprite patch column the
@@ -524,37 +539,22 @@ void R_DrawMaskedColumn(
       )
 {
   int     i;
-  int     topscreen;
-  int     bottomscreen;
   fixed_t basetexturemid = dcvars->texturemid;
 
   dcvars->texheight = patch->height; // killough 11/98
   for (i=0; i<column->numPosts; i++) {
     const rpost_t *post = &column->posts[i];
 
-    // calculate unclipped screen coordinates for post
-    topscreen = sprtopscreen + spryscale*post->topdelta;
-    bottomscreen = topscreen + spryscale*post->length;
-
-    dcvars->yl = (topscreen+FRACUNIT-1)>>FRACBITS;
-    dcvars->yh = (bottomscreen-1)>>FRACBITS;
-
-    if (dcvars->yh >= mfloorclip[dcvars->x])
-      dcvars->yh = mfloorclip[dcvars->x]-1;
-
-    if (dcvars->yl <= mceilingclip[dcvars->x])
-      dcvars->yl = mceilingclip[dcvars->x]+1;
-
     /* mceilingclip's default sentinel is -1, so a sprite whose top projects
      * above the viewport (a tall or oversized sprite) can leave yl negative.
      * The column drawers index the temp buffer and the framebuffer by yl, so a
      * negative yl reads/writes before those buffers -- a torn strip of
      * framebuffer garbage.  Clamp to the top of the screen. */
-    if (dcvars->yl < 0)
-      dcvars->yl = 0;
+    const int highest = mceilingclip[dcvars->x] + 1 > 0 ? mceilingclip[dcvars->x] + 1 : 0;
 
     // killough 3/2/98, 3/27/98: Failsafe against overflow/crash:
-    if (dcvars->yl <= dcvars->yh && dcvars->yh < viewheight)
+    if (R_PostRows(post, highest, mfloorclip[dcvars->x] - 1, &dcvars->yl, &dcvars->yh)
+        && dcvars->yh < viewheight)
     {
       dcvars->source = column->pixels + post->topdelta;
       dcvars->prevsource = prevcolumn->pixels + post->topdelta;
@@ -630,17 +630,9 @@ static void R_DrawMaskedColumnDirect(const rpatch_t *patch,
   for (i = 0; i < numposts; i++)
   {
     const rpost_t *post = &column->posts[i];
-    int topscreen    = sprtopscreen + spryscale * post->topdelta;
-    int bottomscreen = topscreen + spryscale * post->length;
-    int yl = (topscreen + FRACUNIT - 1) >> FRACBITS;
-    int yh = (bottomscreen - 1) >> FRACBITS;
+    int yl, yh;
 
-    if (yh > lowest)
-      yh = lowest;
-    if (yl < highest)
-      yl = highest;
-
-    if (yl <= yh && yh < viewheight)
+    if (R_PostRows(post, highest, lowest, &yl, &yh) && yh < viewheight)
     {
       const uint8_t *source = column->pixels + post->topdelta;
       fixed_t frac = (dcvars->texturemid - (post->topdelta << FRACBITS))
@@ -782,20 +774,12 @@ static int R_SpritePostBand(const rcolumn_t *column, int pi, int xa,
                             int *y0, int *y1, int *ys)
 {
   const rpost_t *post         = &column->posts[pi];
-  int            topscreen    = sprtopscreen + spryscale * post->topdelta;
-  int            bottomscreen = topscreen + spryscale * post->length;
-  int            yl           = (topscreen + FRACUNIT - 1) >> FRACBITS;
-  int            yh           = (bottomscreen - 1) >> FRACBITS;
+  const int      highest      = mceilingclip[xa] + 1 > 0 ? mceilingclip[xa] + 1 : 0;
+  int            yl, yh;
   fixed_t        frac;
   int            count, i0, iN;
 
-  if (yh >= mfloorclip[xa])
-    yh = mfloorclip[xa] - 1;
-  if (yl <= mceilingclip[xa])
-    yl = mceilingclip[xa] + 1;
-  if (yl < 0)
-    yl = 0;
-  if (yl > yh || yh >= viewheight)
+  if (!R_PostRows(post, highest, mfloorclip[xa] - 1, &yl, &yh) || yh >= viewheight)
     return 0;
 
   frac  = (texmid - (post->topdelta << FRACBITS)) + (yl - centery) * iscale;
@@ -1181,7 +1165,7 @@ static void R_DrawVisSprite(vissprite_t *vis, int x1, int x2)
   if (filter == RDRAW_FILTER_LINEAR)
     frac -= (FRACUNIT>>1);
   spryscale = vis->scale;
-  sprtopscreen = centeryfrac - FixedMul(dcvars.texturemid,spryscale);
+  sprtopscreen = centeryfrac - (((int64_t)dcvars.texturemid * spryscale) >> FRACBITS);
 
   // make sure the player weapon is in a static position on the screen
   if(vis->mobjflags & MF_PLAYERSPRITE)

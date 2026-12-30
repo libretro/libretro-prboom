@@ -1825,6 +1825,8 @@ int main(int argc, char **argv)
     * the control sector.
     * mkvoid=<path>: mkslope's two rooms, level, the second up a step and with
     * one of its walls in a subsector of its own that is all behind the wall.
+    * mkbars=<path>: two rooms, a grate from the ceiling between them, and the
+    * player a tenth of a unit before it at one of its holes.
     * mkopen=<path>: mkportal's windows alone, under the sky; mkopen2: with
     * the rooms they show not as deep */
    if (argc == 2 && (!strncmp(argv[1], "mkportal=", 9) || !strncmp(argv[1], "mkportals=", 10) || !strncmp(argv[1], "mkhorizon=", 10)
@@ -1835,13 +1837,14 @@ int main(int argc, char **argv)
             || !strncmp(argv[1], "mkboxes=", 8) || !strncmp(argv[1], "mkboxes2=", 9) || !strncmp(argv[1], "mkboxes3=", 9)
             || !strncmp(argv[1], "mkstep=", 7) || !strncmp(argv[1], "mklow=", 6)
             || !strncmp(argv[1], "mktree=", 7) || !strncmp(argv[1], "mkledge=", 8)
-            || !strncmp(argv[1], "mksunk=", 7) || !strncmp(argv[1], "mkvoid=", 7)))
+            || !strncmp(argv[1], "mksunk=", 7) || !strncmp(argv[1], "mkvoid=", 7)
+            || !strncmp(argv[1], "mkbars=", 7)))
    {
       int boxes = !strncmp(argv[1], "mkboxes", 7), low = !strncmp(argv[1], "mkboxes3", 8),
           box2 = low || !strncmp(argv[1], "mkboxes2", 8),
           step = !strncmp(argv[1], "mkstep", 6), tree = !strncmp(argv[1], "mktree", 6),
           ledge = !strncmp(argv[1], "mkledge", 7), sunk = !strncmp(argv[1], "mksunk", 6),
-          hollow = !strncmp(argv[1], "mkvoid", 6),
+          hollow = !strncmp(argv[1], "mkvoid", 6), bars = !strncmp(argv[1], "mkbars", 6),
           five = tree || !strncmp(argv[1], "mklow", 5), skies = boxes || !strncmp(argv[1], "mkskies", 7),
           hid = skies || step || five || ledge || !strncmp(argv[1], "mkhidden", 8), hor = argv[1][2] == 'h' && !hid, slo = !strncmp(argv[1], "mkslope", 7), slab = !strncmp(argv[1], "mkslab", 6);
       int wet = sunk || !strncmp(argv[1], "mkwater", 7), crowd = !strncmp(argv[1], "mkcrowd", 7);
@@ -1910,8 +1913,8 @@ int main(int argc, char **argv)
          return 2;
       m += sprintf(map + m, "namespace = \"%s\";\n", wet || crowd ? "doom" : "zdoom");
       for (k = 0; k < nv; k++)
-         m += sprintf(map + m, "vertex { x = %d.0; y = %d.0; }\n",
-               hid ? hid_vert[k][0] : vert[k][0], hid ? hid_vert[k][1] : vert[k][1] + (hollow && k > 5 ? 600 : 0));
+         m += sprintf(map + m, "vertex { x = %d.%d; y = %d.0; }\n",
+               hid ? hid_vert[k][0] : vert[k][0], bars && (k == 2 || k == 3) ? 1 : 0, hid ? hid_vert[k][1] : vert[k][1] + (hollow && k > 5 ? 600 : 0));
       for (k = 0; k < 4 && hid; k++)
          m += sprintf(map + m, "sector { heightfloor = %d; heightceiling = %d; "
                "texturefloor = \"%s\"; textureceiling = \"%s\"; lightlevel = %d; }\n",
@@ -1938,14 +1941,14 @@ int main(int argc, char **argv)
                k == 1 && hor ? " id = 6;" : k < 2 ? " id = 5;" : "");
       for (k = 0; k < nl; k++)
          m += sprintf(map + m, "sidedef { sector = %d; texturemiddle = \"%s\";%s }\n",
-               line[k][2], k == 2 ? "-" : wall[line[k][2]],
+               line[k][2], k == 2 ? bars ? "MIDGRATE" : "-" : wall[line[k][2]],
                k == 2 && (ledge || hollow) ? " texturebottom = \"BROWN96\"; texturetop = \"BROWN96\";" : "");
       m += sprintf(map + m, "sidedef { sector = 1; }\n");
       for (k = 0; k < nl; k++)
          m += sprintf(map + m, "linedef { v1 = %d; v2 = %d; sidefront = %d; %s%s }\n",
                line[k][0], line[k][1], k,
                k == 2 ? hid ? "sideback = 19; twosided = true;" : "sideback = 15; twosided = true;" : "blocking = true;",
-               crowd || under || hollow ? "" : step || five || ledge ? "" : hid ? k == 1 ? " id = 10; special = 156; arg0 = 11; arg3 = 1;"
+               crowd || under || hollow || bars ? "" : step || five || ledge ? "" : hid ? k == 1 ? " id = 10; special = 156; arg0 = 11; arg3 = 1;"
                   : k == (skies ? 12 : 14) ? " id = 11; special = 156; arg0 = 10; arg3 = 1;" : k == 4 ? " special = 9;" : "" : wet ? k == 2 ? " special = 161; id = 8;" : k == 7 ? " special = 242; id = 7;" : ""
                : slab ? k == 2 ? " special = 20; arg0 = 8; arg1 = 8; arg2 = 24; playeruse = true; repeatspecial = true;"
                   : k == 7 ? " special = 160; arg0 = 7; arg1 = 1; arg3 = 255;"
@@ -1965,11 +1968,12 @@ int main(int argc, char **argv)
                /* and its ceiling a skybox portal: the camera stands in
                 * the second room */
                : k == 7 ? " special = 57; arg0 = 5; arg1 = 2; arg2 = 1;" : "");
-      for (k = 0; k < (hor || hid || slo || slab || wet || crowd || hollow ? 1 : 7); k++)
+      for (k = 0; k < (hor || hid || slo || slab || wet || crowd || hollow || bars ? 1 : 7); k++)
          m += sprintf(map + m, "thing { x = %d.0; y = %d.0; angle = %d; type = %d; id = %d; "
                "skill1 = true; skill2 = true; skill3 = true; skill4 = true; "
                "skill5 = true; single = true; }\n",
-               slab || wet || crowd ? 80 : thing[k][0], slab || wet || crowd ? 128 : thing[k][1], slab || wet || crowd ? 0 : 45, thing[k][2], thing[k][3]);
+               slab || wet || crowd ? 80 : bars ? 128 : thing[k][0],
+               slab || wet || crowd ? 128 : bars ? 112 : thing[k][1], slab || wet || crowd || bars ? 0 : 45, thing[k][2], thing[k][3]);
       for (k = 0; k < 3 && tree; k++)
          m += sprintf(map + m, "thing { x = %d.0; y = %d.0; angle = 0; type = %d; "
                "skill1 = true; skill2 = true; skill3 = true; skill4 = true; "

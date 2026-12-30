@@ -483,7 +483,7 @@ void R_DrawDecalsForSeg(struct drawseg_s *ds_, int rx1, int rx2)
             - (int64_t)dcvars.texturemid * colscale;
         if (t > ((int64_t)MAX_SCREENHEIGHT << (FRACBITS * 2)))
           continue;
-        sprtopscreen = (long)(t >> FRACBITS);
+        sprtopscreen = t >> FRACBITS;
         /* R_DrawMaskedColumn steps texel offsets to screen rows with the
          * global spryscale; it carries the yscale-stretched scale so the
          * texture is drawn at its intended height, while the anchor above

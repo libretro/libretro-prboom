@@ -289,6 +289,11 @@ void R_RenderMaskedSegRange(drawseg_t *ds, int x1, int x2)
    angle_t angle;
    fixed_t mulo, muhi;
 
+   /* The eye is in it, and a texel of it would be all there is to see: as
+    * nothing is with a hardware renderer, whose near plane cuts it. */
+   if (D_abs(ds->rw_distance) < FRACUNIT && !ds->curline->frontsector->ffloors)
+      return;
+
    R_SetDefaultDrawColumnVars(&dcvars);
 
    /* Calculate light table.
@@ -528,7 +533,7 @@ void R_RenderMaskedSegRange(drawseg_t *ds, int x1, int x2)
          if (t + (int64_t) textureheight[texnum] * spryscale < 0 ||
                t > (int64_t) MAX_SCREENHEIGHT << FRACBITS*2)
             continue;        // skip if the texture is out of screen's range
-         sprtopscreen = (long)(t >> FRACBITS);
+         sprtopscreen = t >> FRACBITS;
       }
 
       dcvars.iscale = 0xffffffffu / (unsigned) spryscale;

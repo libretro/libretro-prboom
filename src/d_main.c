@@ -403,7 +403,11 @@ void D_Display (void)
             HW_RenderPlayerView (&players[displayplayer]);
           }
           else
+          {
+            /* before what it is drawn with, not with the status bar after */
+            ST_SetPalette();
             R_RenderPlayerView (&players[displayplayer]);
+          }
         }
         if (automapmode & am_active)
           AM_Drawer();

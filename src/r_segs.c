@@ -1444,7 +1444,7 @@ void R_StoreWallRange(const int start, const int stop)
 {
    fixed_t hyp;
    angle_t offsetangle;
-   int     ffloorseg = 0;
+   int     ffloorseg = 0, sky_step;
 
    if (ds_p == drawsegs+maxdrawsegs)   // killough 1/98 -- fix 2s line HOM
    {
@@ -1637,7 +1637,17 @@ void R_StoreWallRange(const int start, const int stop)
             && backsector->ceilingpic == skyflatnum)
          worldtop = worldhigh;
 
-      markfloor = worldlow != worldbottom
+      /* and for a step up between two skies with nothing on it, to a sector
+       * that is shut: nothing is seen in there, nor would anything be drawn
+       * over what was on the screen before */
+      sky_step = frontsector->floorpic == skyflatnum
+            && backsector->floorpic == skyflatnum
+            && backsector->ceilingheight <= backsector->floorheight
+            && worldlow > worldbottom && !curline->sidedef->bottomtexture;
+      if (sky_step)
+         worldbottom = worldlow;
+
+      markfloor = sky_step || worldlow != worldbottom
          || frontsector->floor_slope || backsector->floor_slope
          || backsector->floorpic != frontsector->floorpic
          || backsector->lightlevel != frontsector->lightlevel
@@ -1653,7 +1663,8 @@ void R_StoreWallRange(const int start, const int stop)
          // killough 4/17/98: draw floors if different light levels
          || backsector->floorlightsec != frontsector->floorlightsec
 
-         /* a sky with another skybox is another sky */
+         /* a sky with another skybox is another sky.  One that a line gives
+          * (271, 272) is not: maps count on the farther having the rest */
          || (backsector->skybox != frontsector->skybox && frontsector->floorpic == skyflatnum)
          ;
 

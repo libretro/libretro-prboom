@@ -121,6 +121,7 @@ typedef struct hw_drawn
    float x, y, x0, y0, x1, y1, zt, zb, u0, u1;
    float lo, hi;            /* the floor and ceiling where it is */
    float dist, front;       /* how far off it is, and its nearest part */
+   float order;             /* and that, less for those before others on one spot */
    float l, r;              /* its sides on the screen */
    unsigned tex, glow;      /* its texture, and that of what glows of it */
    hw_vertex_t looks;       /* a corner of it, but for where */
@@ -4790,6 +4791,14 @@ static void hw_seg_sky(hw_ctx_t *c, const hw_wallpos_t *w, float z1, float z2)
    hw_put(v + 3, w->x2, w->y2, level_top, 0.0f, 0.0f, 255, 0, 255);
 }
 
+/* A step up between two sky floors with nothing on it, to a sector that is
+ * shut: sky, as in software (sky_step in R_StoreWallRange). */
+static int hw_sky_step(const seg_t *seg, const sector_t *f, const sector_t *b)
+{
+   return f->floorpic == skyflatnum && b->floorpic == skyflatnum
+      && b->ceilingheight <= b->floorheight && b->floorheight > f->floorheight && !seg->sidedef->bottomtexture;
+}
+
 static void hw_seg(hw_ctx_t *c, const seg_t *seg, const sector_t *front)
 {
    sector_t tempsec;
@@ -4952,6 +4961,20 @@ static void hw_seg(hw_ctx_t *c, const seg_t *seg, const sector_t *front)
             anchor = HW_F(back->floorheight);
          hw_wall(c, &w, tex, HW_ST_OPAQUE, hw_min(bf1, fc1), ff1, hw_min(bf2, fc2), ff2,
                anchor + rowoff, light, 255);
+      }
+      else if (hw_sky_step(seg, front, back))
+      {
+         hw_vertex_t *v;
+         c->face.pz  = ff1 < ff2 ? ff1 : ff2;
+         c->face.zhi = hw_max(bf1, bf2);
+         c->face.lit = 0;
+         if ((v = HW_Alloc(c, HW_TEX_WHITE, HW_ST_SKYMASK, c->view, 4, w.dist)) != NULL)
+         {
+            hw_put(v + 0, w.x1, w.y1, bf1, 0.0f, 0.0f, 255, 0, 255);
+            hw_put(v + 1, w.x1, w.y1, ff1, 0.0f, 0.0f, 255, 0, 255);
+            hw_put(v + 2, w.x2, w.y2, ff2, 0.0f, 0.0f, 255, 0, 255);
+            hw_put(v + 3, w.x2, w.y2, bf2, 0.0f, 0.0f, 255, 0, 255);
+         }
       }
       /* the two-sided middle: once, not tiled, in the opening */
       tex = c->keeping ? keep_wall(side->midtexture) : texturetranslation[side->midtexture];
@@ -5302,7 +5325,7 @@ static int hw_seg_gaps(hw_ctx_t *c, const seg_t *seg, int what)
    }
    upper = !side->toptexture && b->ceilingheight < f->ceilingheight
       && !(f->ceilingpic == skyflatnum && b->ceilingpic == skyflatnum);
-   lower = !side->bottomtexture && b->floorheight > f->floorheight;
+   lower = !side->bottomtexture && b->floorheight > f->floorheight && !hw_sky_step(seg, f, b);
    band  = what != GAPS_KEPT && f->ceilingpic == skyflatnum && b->ceilingpic == skyflatnum
       && HW_F(b->ceilingheight) < level_top && hw_marks(seg, f, b, 0);
    if (!upper && !lower && !band)
@@ -6013,8 +6036,24 @@ static void hw_sprite_wall(hw_sprcols_t *e, const float *run, int front, float a
 #endif
 }
 
+/* Whether a line hides any of a thing behind it that is seen from z0 to z1:
+ * over a step no higher than SPR_STEP all of it is in the opening.  Put
+ * behind the line for that, it would be behind all else that is there. */
+#define SPR_STEP 2.0f
+static int hw_line_hides(const line_t *l, float z0, float z1)
+{
+   const sector_t *f = l->frontsector, *b = l->backsector;
+   fixed_t floor, ceiling;
+   if (!f || !b || l->sidenum[0] < 0 || sides[l->sidenum[0]].midtexture
+         || f->floor_slope || b->floor_slope || f->ceiling_slope || b->ceiling_slope)
+      return 1;
+   floor   = f->floorheight > b->floorheight ? f->floorheight : b->floorheight;
+   ceiling = f->ceilingheight < b->ceilingheight ? f->ceilingheight : b->ceilingheight;
+   return HW_F(floor) > z0 + SPR_STEP || HW_F(ceiling) < z1 - SPR_STEP;
+}
+
 static int hw_sprite_cols(float *pull, int *upto, float x, float y, float x0, float y0,
-      float x1, float y1, float dist)
+      float x1, float y1, float dist, float z0, float z1)
 {
    float lo_x = x0 < x1 ? x0 : x1, hi_x = x0 < x1 ? x1 : x0;
    float lo_y = y0 < y1 ? y0 : y1, hi_y = y0 < y1 ? y1 : y0;
@@ -6099,6 +6138,8 @@ static int hw_sprite_cols(float *pull, int *upto, float x, float y, float x0, fl
                 * it, and one farther does not */
                side = hw_wall_side(px, py, dx, dy, dist);
                if (side == 2 || side == (front ? -1 : 1))
+                  continue;
+               if (!front && !hw_line_hides(l, z0, z1))
                   continue;
                if (n == 1)
                {
@@ -6334,6 +6375,7 @@ static void hw_sprites_order(hw_sprset_t *s, int n, int pulled)
       {
          hw_drawn_t *p = &drawn[by[k].i];
          int over = covers[k - i] > 8 ? 8 : covers[k - i];
+         p->order = p->dist - SPR_LIFT * 0.25f * (float)over;
          for (a = 0; over && a < p->nrows * p->ncols; a++)
          {
             float to = s->dist[p->quad + a] - SPR_LIFT * 0.25f * (float)over;
@@ -6412,7 +6454,8 @@ static void hw_sprites_cut(hw_sprset_t *s)
          break;
       n = hw_sprite_rows(rows, d->zt, d->zb, d->h, d->beyond, d->lo, d->hi);
       d->nrows = (short)(n - 1);
-      d->ncols = (short)hw_sprite_cols(cols, upto, d->x, d->y, d->x0, d->y0, d->x1, d->y1, d->dist);
+      d->ncols = (short)hw_sprite_cols(cols, upto, d->x, d->y, d->x0, d->y0, d->x1, d->y1, d->dist,
+            hw_max(d->zb, d->lo), hw_min(d->zt, d->hi));
       d->row  = nrow;
       d->edge = nedge;
       d->quad = nquads;
@@ -6432,7 +6475,7 @@ static void hw_sprites_cut(hw_sprset_t *s)
       }
       nedge += (unsigned)d->ncols + 1u;
       dist = s->dist + nquads;
-      d->front = d->dist;
+      d->front = d->order = d->dist;
       for (row = 0; row < d->nrows; row++)
       {
          float pull = rows[row].pull < rows[row + 1].pull ? rows[row].pull : rows[row + 1].pull;
@@ -6497,7 +6540,7 @@ static void hw_sprites_room(hw_ctx_t *c, hw_sprset_t *s)
          d->nrows = 0;
          continue;
       }
-      if (!hw_alloc_quad(c, tex, d->state, d->dist))
+      if (!hw_alloc_quad(c, tex, d->state, d->order))
       {
          d->nrows = 0;
          continue;
@@ -6512,18 +6555,18 @@ static void hw_sprites_room(hw_ctx_t *c, hw_sprset_t *s)
          }
          else
             while (--n)
-               hw_alloc_quad(c, tex, d->state, d->dist);
+               hw_alloc_quad(c, tex, d->state, d->order);
          continue;
       }
       for (;;)
       {
          if (d->glow)
-            HW_Alloc(c, HW_TEXREF(HW_TK_HANDLE, d->glow), HW_ST_TRANS, c->view, 4, d->dist);
+            HW_Alloc(c, HW_TEXREF(HW_TK_HANDLE, d->glow), HW_ST_TRANS, c->view, 4, d->order);
          if (d->hued)
-            HW_Alloc(c, tex, HW_ST_ADD, c->view, 4, d->dist);
+            HW_Alloc(c, tex, HW_ST_ADD, c->view, 4, d->order);
          if (!--n)
             break;
-         hw_alloc_quad(c, tex, d->state, d->dist);
+         hw_alloc_quad(c, tex, d->state, d->order);
       }
    }
 }
@@ -7192,6 +7235,10 @@ static int hw_marks(const seg_t *seg, const sector_t *f, const sector_t *b, int 
    if (!b || b->lightlevel != f->lightlevel || b->ceilingheight <= f->floorheight
          || b->floorheight >= f->ceilingheight)
       return 1;
+   /* a sky with another skybox is another sky, one that a line gives is not */
+   if ((floor ? f->floorpic : f->ceilingpic) == skyflatnum
+         && (b->skybox != f->skybox || (floor && hw_sky_step(seg, f, b))))
+      return 1;
    if (sector_portals_active && seg->frontsector != seg->backsector)
    {
       const secportal_t *sp = floor ? floorportals : ceilingportals;
@@ -7316,9 +7363,10 @@ static void hw_sky_windows(hw_ctx_t *c, const hw_sky_t *first, const hw_skyto_t 
                continue;
             if (floor)
             {
-               z = HW_F(front->floorheight);
-               if (z >= hw_view.z)
+               if ((z = HW_F(front->floorheight)) >= hw_view.z)
                   continue;
+               if (back && hw_sky_step(seg, front, back))
+                  z = HW_F(back->floorheight);
             }
             else
                z = HW_F(back && back->ceilingpic == skyflatnum ? back->ceilingheight : front->ceilingheight);

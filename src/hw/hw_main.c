@@ -30,6 +30,8 @@
 #include "../config.h"
 #include "../p_sectorportal.h"
 #include "../p_lineportal.h"
+#include "../p_ffloor.h"
+#include "../p_slope.h"
 #include "../u_voxel.h"
 #include "../u_dynlight.h"
 
@@ -38,7 +40,6 @@
 #endif
 
 #define HW_MAX_SLICES (HW_KEEP_CTX - 1)
-#define HW_NEAR HW_VIEW_NEAR
 #define HW_FAR  65536.0f
 /* the software screen's "nothing drawn here" */
 #define HW_KEY32 V_KEY32
@@ -517,6 +518,44 @@ static int mat_invert(float *out, const float *m)
    return 1;
 }
 
+/* The near plane, HW_VIEW_NEAR off but where a floor or a ceiling is as
+ * close to the eye: there it would cut a hole in it at the screen's edge.
+ * What is at h over or under the eye is no nearer than half of that along
+ * the view, even in the corners of a wide one. */
+#define HW_VIEW_NEAREST 0.25f
+static float view_near = HW_VIEW_NEAR;
+
+static float hw_near_plane(fixed_t height, float at)
+{
+   float h = 0.5f * (float)fabs(HW_F(height) - hw_view.z);
+   return h < at ? h : at;
+}
+
+static void hw_set_near(const mobj_t *mo)
+{
+   const sector_t *sec = R_PointInSubsector(viewx, viewy)->sector;
+   const ffloor_t *ff;
+   float at = HW_VIEW_NEAR;
+   at = hw_near_plane(P_FloorZAtPoint(sec, viewx, viewy), at);
+   at = hw_near_plane(P_CeilingZAtPoint(sec, viewx, viewy), at);
+   if (mo)
+   {
+      at = hw_near_plane(mo->floorz, at);
+      at = hw_near_plane(mo->ceilingz, at);
+   }
+   if (sec->heightsec != -1)
+   {
+      at = hw_near_plane(sectors[sec->heightsec].floorheight, at);
+      at = hw_near_plane(sectors[sec->heightsec].ceilingheight, at);
+   }
+   for (ff = sec->ffloors; ff; ff = ff->next)
+   {
+      at = hw_near_plane(ff->model->floorheight, at);
+      at = hw_near_plane(ff->model->ceilingheight, at);
+   }
+   view_near = at < HW_VIEW_NEAREST ? HW_VIEW_NEAREST : at;
+}
+
 /* world to clip, with a sub-pixel shift of (jx, jy) pixels */
 static void hw_view_matrix(float *m, float jx, float jy, float vw, float vh)
 {
@@ -533,13 +572,13 @@ static void hw_view_matrix(float *m, float jx, float jy, float vw, float vh)
    u[0] = -sp * cy; u[1] = -sp * sy; u[2] = cp;
    if (hw_caps & HW_CAP_DEPTH_ZERO_ONE)
    {
-      a = HW_FAR / (HW_FAR - HW_NEAR);
-      b = -HW_FAR * HW_NEAR / (HW_FAR - HW_NEAR);
+      a = HW_FAR / (HW_FAR - view_near);
+      b = -HW_FAR * view_near / (HW_FAR - view_near);
    }
    else
    {
-      a = (HW_FAR + HW_NEAR) / (HW_FAR - HW_NEAR);
-      b = -2.0f * HW_FAR * HW_NEAR / (HW_FAR - HW_NEAR);
+      a = (HW_FAR + view_near) / (HW_FAR - view_near);
+      b = -2.0f * HW_FAR * view_near / (HW_FAR - view_near);
    }
    for (i = 0; i < 3; i++)
    {
@@ -789,6 +828,7 @@ void HW_RenderPlayerView(player_t *player)
    hw_view.pitch = -(float)((double)(int)viewpitch * (2.0 * M_PI / 4294967296.0));
    hw_view.tan_h = (float)centerx / HW_F(focallength);
    hw_view.tan_v = ((float)viewheight * 0.5f) / HW_F(projectiony);
+   hw_set_near(player ? player->mo : NULL);
    hw_view.fx = (float)cos(hw_view.yaw);
    hw_view.fy = (float)sin(hw_view.yaw);
    hw_view.fz = 0.0f;

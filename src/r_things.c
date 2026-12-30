@@ -1348,6 +1348,7 @@ static void R_ProjectSprite (mobj_t* thing, int lightlevel)
    fixed_t fx, fy, fz;
    fixed_t gxt, gyt;
    fixed_t tz;
+   fixed_t gzb;
    int width;
 
    /* Hexen: buried thrust spikes, dormant wraiths etc. are flagged
@@ -1580,6 +1581,14 @@ static void R_ProjectSprite (mobj_t* thing, int lightlevel)
 
       gzt = fz + (patch->topoffset * FRACUNIT);
       width = patch->width;
+      /* what is drawn about its middle, as an explosion is, hangs below
+       * where the thing is */
+      gzb = (patch->topoffset - patch->height) * FRACUNIT;
+      if (gzb > 0)
+         gzb = 0;
+      else if (thing->info && thing->info->spritescale > FRACUNIT)
+         gzb = FixedMul(gzb, thing->info->spritescale);
+      gzb += fz;
    }
 
    // off the side?
@@ -1589,7 +1598,7 @@ static void R_ProjectSprite (mobj_t* thing, int lightlevel)
    // killough 4/9/98: clip things which are out of view due to height
    // e6y: fix of hanging decoration disappearing in Batman Doom MAP02
    // centeryfrac -> viewheightfrac
-   if (fz  > viewz + FixedDiv(viewheightfrac, xscale) ||
+   if (gzb > viewz + FixedDiv(viewheightfrac, xscale) ||
          gzt < viewz - FixedDiv(viewheightfrac-viewheight, xscale))
       return;
 

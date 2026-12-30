@@ -219,7 +219,14 @@ and nothing of Doom.
   (`hw_sprite_cols`), and a nearer sprite such a part would cover is
   drawn nearer still (`hw_sprites_order`). The walls are held
   against it from copies made with the level (`line_box`, `line_run`), in
-  four columns at once where there is SSE2: change both ways alike.
+  four columns at once where there is SSE2: change both ways alike. A
+  part is put behind a line only where the line hides some of it
+  (`hw_line_hides`): behind a low step it would be behind all else there.
+  See-through things on one spot are blended in the order the others are
+  drawn over each other (`order`, not `dist`).
+- **The near plane comes closer where the eye is at a floor or a ceiling**
+  (`hw_set_near`); `HW_VIEW_NEAR` is the most it is, and the least a sprite
+  is drawn at.
 - **Where another sky ends is looked up, not asked each frame.**
   `hw_sky_segs` has the segs of a subsector that may have a sky over them
   (`hw_marks`) for as long as its sectors' counts and `walls` stand. What

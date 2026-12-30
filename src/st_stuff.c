@@ -1675,6 +1675,11 @@ int ST_HeldFrom(dbool statusbaron, dbool refresh)
   return st_raven_held ? st_raven_from : SCREENHEIGHT;
 }
 
+void ST_SetPalette(void)
+{
+  ST_doPaletteStuff();
+}
+
 void ST_Drawer(dbool statusbaron, dbool refresh, dbool fullmenu)
 {
   /* cph - let status bar on be controlled

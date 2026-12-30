@@ -60,6 +60,10 @@ dbool   ST_Responder(event_t* ev);
 // Called by main loop.
 void ST_Ticker(void);
 
+/* Sets the palette the player's pain, pickups and suit ask for.  ST_Drawer
+ * does; the software renderer needs it before the view. */
+void ST_SetPalette(void);
+
 // Called by main loop.
 void ST_Drawer(dbool   st_statusbaron, dbool   refresh, dbool   fullmenu);
 

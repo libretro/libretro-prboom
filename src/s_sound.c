@@ -720,6 +720,8 @@ dbool S_GetSoundPlayingInfo(void *origin, int sound_id)
   return false;
 }
 
+/* All of them: S_getChannel takes the first free channel without a look at
+ * those after it, so an origin can have two, and is freed after this. */
 void S_StopSound(void *origin)
 {
   int cnum;
@@ -732,10 +734,24 @@ void S_StopSound(void *origin)
     if (channels[cnum].sfxinfo && channels[cnum].origin == origin)
       {
         S_StopChannel(cnum);
-        break;
       }
 }
 
+
+/* The memory of what this is goes: a thing may make a sound after it was
+ * removed, as a missile that sinks into lava does. The sound plays on as it
+ * was last heard. */
+void S_ForgetOrigin(const void *origin)
+{
+  int cnum;
+
+  if (nosfxparm)
+    return;
+
+  for (cnum = 0; cnum < numChannels; cnum++)
+    if (channels[cnum].origin == origin)
+      channels[cnum].origin = NULL;
+}
 
 //
 // Stop and resume music, during game PAUSE.
@@ -1212,7 +1228,7 @@ void S_StopChannel(int cnum)
 int S_AdjustSoundParams(mobj_t *listener, degenmobj_t *source,
                         int *vol, int *sep, int *pitch)
 {
-  fixed_t adx, ady,approx_dist;
+  int64_t adx, ady, approx_dist;
   angle_t angle;
 
   //jff 1/22/98 return if sound is not enabled
@@ -1237,8 +1253,13 @@ int S_AdjustSoundParams(mobj_t *listener, degenmobj_t *source,
 
   // calculate the distance to sound origin
   //  and clip it if necessary
-  adx = D_abs(listener->x - source->x);
-  ady = D_abs(listener->y - source->y);
+  // the far corners of a big map are more than a fixed_t apart
+  adx = (int64_t)listener->x - source->x;
+  ady = (int64_t)listener->y - source->y;
+  if (adx < 0)
+    adx = -adx;
+  if (ady < 0)
+    ady = -ady;
 
   // From _GG1_ p.428. Appox. eucledian distance fast.
   approx_dist = adx + ady - ((adx < ady ? adx : ady)>>1);
@@ -1277,7 +1298,7 @@ int S_AdjustSoundParams(mobj_t *listener, degenmobj_t *source,
   else
   {
     // distance effect
-    *vol = (snd_SfxVolume * ((S_CLIPPING_DIST-approx_dist)>>FRACBITS) * 8)
+    *vol = (snd_SfxVolume * (int)((S_CLIPPING_DIST-approx_dist)>>FRACBITS) * 8)
       / S_ATTENUATOR;
     s_fine_vol = (int)(((int64_t)snd_SfxVolume * 8
                         * (S_CLIPPING_DIST-approx_dist))

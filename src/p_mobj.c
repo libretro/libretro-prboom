@@ -517,7 +517,7 @@ static void P_XYMovement (mobj_t* mo)
           {
           case HEXEN_MT_CENTAUR:
           case HEXEN_MT_CENTAURLEADER:
-            if ((D_abs((int) angle - (int) BlockingMobj->angle) >> 24) > 45 ||
+            if ((D_abs((int) (angle - BlockingMobj->angle)) >> 24) > 45 ||
                 mo->type == HEXEN_MT_HOLY_FX)
               {
               explode_it = TRUE;
@@ -1727,6 +1727,25 @@ int P_ItemQueue(int i, int *words, int count)
 }
 
 
+/* What a player keeps of other things, and does not count as a reference:
+ * who hurt it last, who poisoned it, its rain. NULL for all of it. */
+void P_PlayersForget (const mobj_t *mobj)
+{
+  int i;
+  for (i = 0; i < MAXPLAYERS; i++)
+  {
+    player_t *p = &players[i];
+    if (!mobj || p->attacker == mobj)
+      p->attacker = NULL;
+    if (!mobj || p->poisoner == mobj)
+      p->poisoner = NULL;
+    if (!mobj || p->rain1 == mobj)
+      p->rain1 = NULL;
+    if (!mobj || p->rain2 == mobj)
+      p->rain2 = NULL;
+  }
+}
+
 //
 // P_RemoveMobj
 //
@@ -1734,6 +1753,7 @@ int P_ItemQueue(int i, int *words, int count)
 void P_RemoveMobj (mobj_t* mobj)
 {
   P_BloodQueueUnhook(mobj);
+  P_PlayersForget(mobj);
 
   /* If the active ACS view camera is being removed, drop the view back to
    * the player so the renderer never reads a freed mobj. */

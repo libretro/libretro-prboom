@@ -490,6 +490,10 @@ void P_TouchSpecialThing(mobj_t *special, mobj_t *toucher)
   int      sound;
   fixed_t  delta = special->z - toucher->z;
 
+  /* a wad may let a monster pick things up, but there is no one to have them */
+  if (!toucher->player)
+    return;
+
   if (heretic)
   {
     Heretic_P_TouchSpecialThing(special, toucher);
@@ -2507,7 +2511,7 @@ void P_DamageMobj(mobj_t *target,mobj_t *inflictor, mobj_t *source, int damage)
       unsigned ang = R_PointToAngle2 (inflictor->x, inflictor->y,
                                       target->x,    target->y);
 
-      fixed_t thrust = damage*(FRACUNIT>>3)*100/target->info->mass;
+      fixed_t thrust = (int)((unsigned)damage*(FRACUNIT>>3)*100)/target->info->mass;
 
       // make fall forwards sometimes
       if ( damage < 40 && damage > target->health

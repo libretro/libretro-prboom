@@ -12,6 +12,10 @@
  *   older    the same, with a state loaded that the one before it saved: as a
  *            build that made other weapons of the wad would have
  *
+ *   none     one of the things the stock tables leave to a wad, which says
+ *            that nothing is dropped, stands before the player and is shot
+ *   drop     the same, and the wad does not say: that is nothing too
+ *
  * None may hang.  The gun has to look after the shot as before it, and not
  * during it; the pistol unlike the stock one; and with the DEHACKED lump the
  * weapon is what that says, here the stock one, in that state too. */
@@ -35,7 +39,7 @@
 #define STATE_AT   400
 #define TOO_LONG   100          /* seconds, for a session of three or so */
 
-enum { STOCK, FIST, ROUND, PISTOL, MBF21, OLDER, SESSIONS };
+enum { STOCK, FIST, ROUND, PISTOL, MBF21, OLDER, NONE, DROP, SESSIONS };
 
 static int      mode;
 static int      frame_no;
@@ -53,8 +57,9 @@ static void video_refresh(const void *data, unsigned w, unsigned h, size_t pitch
    unsigned x, y;
    if (!p || (frame_no != BEFORE && frame_no != DURING && frame_no != AFTER))
       return;
-   /* over the status bar and under the hole the shot leaves in the wall */
-   for (y = h * 108 / 200; y < h * 166 / 200; y++)
+   /* all of the view with a target in it; else over the status bar and
+    * under the hole the shot leaves in the wall */
+   for (y = mode >= NONE ? 0 : h * 108 / 200; y < h * 166 / 200; y++)
       for (x = w * 5 / 16 * bpp; x < w * 11 / 16 * bpp; x++)
          hash = (hash ^ p[y * pitch + x]) * 16777619u;
    out[frame_no == BEFORE ? 0 : frame_no == DURING ? 1 : 2] = hash;
@@ -158,6 +163,14 @@ static const char pistol[] =
 static const char dehacked[] =
    "Patch File for DeHackEd v3.0\nDoom version = 2021\nPatch format = 6\n";
 
+#define TARGET \
+   "Patch File for DeHackEd v3.0\nDoom version = 2021\nPatch format = 6\n\n" \
+   "Thing 151 (Target)\nID # = 8001\nHit points = 1\nWidth = 1310720\n" \
+   "Height = 3670016\nMass = 100\nBits = 6\nInitial frame = 886\n" \
+   "Death frame = 457\n"
+static const char target_none[] = TARGET "Dropped item = 0\n";
+static const char target[] = TARGET;
+
 /* E1M1 as one square room, and what the session adds */
 static int write_map(const char *path, int s)
 {
@@ -166,7 +179,7 @@ static int write_map(const char *path, int s)
       "REJECT", "BLOCKMAP", "DECORATE", "DEHACKED" };
    /* clockwise, so that the lines face into the room */
    static const short vx[4][2] = { {0,0}, {0,256}, {256,256}, {256,0} };
-   static unsigned char things[10], lines[4 * 14], sides[4 * 30], verts[16];
+   static unsigned char things[20], lines[4 * 14], sides[4 * 30], verts[16];
    static unsigned char nodes[128], sectors[26], reject[1];
    const unsigned char *data[LUMPS];
    size_t len[LUMPS];
@@ -178,8 +191,12 @@ static int write_map(const char *path, int s)
                         : s == STOCK ? "" : pistol;
    const int lumps = s == STOCK ? LUMPS - 2 : s >= MBF21 ? LUMPS : LUMPS - 1;
 
+   const char *patch = s == NONE ? target_none : s == DROP ? target : dehacked;
+
    put16(things, 160); put16(things + 2, 96);
    put16(things + 4, 90); put16(things + 6, 1); put16(things + 8, 7);
+   put16(things + 10, 160); put16(things + 12, 200);
+   put16(things + 14, 270); put16(things + 16, 8001); put16(things + 18, 7);
    for (i = 0; i < 4; i++)
    {
       put16(verts + i * 4, (unsigned)vx[i][0]);
@@ -229,7 +246,7 @@ static int write_map(const char *path, int s)
    put32(nodes + nlen, 0x80000000UL);   nlen += 4;
 
    data[0] = hdr;      len[0] = 0;
-   data[1] = things;   len[1] = sizeof(things);
+   data[1] = things;   len[1] = s >= NONE ? 20 : 10;
    data[2] = lines;    len[2] = sizeof(lines);
    data[3] = sides;    len[3] = sizeof(sides);
    data[4] = verts;    len[4] = sizeof(verts);
@@ -240,7 +257,7 @@ static int write_map(const char *path, int s)
    data[9] = reject;   len[9] = sizeof(reject);
    data[10] = hdr;     len[10] = 0;   /* the core makes the blockmap */
    data[11] = (const unsigned char*)decorate; len[11] = strlen(decorate);
-   data[12] = (const unsigned char*)dehacked; len[12] = sizeof(dehacked) - 1;
+   data[12] = (const unsigned char*)patch; len[12] = strlen(patch);
 
    f = fopen(path, "wb");
    if (!f)
@@ -359,7 +376,7 @@ static int run_session(const char *core, const char *path, int fd)
 
 int main(int argc, char **argv)
 {
-   static const char *const what[SESSIONS] = { "stock", "fist", "round", "pistol", "mbf21", "older" };
+   static const char *const what[SESSIONS] = { "stock", "fist", "round", "pistol", "mbf21", "older", "none", "drop" };
    uint32_t got[SESSIONS][3];
    char cwd[PATH_MAX], iwad[PATH_MAX], m3u[PATH_MAX + 32];
    FILE *f;
@@ -420,7 +437,7 @@ int main(int argc, char **argv)
          printf("FAIL: %s: no shot was fired\n", what[s]);
          bad = 1;
       }
-      if (s != ROUND && got[s][0] != got[s][2])
+      if (s != ROUND && s < NONE && got[s][0] != got[s][2])
       {
          printf("FAIL: %s: the gun is not back as it was\n", what[s]);
          bad = 1;
@@ -441,6 +458,16 @@ int main(int argc, char **argv)
    if (memcmp(got[OLDER], got[STOCK], sizeof(got[STOCK])))
    {
       printf("FAIL: the weapon is lost in a state of other weapons\n");
+      return 1;
+   }
+   if (got[NONE][0] == got[NONE][2])
+   {
+      printf("FAIL: the target was not shot\n");
+      return 1;
+   }
+   if (memcmp(got[DROP], got[NONE], sizeof(got[NONE])))
+   {
+      printf("FAIL: a wad's own thing drops what it does not name\n");
       return 1;
    }
    printf("decorate_weapon: they fire, and are ready again\n");

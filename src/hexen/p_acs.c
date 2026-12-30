@@ -194,6 +194,10 @@ void CheckACSPresent(int number)
   }
 }
 
+/* What starts a script has five arguments, and the first two say which: a
+ * script may ask for a fourth, but there are three to give. */
+#define NUM_START_ARGS 3
+
 dbool P_StartACS(int number, int map, int *args, mobj_t *activator,
                  line_t *line, int side)
 {
@@ -236,7 +240,7 @@ dbool P_StartACS(int number, int map, int *args, mobj_t *activator,
   script->ip = ACSInfo[infoIndex].offset;
   script->thinker.function.arg1 = (void (*)(void *)) T_InterpretACS;
   for (i = 0; i < MAX_SCRIPT_ARGS && i < ACSInfo[infoIndex].argCount; i++)
-    script->vars[i] = args[i];
+    script->vars[i] = i < NUM_START_ARGS ? args[i] : 0;
   *statePtr = ASTE_RUNNING;
   P_AddThinker(&script->thinker);
   NewScript = script;
@@ -298,7 +302,7 @@ static dbool AddToACSStore(int map, int number, int *args)
   ACSStore[index].args[0] = args ? args[0] : 0;
   ACSStore[index].args[1] = args ? args[1] : 0;
   ACSStore[index].args[2] = args ? args[2] : 0;
-  ACSStore[index].args[3] = args ? args[3] : 0;
+  ACSStore[index].args[3] = 0;
   return true;
 }
 

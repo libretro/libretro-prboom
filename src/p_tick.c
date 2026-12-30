@@ -42,6 +42,7 @@
 #include "p_tick.h"
 #include "p_map.h"
 #include "r_fps.h"
+#include "s_sound.h"
 #include "u_musinfo.h"
 
 int leveltime;
@@ -212,6 +213,7 @@ void P_RemoveThinkerDelayed(thinker_t *thinker)
 
    /* Remove from current thinker class list */
    P_UnlinkThinkerClass(thinker);
+   S_ForgetOrigin(thinker);
    Z_Free(thinker);
 }
 

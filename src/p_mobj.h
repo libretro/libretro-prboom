@@ -546,6 +546,7 @@ extern int iquetail;
 void    P_RespawnSpecials(void);
 mobj_t  *P_SpawnMobj(fixed_t x, fixed_t y, fixed_t z, mobjtype_t type);
 void    P_RemoveMobj(mobj_t *th);
+void    P_PlayersForget (const mobj_t *mobj);
 
 /* Hexen thing-id (TID) list. */
 void    P_CreateTIDList(void);

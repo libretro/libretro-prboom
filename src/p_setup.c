@@ -3277,6 +3277,18 @@ static void P_RestoreMap(void)
   }
 }
 
+/* the first there is of a player's own, or of another's; NULL for none */
+static const mapthing_t *P_AnyPlayerStart(int player)
+{
+   int p, n;
+
+   for (n = 0; n < MAXPLAYERS; n++)
+      for (p = 0; p < MAX_PLAYER_STARTS; p++)
+         if (playerstarts[p][(player + n) % MAXPLAYERS].options)
+            return &playerstarts[p][(player + n) % MAXPLAYERS];
+   return NULL;
+}
+
 void P_SetupLevel(int episode, int map, int playermask, skill_t skill)
 {
    int   i;
@@ -3317,6 +3329,7 @@ void P_SetupLevel(int episode, int map, int playermask, skill_t skill)
    S_Start();
 
    Z_ACSReset();          /* it has memory hanging off the level's */
+   P_PlayersForget(NULL);
    Z_FreeTags(PU_LEVEL, PU_PURGELEVEL-1);
    if (rejectlump != -1) { // cph - unlock the reject table
       W_UnlockLumpNum(rejectlump);
@@ -3706,7 +3719,20 @@ spawn:
    {
       for (i=0; i<MAXPLAYERS; i++)
          if (playeringame[i] && !players[i].mo)
-            I_Error("P_SetupLevel: missing player %d start\n", i+1);
+         {
+            /* A map of Hexen need not have the start that was asked for, and
+             * a player who dies there is born again on it: any will do. */
+            const mapthing_t *start = P_AnyPlayerStart(i);
+
+            if (!start)
+            {
+               I_Error("P_SetupLevel: missing player %d start\n", i+1);
+               level_setup_failed = TRUE;
+               P_MapEnd();
+               return;
+            }
+            P_SpawnPlayer(i, start);
+         }
    }
 
    // killough 3/26/98: Spawn icon landings:

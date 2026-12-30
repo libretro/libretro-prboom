@@ -1844,11 +1844,15 @@ void P_UnArchiveMap(void)
   memcpy(&markpointnum, save_p, sizeof markpointnum);
   save_p += sizeof markpointnum;
 
+  if (markpointnum < 0)
+    markpointnum = 0;
   if (markpointnum)
     {
+      /* the zone's, as in AM_addMark */
       while (markpointnum >= markpointnum_max)
-        markpoints = realloc(markpoints, sizeof *markpoints *
-         (markpointnum_max = markpointnum_max ? markpointnum_max*2 : 16));
+        markpoints = Z_Realloc(markpoints, sizeof *markpoints *
+         (markpointnum_max = markpointnum_max ? markpointnum_max*2 : 16),
+         PU_STATIC, 0);
       memcpy(markpoints, save_p, markpointnum * sizeof *markpoints);
       save_p += markpointnum * sizeof *markpoints;
     }

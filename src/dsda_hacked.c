@@ -681,6 +681,10 @@ void dsda_InitTables(void)
    * own index space, so they apply only to a Doom seeding. */
   if (!heretic && !hexen)
   {
+    /* No row of the seed tells what these are: they are a wad's to say, and
+     * drop nothing until it does. Type 0 is the player. */
+    reset_mobjinfo(MT_STEALTHBABY, num_mobj_types);
+
     /* Vanilla immunizes baron and hell knight projectiles against each
      * other via a hardcoded type pair.  Under MBF21 the type pair is
      * replaced by projectile groups, so put both in a shared group to

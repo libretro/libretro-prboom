@@ -304,13 +304,13 @@ static void R_DoAnInterpolation (int i, fixed_t smoothratio)
   if (adr1)
   {
     pos = bakipos[i][0] = *adr1;
-    *adr1 = oldipos[i][0] + FixedMul (pos - oldipos[i][0], smoothratio);
+    *adr1 = WRAP_ADD(oldipos[i][0], FixedMul(WRAP_SUB(pos, oldipos[i][0]), smoothratio));
   }
 
   if (adr2)
   {
     pos = bakipos[i][1] = *adr2;
-    *adr2 = oldipos[i][1] + FixedMul (pos - oldipos[i][1], smoothratio);
+    *adr2 = WRAP_ADD(oldipos[i][1], FixedMul(WRAP_SUB(pos, oldipos[i][1]), smoothratio));
   }
 
 }

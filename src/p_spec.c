@@ -3160,20 +3160,20 @@ void T_Scroll(scroll_t *s)
 
     case sc_side:                   // killough 3/7/98: Scroll wall texture
         side = sides + s->affectee;
-        side->textureoffset += dx;
-        side->rowoffset += dy;
+        side->textureoffset = WRAP_ADD(side->textureoffset, dx);
+        side->rowoffset = WRAP_ADD(side->rowoffset, dy);
         break;
 
     case sc_floor:                  // killough 3/7/98: Scroll floor texture
         sec = sectors + s->affectee;
-        sec->floor_xoffs += dx;
-        sec->floor_yoffs += dy;
+        sec->floor_xoffs = WRAP_ADD(sec->floor_xoffs, dx);
+        sec->floor_yoffs = WRAP_ADD(sec->floor_yoffs, dy);
         break;
 
     case sc_ceiling:               // killough 3/7/98: Scroll ceiling texture
         sec = sectors + s->affectee;
-        sec->ceiling_xoffs += dx;
-        sec->ceiling_yoffs += dy;
+        sec->ceiling_xoffs = WRAP_ADD(sec->ceiling_xoffs, dx);
+        sec->ceiling_yoffs = WRAP_ADD(sec->ceiling_yoffs, dy);
         break;
 
     case sc_carry:

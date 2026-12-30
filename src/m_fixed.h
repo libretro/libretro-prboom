@@ -46,6 +46,10 @@
 
 typedef int fixed_t;
 
+/* sums of what may go round, as the offset of a texture that scrolls does */
+#define WRAP_ADD(a, b) ((fixed_t)((unsigned)(a) + (unsigned)(b)))
+#define WRAP_SUB(a, b) ((fixed_t)((unsigned)(a) - (unsigned)(b)))
+
 /*
  * Absolute Value
  *

@@ -508,7 +508,8 @@ ever edited in this core.
   ZDoom, and what is made of it here is only near it.
 - **No states a mod writes may stop the game.** A weapon's block always goes
   somewhere (`weapon_goes_to`), and states that go round in no time end the
-  tic (`PSPR_STEPS`, and the cycle check in `P_SetMobjState`).
+  tic (`PSPR_STEPS`, and the cycle check in `P_SetMobjState`). So with
+  scripts: one that goes round with no delay is ended.
 
 ## Discs and archives (src/w_disc.c)
 

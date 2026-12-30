@@ -1213,7 +1213,8 @@ static int make_switch(const char *path, int marks)
 
 /* Two maps for Hexen's IWAD, a room each, the first's walls all leading to
  * the second when walked into, whose floor is far over the first's.  They are
- * of two clusters, neither with a text to leave it with, or of the same. */
+ * of two clusters, neither with a text to leave it with, or of the same,
+ * and then with a script that goes round for good. */
 static int make_hub(const char *path, int same)
 {
    static const char *const names[12] = { "", "THINGS", "LINEDEFS", "SIDEDEFS", "VERTEXES", "SEGS",
@@ -1284,7 +1285,16 @@ static int make_hub(const char *path, int same)
          }
          else if (i == 11)
          {
-            memcpy(lump, "ACS", 3); lump[4] = 8; n = 16;
+            memcpy(lump, "ACS", 3);
+            lump[4] = 8;
+            n = 16;
+            if (same)
+            {
+               /* a script the map starts with, that is one "goto" to itself */
+               lump[4] = 16; lump[8] = 52; lump[12] = 8;
+               lump[16] = 1; lump[20] = 1001 & 255; lump[21] = 1001 >> 8; lump[24] = 8;
+               n = 36;
+            }
          }
          fwrite(lump, 1, (size_t)n, f);
          memcpy(dir + ents * 16, &pos, 4);

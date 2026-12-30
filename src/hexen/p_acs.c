@@ -1011,10 +1011,15 @@ void P_PolyobjFinished(int po)
   }
 }
 
+/* A script that goes round with no delay is ended: as many as the ZDoom
+ * scripts have in a tic. */
+#define ACS_STEPS 2000000
+
 void T_InterpretACS(acs_t *script)
 {
   int cmd;
   int action;
+  int steps = ACS_STEPS;
 
   if (ACSInfo[script->infoIndex].state == ASTE_TERMINATING)
   {
@@ -1042,6 +1047,11 @@ void T_InterpretACS(acs_t *script)
       break;
     }
     action = PCodeCmds[cmd]();
+    if (!--steps && action == SCRIPT_CONTINUE)
+    {
+      lprintf(LO_WARN, "ACS: script %d goes on for ever: ended\n", script->number);
+      action = SCRIPT_TERMINATE;
+    }
   } while (action == SCRIPT_CONTINUE);
 
   ACScript->ip = PCodeOffset;

@@ -320,6 +320,10 @@ void D_Display (void)
   hw_plain_frame = 0;
   V_ListBegin();
 
+  /* a state loaded before the first picture has it that there was one */
+  if (!V_Palette16)
+    V_SetPalette(0);
+
   if (gamestate != GS_LEVEL) { // Not a level
     switch (oldgamestate) {
     case GS_UNDEFINED:
@@ -2223,6 +2227,8 @@ void D_DoomDeinit(void)
     HU_MessageLoad(none);
   }
   memset(psp_oldpos, 0, sizeof(psp_oldpos[0]) * MAXPLAYERS);
+  /* what they were told last may be a string of the wad's */
+  memset(players, 0, sizeof(players));
   R_ResetComposedPalette();
   R_ResetComposedPaletteTC();
   D_FreeBEXTables();
@@ -2243,6 +2249,7 @@ void D_DoomDeinit(void)
   hexen        = FALSE;
   raven        = FALSE;
   gamemission  = doom;
+  gamemapinfo  = NULL;
 }
 
 //

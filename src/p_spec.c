@@ -3005,9 +3005,6 @@ void P_SpawnSpecials (void)
 
   P_RemoveAllActivePlats();     // killough
 
-  for (i = 0;i < MAXBUTTONS;i++)
-    memset(&buttonlist[i],0,sizeof(button_t));
-
   /* ZDoom-numbered line specials: the Boom initializers below would read
    * them as Doom/Boom line types (e.g. ZDoom 100 Scroll_Texture_Left looks
    * like a Boom scroller).  Skip them all until the translation layer. */

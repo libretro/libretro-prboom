@@ -3330,6 +3330,7 @@ void P_SetupLevel(int episode, int map, int playermask, skill_t skill)
 
    Z_ACSReset();          /* it has memory hanging off the level's */
    P_PlayersForget(NULL);
+   P_ButtonsLoad(NULL, 0);   /* the switches to come out again, of its lines */
    Z_FreeTags(PU_LEVEL, PU_PURGELEVEL-1);
    if (rejectlump != -1) { // cph - unlock the reject table
       W_UnlockLumpNum(rejectlump);

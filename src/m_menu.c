@@ -4850,6 +4850,64 @@ static int M_IndexInChoices(const char *str, const char **choices) {
   return 0;
 }
 
+/* out of whichever setup screen is up */
+static void M_LeaveSetup(void)
+{
+  current_setup_menu[set_menu_itemon].m_flags &= ~(S_HILITE|S_SELECT);// phares 4/19/98
+  setup_active       = FALSE;
+  set_keybnd_active  = FALSE;
+  set_weapon_active  = FALSE;
+  set_status_active  = FALSE;
+  set_auto_active    = FALSE;
+  set_enemy_active   = FALSE;
+  set_mess_active    = FALSE;
+  set_chat_active    = FALSE;
+  colorbox_active    = FALSE;
+  default_verify     = FALSE;       // phares 4/19/98
+  set_general_active = FALSE;    // killough 10/98
+  set_compat_active  = FALSE;    // killough 10/98
+}
+
+/* A state was loaded into the menus as they are, was the one that was up. It
+ * has which item of a setup screen, but not what the screen shows or an edit:
+ * when those are not of this one, it is the menu before it that is up. */
+void M_SetupLoaded(const menu_t *was, int item)
+{
+  static menu_t *const screens[] = { &KeybndDef, &WeaponDef, &StatusHUDDef,
+    &AutoMapDef, &EnemyDef, &MessageDef, &ChatStrDef, &GeneralDef, &CompatDef };
+  const dbool same = setup_active && menuactive && currentMenu == was;
+  int i, items = 0;
+
+  if (itemOn < 0 || itemOn >= currentMenu->numitems)
+    itemOn = 0;
+  if (same && item == set_menu_itemon)
+    return;
+  if (same && !setup_select)
+  {
+    while (!(current_setup_menu[items].m_flags & S_END))
+      items++;
+    if (item >= 0 && item < items)
+    {
+      current_setup_menu[set_menu_itemon].m_flags &= ~S_HILITE;
+      set_menu_itemon = item;
+      current_setup_menu[set_menu_itemon].m_flags |= S_HILITE;
+      return;
+    }
+  }
+  if (setup_active)
+    M_LeaveSetup();
+  setup_select = setup_gather = FALSE;
+  for (i = 0; i < (int)(sizeof(screens) / sizeof(screens[0])); i++)
+    if (currentMenu == screens[i])
+    {
+      currentMenu = currentMenu->prevMenu;
+      itemOn      = currentMenu->lastOn;
+      if (menuactive)
+        menuactive = mnact_float;
+      break;
+    }
+}
+
 /////////////////////////////////////////////////////////////////////////////
 //
 // M_Responder
@@ -5477,8 +5535,9 @@ dbool M_Responder (event_t* ev) {
         }
       // shift the remainder of the text one char left
       else
-        strcpy(&chat_string_buffer[chat_index],
-         &chat_string_buffer[chat_index+1]);
+        memmove(&chat_string_buffer[chat_index],
+         &chat_string_buffer[chat_index+1],
+         strlen(&chat_string_buffer[chat_index]));
     }
         else if (ch == key_menu_left) // move cursor left
     {
@@ -5633,19 +5692,7 @@ dbool M_Responder (event_t* ev) {
     itemOn = currentMenu->lastOn;
     S_StartSound(NULL,M_MenuSound(sfx_swtchn));
         }
-    ptr1->m_flags &= ~(S_HILITE|S_SELECT);// phares 4/19/98
-    setup_active = FALSE;
-    set_keybnd_active = FALSE;
-    set_weapon_active = FALSE;
-    set_status_active = FALSE;
-    set_auto_active = FALSE;
-    set_enemy_active = FALSE;
-    set_mess_active = FALSE;
-    set_chat_active = FALSE;
-    colorbox_active = FALSE;
-    default_verify = FALSE;       // phares 4/19/98
-    set_general_active = FALSE;    // killough 10/98
-          set_compat_active = FALSE;    // killough 10/98
+    M_LeaveSetup();
     HU_Start();    // catch any message changes // phares 4/19/98
     S_StartSound(NULL,M_MenuSound(sfx_swtchx));
     return TRUE;
@@ -6393,6 +6440,21 @@ void M_Init(void)
   static menuitem_t skills_saved[newg_end];
   static menu_t     read_saved[2];
   static menuitem_t readitem_saved;
+  /* what each opens on, where the last game's may be past this one's end */
+  static menu_t *const menus[] = {
+    &MainDef, &RavenMainDef, &RavenFilesDef, &ReadDef1, &ReadDef2, &HelpDef,
+    &EpiDef, &NewDef, &ClassDef, &LinkDef, &LoadDef, &SaveDef, &OptionsDef,
+    &SoundDef, &MouseDef, &SetupDef, &KeybndDef, &WeaponDef, &StatusHUDDef,
+    &AutoMapDef, &EnemyDef, &MessageDef, &ChatStrDef, &GeneralDef, &CompatDef,
+    &ExtHelpDef };
+  static short opens_on[sizeof(menus) / sizeof(menus[0])];
+  int          m;
+
+  for (m = 0; m < (int)(sizeof(menus) / sizeof(menus[0])); m++)
+    if (maindef_numitems_saved < 0)
+      opens_on[m] = menus[m]->lastOn;
+    else
+      menus[m]->lastOn = opens_on[m];
 
   if (maindef_numitems_saved < 0) {
     maindef_numitems_saved = MainDef.numitems;
@@ -6426,6 +6488,10 @@ void M_Init(void)
     memcpy(ResetButtonName[1], resetbutton_saved[1], 8);
   }
 
+  /* the game may have been closed in one of them, with an item half set */
+  if (setup_active)
+    M_LeaveSetup();
+  setup_select = setup_gather = FALSE;
   maulobase = skullbase = fontb_base = -2;
   EpiCustom = FALSE;
   EpiDef.y  = 63;

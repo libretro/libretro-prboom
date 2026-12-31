@@ -659,7 +659,9 @@ load a game need an IWAD: `IWAD=<path to freedoom1.wad>`.
   again after, whatever their states do, in wads the test writes.
 - `random_play` - play at random from a seed, with states loaded, for the
   sanitizers to watch. `check-one CONTENT=` does any wad or `.m3u`: run it
-  on Heretic, Hexen and the mods after work on play, which CI cannot.
+  on Heretic, Hexen and the mods after work on play, which CI cannot. It
+  also goes through the menus, changes options, quits and loads again
+  (`RANDOM_PLAY_MEDDLE`), and goes from one game to another (`NEXT=`).
 - `run_state` - Always Run: gamepad and keyboard moving alike, the toggle
   kept as the menu's setting, and save states leaving it alone.
 - `hdr_negotiate`, `hdr_rolloff` - HDR negotiation and tone mapping.

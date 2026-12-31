@@ -274,6 +274,13 @@ static retro_proc_address_t get_proc(const char *sym)
 }
 #endif
 
+/* random=<seed>: from frame 260 on the pad is pressed at random, and a state
+ * is saved and loaded now and then, as random_play_test does; with
+ * RANDOM_PLAY_MEDDLE set it goes through the menus and the options as well */
+#define RANDOM_AT 260
+static int random_play, random_inventory, random_meddle, random_told, random_quit, random_stick[4];
+static unsigned random_held;
+
 static bool environment(unsigned cmd, void *data)
 {
    switch (cmd)
@@ -315,11 +322,15 @@ static bool environment(unsigned cmd, void *data)
                v->value = var_val[i];
                return true;
             }
-         v->value = NULL;
-         return false;
+         v->value = random_meddle ? random_option(v->key) : NULL;
+         return v->value != NULL;
       }
       case RETRO_ENVIRONMENT_GET_VARIABLE_UPDATE:
-         *(bool *)data = false;
+         *(bool *)data = random_told != 0;
+         random_told = 0;
+         return true;
+      case RETRO_ENVIRONMENT_SHUTDOWN:
+         random_quit = 1;
          return true;
       case RETRO_ENVIRONMENT_SET_HW_RENDER:
       {
@@ -777,11 +788,6 @@ static size_t audio_batch(const int16_t *d, size_t n) { (void)d; return n; }
 static void input_poll(void) { }
 /* press=<joypad id>@<frame>[+<frames held>]: held for four frames unless told */
 static unsigned press_id[64], press_at[64], press_len[64], num_press;
-/* random=<seed>: from frame 260 on the pad is pressed at random, and a state
- * is saved and loaded now and then, as random_play_test does */
-#define RANDOM_AT 260
-static int random_play, random_inventory, random_stick[4];
-static unsigned random_held;
 static int16_t input_state(unsigned port, unsigned dev, unsigned idx, unsigned id)
 {
    unsigned i;
@@ -2191,6 +2197,7 @@ int main(int argc, char **argv)
          random_play      = 1;
          random_seed      = (unsigned)strtoul(argv[i] + 7, NULL, 0);
          random_inventory = getenv("RANDOM_PLAY_INVENTORY") != NULL;
+         random_meddle    = getenv("RANDOM_PLAY_MEDDLE") != NULL;
       }
       else if (!strncmp(argv[i], "misses=", 7))
          misses_allowed = (unsigned)atoi(argv[i] + 7);
@@ -2414,7 +2421,18 @@ int main(int argc, char **argv)
          static size_t state_size;
          if (frame_no == RANDOM_AT)
             core.set_controller_port_device(0, RETRO_DEVICE_SUBCLASS(RETRO_DEVICE_ANALOG, 2));
-         random_pad(frame_no, random_inventory, &random_held, random_stick);
+         if (random_meddle && RANDOM_IN_MENU(frame_no))
+            random_menu(frame_no, &random_held, random_stick);
+         else
+            random_pad(frame_no, random_inventory, &random_held, random_stick);
+         if (random_meddle && frame_no % 97 == 0)
+         {
+            random_change();
+            random_told = 1;
+         }
+         /* its Quit Game: that is all, then */
+         if (random_quit)
+            break;
          if (frame_no > 600 && frame_no % 997 == 0)
          {
             state_size = core.serialize_size();

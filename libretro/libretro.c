@@ -3619,6 +3619,7 @@ extern enum menuactive_e menuactive;
 typedef struct menu_s menu_t;
 
 extern menu_t* currentMenu;
+void M_SetupLoaded(const menu_t *was, int item);
 
 extern menu_t NewDef;
 extern menu_t LinkDef;
@@ -4510,6 +4511,7 @@ bool retro_unserialize(const void *data_, size_t size)
   const struct extra_serialize *extra = &header;
   char *save;
   int gameless = 0;
+  const menu_t *was_up;
   size_t head, prev_at = 0, order_at = 0, interp_at = 0, flash_at = 0, rest_at = 0, chan_at = 0, sound_at = 0, music_at = 0, melt_at = 0, link_at = 0;
   if (size < sizeof(header))
     return false;
@@ -4763,13 +4765,14 @@ bool retro_unserialize(const void *data_, size_t size)
         WI_Load(&extra->wi_state);
      itemOn = extra->itemOn;
      whichSkull = extra->whichSkull;
-     currentMenu = menus[extra->currentMenu];
-     set_menu_itemon = extra->set_menu_itemon;
+     was_up = currentMenu;
+     currentMenu = menus[extra->currentMenu < sizeof(menus) / sizeof(menus[0]) ? extra->currentMenu : 0];
      for (i = 0; i < NUMKEYS; i++)
         gamekeydown[i] = extra->gamekeydown[i];
      for (i = 0; i < MAX_BUTTON_BINDS; i++)
         old_input[i] = extra->old_input[i];
      menuactive = extra->menuactive;
+     M_SetupLoaded(was_up, extra->set_menu_itemon);
      tic_vars.frac = extra->gameticfrac;
 
      /* Restore music backend's playback position.  Soft-fail: if the

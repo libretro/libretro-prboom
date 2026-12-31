@@ -5399,8 +5399,8 @@ void R_DrawWallColumnRunTC(wallscratch_t *ws,
 {
   const uint8_t     *src[WALL_RUN_MAX];
   const lighttable_t *cmap[WALL_RUN_MAX];
-  fixed_t            frac[WALL_RUN_MAX];
-  fixed_t            step[WALL_RUN_MAX];
+  unsigned            frac[WALL_RUN_MAX];
+  unsigned            step[WALL_RUN_MAX];
   unsigned int       mask[WALL_RUN_MAX];
   int                cyl[WALL_RUN_MAX];
   int                cyh[WALL_RUN_MAX];
@@ -5425,7 +5425,7 @@ void R_DrawWallColumnRunTC(wallscratch_t *ws,
     mask[j] = ((unsigned int)(c->texheight - 1) << 16) | 0xffffu;
   }
   for (j = 0; j < n; j++)
-    frac[j] = cols[j]->texturemid + (ymin - centery) * step[j];
+    frac[j] = (unsigned)cols[j]->texturemid + (unsigned)(ymin - centery) * step[j];
 
   /* Resolve the per-texel table up front where one table covers the
    * whole run.  The unlit drawer's palette table is shared by nature.

@@ -692,6 +692,11 @@ check: all
 	      prboom-renderer=$$r misses=0 held=$(MAP_HELD) rows=$(MAP_ROWS) against=check_uisw bar=0 far=1 2>check.log >check_ui.txt \
 	      || { grep '^against' check_ui.txt; cat check.log; echo "FAILED: $$r with a moving automap"; exit 1; }; \
 	done; \
+	rm -f check_set.st; ./hw_host $(CORE) $(IWAD) frames=480 press=$(PORTAL_PRESS),3@300,5@310,8@320,8@420 \
+	   save=check_set.st@470 prboom-renderer=software >/dev/null 2>check.log \
+	   && for r in software vulkan; do VK_ICD_FILENAMES=$(LVP) ./hw_host $(CORE) $(IWAD) frames=300 press=$(PORTAL_PRESS) \
+	      load=check_set.st@280 prboom-renderer=$$r >/dev/null 2>check.log || exit 1; done \
+	   || { cat check.log; echo "FAILED: a state of a settings screen, loaded by another process"; exit 1; }; \
 	./hw_host mkloft=check_loft.wad; printf '%s\n%s\n' "$(abspath $(IWAD))" check_loft.wad > check_loft.m3u; \
 	./hw_host $(CORE) check_loft.m3u $(LOFT_ARGS) out=check_uisw $(SAME) \
 	   prboom-renderer=software >/dev/null 2>check.log \
@@ -1176,7 +1181,7 @@ clean:
 	   check_switch.wad check_switch.m3u check_slab.wad check_slab.m3u check_water.wad check_water.m3u \
 	   check_crowd.wad check_crowd.m3u check_horde.m3u check_black.wad check_black.m3u check_black.prboom.cfg check_yard.wad check_yard.m3u check_yard2.wad check_yard2.m3u check_marks.wad check_marks.m3u check_near.wad check_near.m3u check_far.wad check_far.m3u check_court.wad check_court.m3u check_court2.wad check_court2.m3u check_field.wad check_field.m3u check_open.wad check_open.m3u check_open2.wad check_open2.m3u \
 	   check_portals.wad check_portals.m3u \
-	   check_horizon.wad check_horizon.m3u check_hidden.wad check_hidden.m3u check_skies.wad check_skies.m3u check_boxes*.wad check_boxes*.m3u check_step.wad check_step.m3u check_low.wad check_low.m3u check_tree.wad check_tree.m3u check_ledge.wad check_ledge.m3u check_sunk.wad check_sunk.m3u check_void.wad check_void.m3u check_bars.wad check_bars.m3u check_loft.wad check_loft.m3u check_hub.wad check_hub.m3u check_hub2.wad check_hub2.m3u
+	   check_horizon.wad check_horizon.m3u check_hidden.wad check_hidden.m3u check_skies.wad check_skies.m3u check_boxes*.wad check_boxes*.m3u check_step.wad check_step.m3u check_low.wad check_low.m3u check_tree.wad check_tree.m3u check_ledge.wad check_ledge.m3u check_sunk.wad check_sunk.m3u check_void.wad check_void.m3u check_bars.wad check_bars.m3u check_loft.wad check_loft.m3u check_set.st check_hub.wad check_hub.m3u check_hub2.wad check_hub2.m3u
 	rm -rf check_wine check_switch check_fade check_sink check_dim check_invuln check_cmap check_hz check_nopnames check_lights check_glow check_vox check_portal check_horizon check_slope check_slab check_water check_crowd check_yard check_yard2 check_marks check_near check_far check_court check_court2 check_field check_open check_open2 check_portals check_hidden check_skies check_boxes check_boxes2 check_boxes3 check_step check_low check_tree check_ledge check_sunk check_void check_bars check_loft
 
 .PHONY: all check check-hexen check-d3d check-deko3d check-deko3d-san check-metal check-metal-san check-metal-mac clean

@@ -105,7 +105,9 @@ void SN_InitSequenceScript(void)
   int          *tempDataPtr = NULL;
   int           slot = 0;
 
-  ActiveSequences = 0;
+  /* the last game's went with its levels */
+  ActiveSequences  = 0;
+  SequenceListHead = NULL;
   for (i = 0; i < SS_MAX_SCRIPTS; i++)
     SequenceData[i] = NULL;
 
@@ -401,13 +403,10 @@ void SN_ChangeNodeData(int nodeNum, int seqOffset, int delayTics, int volume,
 
 void SN_StopAllSequences(void)
 {
-  seqnode_t *node;
-  seqnode_t *next_node;
-
-  for (node = SequenceListHead; node; node = next_node)
+  /* one can take others of the same thing with it */
+  while (SequenceListHead)
   {
-    next_node = node->next;
-    node->stopSound = 0;        /* don't play any stop sounds */
-    SN_StopSequence(node->mobj);
+    SequenceListHead->stopSound = 0;        /* don't play any stop sounds */
+    SN_StopSequence(SequenceListHead->mobj);
   }
 }

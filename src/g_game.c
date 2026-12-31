@@ -738,7 +738,7 @@ angle_t G_PendingPitch(const mobj_t *mo)
 
   if (!G_PendingPitchActive(mo))
     return pitch;
-  pitch += (angle_t) (mlooky << 16);
+  pitch += (angle_t) mlooky << 16;
   P_CheckPitch(&pitch);
   return pitch;
 }

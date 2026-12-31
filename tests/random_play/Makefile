@@ -15,6 +15,10 @@ CONTENT ?= $(IWAD)
 SEEDS   ?= 1 2 3 4
 FRAMES  ?= 3000
 HARDY   ?=
+# These found something each: a palette, a player's message and an edit left
+# over from a game that was closed.  NEXT= another IWAD goes from game to game.
+MEDDLES ?= 8 12 23 36
+NEXT    ?= $(IWAD)
 RA      := ../..
 CFLAGS  ?= -O1 -g -Wall -W
 CFLAGS  += -I$(RA)/libretro/libretro-common/include
@@ -24,7 +28,7 @@ endif
 
 all: random_play_test
 
-random_play_test: random_play_test.c random_pad.h
+random_play_test: random_play_test.c random_pad.h Makefile
 	$(CC) $(CFLAGS) -o $@ $< -ldl
 
 # a thing that sanitizers only say is made an error
@@ -37,6 +41,13 @@ check: all
 	   RANDOM_PLAY_STATE=random_play.state \
 	   ./random_play_test $(CORE) $(IWAD) $$s $(FRAMES) $$e $$((s % 5)) $(HARDY) || exit 1; \
 	done; done
+	@for s in $(MEDDLES); do \
+	   echo "menus, options, quit and begun again, seed $$s"; rm -rf freedoom1; \
+	   RANDOM_PLAY_MEDDLE=1 ./random_play_test $(CORE) $(IWAD) $$s 12000 0 $$((s % 5)) $$((s % 2)) || exit 1; \
+	   rm -rf freedoom1; \
+	   RANDOM_PLAY_MEDDLE=1 RANDOM_PLAY_NEXT=$(NEXT) RANDOM_PLAY_STATE=random_play.state \
+	   ./random_play_test $(CORE) $(IWAD) $$s 6450 0 $$((s % 5)) || exit 1; \
+	done
 
 check-one: all
 	@rm -f random_play.state; for s in $(SEEDS); do \

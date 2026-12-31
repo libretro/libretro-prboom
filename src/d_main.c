@@ -400,6 +400,10 @@ void D_Display (void)
       {
         const dbool statusbar = (viewheight != SCREENHEIGHT)
           || ((automapmode & am_active) && !(automapmode & am_overlay));
+        /* before the view and the automap that are drawn with it, not with
+         * the status bar after them */
+        if (!hw_active)
+          ST_SetPalette();
         if (viewactive && players[displayplayer].mo)
         {
           /* a frame only the status bar and the HUD draw over: those go
@@ -413,11 +417,7 @@ void D_Display (void)
             HW_RenderPlayerView (&players[displayplayer]);
           }
           else
-          {
-            /* before what it is drawn with, not with the status bar after */
-            ST_SetPalette();
             R_RenderPlayerView (&players[displayplayer]);
-          }
         }
         if (automapmode & am_active)
           AM_Drawer();

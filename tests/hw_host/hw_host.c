@@ -52,6 +52,7 @@
 #endif
 
 #include "libretro.h"
+#include "../random_play/random_pad.h"
 #ifdef HOST_VULKAN
 #include "hw_host_vk.h"
 #endif
@@ -84,6 +85,7 @@ static struct
    size_t (*serialize_size)(void);
    bool (*serialize)(void *, size_t);
    bool (*unserialize)(const void *, size_t);
+   void (*set_controller_port_device)(unsigned, unsigned);
 } core;
 
 static const char *var_key[MAX_VARS], *var_val[MAX_VARS];
@@ -763,11 +765,23 @@ static size_t audio_batch(const int16_t *d, size_t n) { (void)d; return n; }
 static void input_poll(void) { }
 /* press=<joypad id>@<frame>[+<frames held>]: held for four frames unless told */
 static unsigned press_id[64], press_at[64], press_len[64], num_press;
+/* random=<seed>: from frame 260 on the pad is pressed at random, and a state
+ * is saved and loaded now and then, as random_play_test does */
+#define RANDOM_AT 260
+static int random_play, random_inventory, random_stick[4];
+static unsigned random_held;
 static int16_t input_state(unsigned port, unsigned dev, unsigned idx, unsigned id)
 {
    unsigned i;
-   (void)idx;
-   if (port != 0 || dev != RETRO_DEVICE_JOYPAD)
+   if (port != 0)
+      return 0;
+   if (random_play && frame_no >= RANDOM_AT)
+   {
+      if (dev == RETRO_DEVICE_ANALOG && idx < 2 && id < 2)
+         return (int16_t)random_stick[idx * 2 + id];
+      return dev == RETRO_DEVICE_JOYPAD && id < 16 ? (int16_t)((random_held >> id) & 1) : 0;
+   }
+   if (dev != RETRO_DEVICE_JOYPAD)
       return 0;
    for (i = 0; i < num_press; i++)
       if (press_id[i] == id && frame_no >= press_at[i] && frame_no < press_at[i] + press_len[i])
@@ -1260,7 +1274,7 @@ static int make_hub(const char *path, int same)
                n += 4;
                memcpy(lump + n, "-", 1);          n += 8;
                memcpy(lump + n, "-", 1);          n += 8;
-               memcpy(lump + n, map == 1 ? "FOREST01" : "CASTLE07", 8); n += 8;
+               memcpy(lump + n, map == 1 ? "FOREST01" : "X_SWMP1\0", 8); n += 8;
                B16(0);
             }
             else if (i == 4)
@@ -2057,6 +2071,98 @@ int main(int argc, char **argv)
       fclose(f);
       return 0;
    }
+   /* mkloft=<path>: five rooms in a row, in the first of which the player
+    * stands: a lintel, and a step after it that is as high as all that is
+    * seen under the lintel, so that the last room is not */
+   if (argc == 2 && !strncmp(argv[1], "mkloft=", 7))
+   {
+      enum { ROOMS = 5 };
+      static const int at[ROOMS + 1] = { 0, 110, 118, 140, 148, 200 };
+      static const int low[ROOMS] = { 0, 0, 0, 100, 0 }, high[ROOMS] = { 128, 64, 128, 128, 128 };
+      static char map[16384];
+      unsigned char nodes[1024], dir[16];
+      static const char *const names[4] = { "E1M1", "TEXTMAP", "ZNODES", "ENDMAP" };
+      uint32_t len[4], pos = 12, v;
+      int k, j, m = 0, n = 0;
+      FILE *f = fopen(argv[1] + 7, "wb");
+      if (!f)
+         return 2;
+      m += sprintf(map + m, "namespace = \"zdoom\";\n");
+      /* two vertices for each place, the lower one first */
+      for (k = 0; k <= ROOMS; k++)
+         m += sprintf(map + m, "vertex { x = %d.0; y = 0.0; }\nvertex { x = %d.0; y = 96.0; }\n", at[k], at[k]);
+      for (k = 0; k < ROOMS; k++)
+         m += sprintf(map + m, "sector { heightfloor = %d; heightceiling = %d; texturefloor = \"FLOOR4_8\"; "
+               "textureceiling = \"CEIL3_5\"; lightlevel = 192; }\n", low[k], high[k]);
+      /* a room's north and south walls, then the lines between the rooms and
+       * at the ends, each with its front to the west, and their other sides */
+      for (k = 0; k < ROOMS; k++)
+         for (j = 0; j < 2; j++)
+            m += sprintf(map + m, "sidedef { sector = %d; texturemiddle = \"STARTAN2\"; }\n"
+                  "linedef { v1 = %d; v2 = %d; sidefront = %d; blocking = true; }\n", k,
+                  j ? k * 2 + 2 : k * 2 + 1, j ? k * 2 : k * 2 + 3, k * 2 + j);
+      for (k = 1; k < ROOMS; k++)
+         m += sprintf(map + m, "sidedef { sector = %d; texturetop = \"BROWN96\"; texturebottom = \"BROWN96\"; }\n"
+               "sidedef { sector = %d; texturetop = \"BROWN96\"; texturebottom = \"BROWN96\"; }\n"
+               "linedef { v1 = %d; v2 = %d; sidefront = %d; sideback = %d; twosided = true; }\n",
+               k - 1, k, k * 2 + 1, k * 2, ROOMS * 2 + k * 2 - 2, ROOMS * 2 + k * 2 - 1);
+      m += sprintf(map + m, "sidedef { sector = 0; texturemiddle = \"STARTAN2\"; }\n"
+            "linedef { v1 = 0; v2 = 1; sidefront = %d; blocking = true; }\n"
+            "sidedef { sector = %d; texturemiddle = \"STARTAN2\"; }\n"
+            "linedef { v1 = %d; v2 = %d; sidefront = %d; blocking = true; }\n",
+            ROOMS * 4 - 2, ROOMS - 1, ROOMS * 2 + 1, ROOMS * 2, ROOMS * 4 - 1);
+      m += sprintf(map + m, "thing { x = 60.0; y = 48.0; angle = 0; type = 1; skill1 = true; skill2 = true; "
+            "skill3 = true; skill4 = true; skill5 = true; single = true; }\n");
+#define P32(x) do { v = (uint32_t)(x); memcpy(nodes + n, &v, 4); n += 4; } while (0)
+#define P16(x) do { uint16_t w16 = (uint16_t)(x); memcpy(nodes + n, &w16, 2); n += 2; } while (0)
+      memcpy(nodes, "XGLN", 4); n = 4;
+      P32(ROOMS * 2 + 2); P32(0);
+      P32(ROOMS);
+      for (k = 0; k < ROOMS; k++)
+         P32(4);
+      P32(ROOMS * 4);
+      /* round each room: west, north, east, south */
+      for (k = 0; k < ROOMS; k++)
+         for (j = 0; j < 4; j++)
+         {
+            static const int from[4] = { 0, 1, 3, 2 };
+            const int two = j == 0 ? k > 0 : j == 2 ? k < ROOMS - 1 : 0;
+            P32(k * 2 + from[j]);
+            P32(!two ? 0xFFFFFFFFu : (uint32_t)(j ? k * 4 + 4 : k * 4 - 2));
+            P16(j == 1 ? k * 2 : j == 3 ? k * 2 + 1
+                  : two ? ROOMS * 2 + (j ? k : k - 1) : ROOMS * 3 - 1 + (j ? 1 : 0));
+            nodes[n++] = (unsigned char)(j == 0 && two);
+         }
+      /* the last two rooms parted, then the one before from them, and on */
+      P32(ROOMS - 1);
+      for (k = ROOMS - 1; k > 0; k--)
+      {
+         P16(at[k]); P16(0); P16(0); P16(96);
+         P16(96); P16(0); P16(at[k]); P16(at[ROOMS]);
+         P16(96); P16(0); P16(at[k - 1]); P16(at[k]);
+         P32(k == ROOMS - 1 ? 0x80000000u | (uint32_t)k : (uint32_t)(ROOMS - 2 - k));
+         P32(0x80000000u | (uint32_t)(k - 1));
+      }
+#undef P32
+#undef P16
+      len[0] = 0; len[1] = (uint32_t)m; len[2] = (uint32_t)n; len[3] = 0;
+      fwrite("PWAD", 1, 4, f);
+      v = 4;                        fwrite(&v, 4, 1, f);
+      v = 12 + len[1] + len[2];     fwrite(&v, 4, 1, f);
+      fwrite(map, 1, len[1], f);
+      fwrite(nodes, 1, len[2], f);
+      for (k = 0; k < 4; k++)
+      {
+         memset(dir, 0, sizeof(dir));
+         memcpy(dir, &pos, 4);
+         memcpy(dir + 4, &len[k], 4);
+         strncpy((char *)dir + 8, names[k], 8);
+         fwrite(dir, 1, sizeof(dir), f);
+         pos += len[k];
+      }
+      fclose(f);
+      return 0;
+   }
    if (argc < 3)
    {
       fprintf(stderr, "usage: hw_host <core> <content> [frames=N] [dump=a,b] [out=prefix] [option=value]\n");
@@ -2068,6 +2174,12 @@ int main(int argc, char **argv)
          frames = (unsigned)atoi(argv[i] + 7);
       else if (!strncmp(argv[i], "out=", 4))
          out_prefix = argv[i] + 4;
+      else if (!strncmp(argv[i], "random=", 7))
+      {
+         random_play      = 1;
+         random_seed      = (unsigned)strtoul(argv[i] + 7, NULL, 0);
+         random_inventory = getenv("RANDOM_PLAY_INVENTORY") != NULL;
+      }
       else if (!strncmp(argv[i], "misses=", 7))
          misses_allowed = (unsigned)atoi(argv[i] + 7);
       else if (!strncmp(argv[i], "rows=", 5))
@@ -2182,6 +2294,7 @@ int main(int argc, char **argv)
    S(set_audio_sample_batch); S(set_input_poll); S(set_input_state);
    S(get_system_av_info); S(load_game); S(unload_game); S(run);
    S(serialize_size); S(serialize); S(unserialize);
+   S(set_controller_port_device);
 #undef S
    core.set_environment(environment);
    core.set_video_refresh(video_refresh);
@@ -2282,6 +2395,24 @@ int main(int argc, char **argv)
             state_failed = 1;
          }
          free(state);
+      }
+      if (random_play && frame_no >= RANDOM_AT)
+      {
+         static void *state;
+         static size_t state_size;
+         if (frame_no == RANDOM_AT)
+            core.set_controller_port_device(0, RETRO_DEVICE_SUBCLASS(RETRO_DEVICE_ANALOG, 2));
+         random_pad(frame_no, random_inventory, &random_held, random_stick);
+         if (frame_no > 600 && frame_no % 997 == 0)
+         {
+            state_size = core.serialize_size();
+            free(state);
+            state = malloc(state_size);
+            if (!state || !core.serialize(state, state_size))
+               state_failed = 1;
+         }
+         if (state && frame_no % 997 == 300 && !core.unserialize(state, state_size))
+            state_failed = 1;
       }
       if (load_path && frame_no == load_at)
       {

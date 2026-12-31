@@ -168,6 +168,16 @@ static walk_seg_t    *walk_seg;
 static int           *walk_first;      /* by subsector, and one past the last */
 static walk_sec_t    *walk_sec;
 static unsigned char *walk_seen;       /* its line is on the automap */
+/* The walk knows what a wall hides, and not what a ledge or a low ceiling
+ * does.  So where it finds a line that is not on the automap, columns of the
+ * view are followed through the map, so many a tic, and what they come to
+ * before they close goes on it.  Fewer when the last tic's found nothing. */
+#define LOOKS_A_TIC  128
+#define LOOKS_A_VIEW 1024              /* from one place, one way */
+#define LOOKS_WORK   10000             /* subsectors come to in a tic */
+static int      look_wanted, look_spent, look_left, look_tic, look_work, look_found;
+static unsigned look_half, look_place, look_way;
+static double   look_x, look_y, look_top, look_bottom;
 
 static hw_vertang_t *vert_ang;         /* of the level's vertices, from where the scene is seen */
 /* Those are good for as long as that is the same place: a view that only
@@ -3709,7 +3719,12 @@ static void walk_clip(int num, int secnum)
       {
          line_t *line = segs[w->seg].linedef;
          if (!(line->flags & ML_MAPPED) && clip_visible(a2, a1))
-            line->flags |= ML_MAPPED;
+         {
+            if (line_portals_active)
+               line->flags |= ML_MAPPED;
+            else
+               look_wanted = 1;
+         }
          walk_seen[w->seg] = (line->flags & ML_MAPPED) != 0;
       }
       if (w->back >= 0)
@@ -3866,6 +3881,116 @@ static void hw_walk(unsigned bspnum)
    hw_visit(bspnum == 0xffffffffu ? 0 : (int)(bspnum & ~NF_SUBSECTOR));
 }
 
+/* The column being followed comes to a subsector: what it leaves it by is
+ * seen, and leaves it that much less to see.  1 when nothing is left. */
+static int look_sub(int num)
+{
+   const walk_seg_t *w = walk_seg + walk_first[num], *end = walk_seg + walk_first[num + 1];
+   const int secnum = (int)(subsectors[num].sector - sectors);
+   look_work--;
+   for (; w != end; w++)
+   {
+      const unsigned a1 = walk_angle((size_t)w->v1), a2 = walk_angle((size_t)w->v2);
+      const walk_sec_t *f, *b;
+      const vertex_t *v1, *v2;
+      double dx, dy, d, den, high, low;
+      if (a1 - a2 >= 0x80000000u || a1 - look_way > a1 - a2)
+         continue;
+      if (!walk_seen[w->seg])
+      {
+         line_t *line = segs[w->seg].linedef;
+         if (!(line->flags & ML_MAPPED))
+            look_found = 1;
+         line->flags |= ML_MAPPED;
+         walk_seen[w->seg] = 1;
+      }
+      if (w->back < 0)
+         return 1;
+      f = walk_sector(secnum);
+      b = walk_sector(w->back);
+      if (!f->plain || !b->plain || b->ceiling <= f->floor || b->floor >= f->ceiling
+            || b->ceiling <= b->floor)
+      {
+         if (hw_closed_from(&segs[w->seg], &sectors[secnum]))
+            return 1;
+         if (!f->plain || !b->plain)
+            return 0;
+      }
+      /* the same floor and ceiling go on */
+      if (f->floor == b->floor && f->ceiling == b->ceiling)
+         return 0;
+      v1  = &vertexes[w->v1];
+      v2  = &vertexes[w->v2];
+      dx  = (double)v2->x - v1->x;
+      dy  = (double)v2->y - v1->y;
+      den = look_x * dy - look_y * dx;
+      d   = den ? (((double)v1->x - viewx) * dy - ((double)v1->y - viewy) * dx) / den : 0.0;
+      if (d < FRACUNIT)
+         return 0;
+      high = (MIN(f->ceiling, b->ceiling) - (double)viewz) / d;
+      low  = (MAX(f->floor, b->floor) - (double)viewz) / d;
+      /* what is behind a sky is seen over it */
+      if (look_top > high && (sectors[secnum].ceilingpic != skyflatnum
+               || sectors[w->back].ceilingpic != skyflatnum))
+         look_top = high;
+      if (look_bottom < low)
+         look_bottom = low;
+      return look_top <= look_bottom;
+   }
+   return 0;
+}
+
+static int look_node(unsigned bspnum)
+{
+   while (!(bspnum & NF_SUBSECTOR))
+   {
+      walk_node_t *n;
+      if ((int)bspnum >= numnodes)
+         return 0;
+      n = &walk_node[bspnum];
+      if (n->stamp != ang_stamp)
+         walk_look(n, &walk_part[bspnum]);
+      if (look_node(n->child[0]))
+         return 1;
+      if (!n->in && look_way - n->from > n->to - n->from)
+         return 0;
+      bspnum = n->child[1];
+   }
+   return look_sub(bspnum == 0xffffffffu ? 0 : (int)(bspnum & ~NF_SUBSECTOR));
+}
+
+/* after a walk, from where it was made */
+static void look_around(void)
+{
+   double up;
+   if (!look_wanted || !walk_seg || numnodes <= 0 || hw_scene_skybox)
+      return;
+   if (look_tic != gametic)
+   {
+      look_tic   = gametic;
+      look_left  = look_found ? LOOKS_A_TIC : LOOKS_A_TIC / 4;
+      look_work  = LOOKS_WORK;
+      look_found = 0;
+   }
+   up = tan(MIN(fabs(hw_view.pitch) + atan(hw_view.tan_v), 1.5));
+   while (look_left > 0 && look_work > 0 && look_spent < LOOKS_A_VIEW)
+   {
+      double a;
+      look_left--;
+      look_spent++;
+      /* each time in the widest gap the last ones left */
+      look_place += 0x9E3779B9u;
+      look_way    = (unsigned)viewangle
+                  + (unsigned)(int64_t)((look_place / 2147483648.0 - 1.0) * look_half);
+      a           = look_way * (2.0 * M_PI / 4294967296.0);
+      look_x      = cos(a);
+      look_y      = sin(a);
+      look_top    = up;
+      look_bottom = -up;
+      look_node((unsigned)(numnodes - 1));
+   }
+}
+
 /* whether the last walk is this one, with everything it went by as it was */
 static int walk_same(void)
 {
@@ -3926,9 +4051,12 @@ void HW_SceneCollect(void)
          keep_visit(hw_vis_subs[i]);
       for (i = 0; i < num_vis_secs; i++)
          walk_into(&sectors[vis_secs[i]]);
+      look_around();
       return;
    }
    hw_num_vis_subs = num_vis_secs = 0;
+   look_wanted = look_spent = 0;
+   look_half   = 0x7fffffffu;
    clip_n = 0;
    /* everything outside the horizontal extent of the view is shut */
    if (den > 0.05)
@@ -3939,6 +4067,7 @@ void HW_SceneCollect(void)
          unsigned va = (unsigned)viewangle;
          unsigned h  = (unsigned)(half * (4294967296.0 / (2.0 * M_PI)));
          clip_add(va + h, va - h);
+         look_half = h;
       }
    }
    if (numnodes > 0)
@@ -3947,6 +4076,7 @@ void HW_SceneCollect(void)
       hw_visit(0);
    keep_seen_subs = hw_num_vis_subs;
    walk_note();
+   look_around();
 }
 
 /* the portal a sector's floor or ceiling is a window of, if it is one */

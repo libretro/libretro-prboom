@@ -19,23 +19,16 @@
 #include <string.h>
 #include <unistd.h>
 #include "libretro.h"
+#include "random_pad.h"
 
 #define PLAYS_AT 260
 #define TOO_LONG 60 /* seconds for one frame, under a sanitizer */
 #define PRESSED(id) (1u << RETRO_DEVICE_ID_JOYPAD_##id)
 
 static int inventory;
-static unsigned frame_no, seed, held, episode, skill = 2;
+static unsigned frame_no, held, episode, skill = 2;
 static int stick[4], hardy;
 static char dir[512];
-
-static unsigned any(unsigned n)
-{
-   seed = seed * 1103515245u + 12345u;
-   return ((seed >> 16) & 0x7fff) % n;
-}
-
-static int any_tilt(void) { return ((int)any(3) - 1) * 0x7fff; }
 
 static void on_video(const void *d, unsigned w, unsigned h, size_t p)
 { (void)d; (void)w; (void)h; (void)p; }
@@ -99,33 +92,7 @@ static void menu(unsigned f)
 
 static void play(void)
 {
-   static const unsigned some[] = {
-      RETRO_DEVICE_ID_JOYPAD_A, RETRO_DEVICE_ID_JOYPAD_B,
-      RETRO_DEVICE_ID_JOYPAD_X, RETRO_DEVICE_ID_JOYPAD_Y,
-      RETRO_DEVICE_ID_JOYPAD_L2, RETRO_DEVICE_ID_JOYPAD_R2,
-      RETRO_DEVICE_ID_JOYPAD_UP, RETRO_DEVICE_ID_JOYPAD_DOWN,
-      RETRO_DEVICE_ID_JOYPAD_LEFT, RETRO_DEVICE_ID_JOYPAD_RIGHT,
-      /* the inventory of Heretic and Hexen; a quick save in Doom, whose menu
-       * would have the rest of the run */
-      RETRO_DEVICE_ID_JOYPAD_L, RETRO_DEVICE_ID_JOYPAD_R };
-   static const unsigned count = sizeof(some) / sizeof(some[0]);
-   static unsigned now;
-   unsigned i;
-
-   if (frame_no % 11 == 0)
-   {
-      now = 0;
-      for (i = 0; i < (inventory ? count : count - 2); i++)
-         if (any(6) == 0)
-            now |= 1u << some[i];
-      if (any(40) == 0)
-         now |= PRESSED(SELECT);
-      stick[0] = any_tilt() / 2;
-      stick[1] = any(4) ? -0x7fff : any_tilt();
-      stick[2] = any(2) ? 0 : any_tilt() / 2;
-      stick[3] = any(3) ? 0 : any_tilt() / 2;
-   }
-   held = frame_no % 11 < 8 ? now : 0;
+   random_pad(frame_no, inventory, &held, stick);
 }
 
 #define SYM(h, s) do { *(void **)&s = dlsym(h, #s); \
@@ -160,7 +127,7 @@ int main(int argc, char **argv)
       fprintf(stderr, "usage: %s core content seed [frames] [episode] [skill] [hardy]\n", argv[0]);
       return 2;
    }
-   seed = (unsigned)strtoul(argv[3], NULL, 0);
+   random_seed = (unsigned)strtoul(argv[3], NULL, 0);
    inventory = getenv("RANDOM_PLAY_INVENTORY") != NULL;
    if (argc > 4) frames  = (unsigned)strtoul(argv[4], NULL, 0);
    if (argc > 5) episode = (unsigned)strtoul(argv[5], NULL, 0);

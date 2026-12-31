@@ -56,7 +56,8 @@ and nothing of Doom.
 
 - **Nothing is compiled or made on the draw path.** Every pipeline,
   program and state object is made when the context comes up. A level's
-  textures are made when it loads (`HW_TexLevel`); one first asked for at
+  textures are made when it loads (`HW_TexLevel`), with every frame of its
+  animations, Hexen's too, and the walls its scripts have the names of; one first asked for at
   a draw is made there so the frame is whole, and counted
   (`hw_tex_misses`). The streams are sized at a load
   (`HW_LevelLoaded`); a frame that outgrows them drops what does not fit
@@ -274,8 +275,10 @@ and nothing of Doom.
   drops, and a plane lit as 8 units further away than it is
   (`hw_vertex_t.further`), since software rounds its distance up to the
   next 16.
-- **What the view sees goes on the automap.** `hw_seg_clip` sets
-  `ML_MAPPED` as the software renderer's wall drawing does.
+- **What the view sees goes on the automap, and no more.** The walk knows
+  what walls hide, not what a ledge or a low ceiling does: where it finds a
+  line that is not on the map, `look_around` follows columns of the view
+  through the BSP until they close, as software's do, so many a tic.
 - **The floor is one mesh, and the walls stand on it.** A subsector's
   polygon comes from the BSP's partitions, but walls stand on the map's
   vertices, which a node builder rounds, and a WAD's node boxes hold the

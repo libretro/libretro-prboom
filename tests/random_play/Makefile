@@ -24,7 +24,7 @@ endif
 
 all: random_play_test
 
-random_play_test: random_play_test.c
+random_play_test: random_play_test.c random_pad.h
 	$(CC) $(CFLAGS) -o $@ $< -ldl
 
 # a thing that sanitizers only say is made an error

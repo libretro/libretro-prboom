@@ -74,6 +74,8 @@ void  P_TagFinished(int tag);
 void  P_PolyobjFinished(int po);
 void  P_ACSInitNewGame(void);
 void  P_CheckACSStore(void);
+/* the strings of the level's scripts, NULL past the last */
+const char *P_ACSString(int i);
 
 extern int          ACScriptCount;
 extern const byte  *ActionCodeBase;

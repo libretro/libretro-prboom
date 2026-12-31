@@ -25,4 +25,8 @@ void P_SpawnLineSpecials(void);
  * tic (P_UpdateSpecials; no-op outside hexen). */
 void P_AnimateHexenSurfaces(void);
 
+/* Frame j of ANIMDEFS animation i, for what is made ready at a level's load:
+ * a texture or a flat, -1 past the last, and -2 when there is no such i. */
+int P_HexenAnimFrame(int i, int j, int *istexture);
+
 #endif

@@ -622,6 +622,18 @@ static const char *zacs_string(int i)
   return zacs_strings[i];
 }
 
+const char *Z_ACSString(int i)
+{
+  int m;
+  for (m = 0; m < zacs_nummodules; m++)
+  {
+    if (i < zacs_modules[m].numstrings)
+      return zacs_modules[m].strings[i] ? zacs_modules[m].strings[i] : "";
+    i -= zacs_modules[m].numstrings;
+  }
+  return NULL;
+}
+
 static dbool zacs_load_enhanced(int chunk_start, int chunk_end)
 {
   int co, cl, i;

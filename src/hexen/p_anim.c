@@ -222,6 +222,15 @@ void P_SpawnLineSpecials(void)
   }
 }
 
+int P_HexenAnimFrame(int i, int j, int *istexture)
+{
+  if (!hexen || i >= AnimDefCount)
+    return -2;
+  *istexture = AnimDefs[i].type != ANIM_FLAT;
+  j += AnimDefs[i].startFrameDef;
+  return j <= AnimDefs[i].endFrameDef ? FrameDefs[j].index : -1;
+}
+
 static void P_ShowAnimFrame(const animDef_t *ad)
 {
   int *shown = ad->type == ANIM_FLAT ? flattranslation : texturetranslation;

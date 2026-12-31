@@ -413,6 +413,11 @@ static const char *StringLookup(int index)
   return ACStrings[index];
 }
 
+const char *P_ACSString(int i)
+{
+  return i < ACStringCount ? ACStrings[i] : NULL;
+}
+
 /* Resolve an ACS sound name to a sfx index.  ACS scripts name sounds by
  * their SNDINFO tag ("GlassShatter"), but the live S_sfx table no longer
  * carries the tags: S_HexenLoadSndInfo repoints each entry's name at the

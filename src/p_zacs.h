@@ -90,4 +90,8 @@ dbool Z_ACSTerminate(int number);
  * console player from Z_ACSRunOpenScripts). */
 void Z_ACSRunEnterScripts(mobj_t *playermo);
 
+/* The strings the level's scripts have, one after another: NULL past the
+ * last. */
+const char *Z_ACSString(int i);
+
 #endif

@@ -24,6 +24,9 @@
 #include "../w_wad.h"
 #include "../v_video.h"
 #include "../p_spec.h"
+#include "../p_zacs.h"
+#include "../hexen/p_acs.h"
+#include "../hexen/p_anim.h"
 #include "../u_decaldef.h"
 #include "../u_brightmap.h"
 #include "../u_decorate.h"
@@ -827,6 +830,15 @@ void HW_TexLevel(void)
       hw_make_flat(HW_FLAT(sectors[i].floorpic));
       hw_make_flat(HW_FLAT(sectors[i].ceilingpic));
    }
+   /* a script can put any wall it has the name of on a line */
+   for (i = 0; ; i++)
+   {
+      const char *name = hexen ? P_ACSString(i) : Z_ACSString(i);
+      if (!name)
+         break;
+      if (*name && strlen(name) <= 8 && (j = R_CheckTextureNumForName(name)) > 0)
+         hw_make_wall(texturetranslation[j]);
+   }
    hw_make_sky(skytexture);
    hw_make_sky(texturetranslation[skytexture]);
    if (hexen)
@@ -882,6 +894,21 @@ void HW_TexLevel(void)
             else
                hw_make_flat(fr[j]);
          }
+      }
+   }
+   /* and Hexen's, which are its own */
+   for (i = 0; P_HexenAnimFrame(i, 0, &istexture) != -2; i++)
+   {
+      int fr, used = 0;
+      for (j = 0; !used && (fr = P_HexenAnimFrame(i, j, &istexture)) >= 0; j++)
+         used = istexture ? fr > 0 && fr < wall_n && wall_tab[fr].handle
+                          : fr < flat_n && flat_tab[fr].handle;
+      for (j = 0; used && (fr = P_HexenAnimFrame(i, j, &istexture)) >= 0; j++)
+      {
+         if (istexture)
+            hw_make_wall(fr);
+         else
+            hw_make_flat(fr);
       }
    }
    for (i = 0; (j = P_HWSwitchTexture(i)) >= 0; i += 2)

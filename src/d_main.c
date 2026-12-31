@@ -1035,12 +1035,24 @@ static bool CheckIWAD(const char *iwadname,GameMode_t *gmode,dbool *hassec)
       header.numlumps = LONG(header.numlumps);
       header.infotableofs = LONG(header.infotableofs);
       length = header.numlumps;
+      /* one that was cut short has its directory past the end */
+      if (header.numlumps < 0 || header.infotableofs < 0
+          || (int64_t)header.infotableofs + length*(int64_t)sizeof(filelump_t)
+             > (disc ? (int64_t)disc_len : (int64_t)filestream_get_size(fp)))
+      {
+        if (fp)
+          filestream_close(fp);
+        return I_Error("CheckIWAD: %s is not all there", iwadname);
+      }
       fileinfo = malloc(length*sizeof(filelump_t));
       if (disc)       /* its directory was gone through when it was opened */
         memcpy(fileinfo, disc + header.infotableofs, length*sizeof(filelump_t));
       else if (filestream_seek (fp, header.infotableofs, SEEK_SET) ||
         rfread (fileinfo, sizeof(filelump_t), length, fp) != length)
-      I_Error("CheckIWAD: failed to read directory %s",iwadname);
+      {
+        I_Error("CheckIWAD: failed to read directory %s",iwadname);
+        length = 0;
+      }
 
       // scan directory for levelname lumps
       while (length--)
@@ -2011,6 +2023,12 @@ bool D_DoomMainSetup(void)
   {
     lprintf(LO_ERROR, "D_DoomMainSetup: no PNAMES in the loaded WADs; "
             "this WAD needs its base game\n");
+    goto failed;
+  }
+  /* nor is there anything to see without these */
+  if (W_CheckNumForName("PLAYPAL") == -1 || W_CheckNumForName("COLORMAP") == -1)
+  {
+    lprintf(LO_ERROR, "D_DoomMainSetup: no PLAYPAL or COLORMAP in the loaded WADs\n");
     goto failed;
   }
 

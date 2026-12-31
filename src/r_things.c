@@ -264,13 +264,13 @@ static void R_UnifyDecorateSprite(const wadfile_info_t *decorate_wad)
 
 static void R_InitSpriteDefs(const char * const * namelist)
 {
-   size_t numentries = lastspritelump-firstspritelump+1;
+   size_t numentries = numspritelumps;
    struct { int index, next; } *hash;
    int i;
    const wadfile_info_t *decorate_wad = NULL;
    int decorate_lump;
 
-   if (!numentries || !*namelist)
+   if (!*namelist)
       return;
 
    decorate_lump = W_CheckNumForName("DECORATE");
@@ -296,7 +296,7 @@ static void R_InitSpriteDefs(const char * const * namelist)
    // Create hash table based on just the first four letters of each sprite
    // killough 1/31/98
 
-   hash = malloc(sizeof(*hash)*numentries); // allocate hash table
+   hash = malloc(sizeof(*hash)*(numentries + 1)); // allocate hash table
 
    for (i=0; (size_t)i<numentries; i++)             // initialize hash table as empty
       hash[i].index = -1;
@@ -319,7 +319,7 @@ static void R_InitSpriteDefs(const char * const * namelist)
       if (!spritename)   /* DSDHacked: unfilled sparse index, no sprite here */
          continue;
 
-      j = hash[R_SpriteNameHash(spritename) % numentries].index;
+      j = numentries ? hash[R_SpriteNameHash(spritename) % numentries].index : -1;
 
       if (j >= 0)
       {
@@ -1384,8 +1384,8 @@ static void R_ProjectSprite (mobj_t* thing, int lightlevel)
       spr_tb = dl_tint_b >> DL_TINT_SHIFT;
    }
 
-   tr_x = fx - viewx;
-   tr_y = fy - viewy;
+   tr_x = WRAP_SUB(fx, viewx);
+   tr_y = WRAP_SUB(fy, viewy);
 
    gxt = FixedMul(tr_x,viewcos);
    gyt = -FixedMul(tr_y,viewsin);
@@ -1554,25 +1554,25 @@ static void R_ProjectSprite (mobj_t* thing, int lightlevel)
        * cph 2003/08/1 - fraggle points out that this offset must be flipped
        * if the sprite is flipped; e.g. FreeDoom imp is messed up by this. */
       if (flip) {
-         tx -= (patch->width - patch->leftoffset) * FRACUNIT;
+         tx = WRAP_SUB(tx, (unsigned)(patch->width - patch->leftoffset) * FRACUNIT);
       } else {
-         tx -= patch->leftoffset * FRACUNIT;
+         tx = WRAP_SUB(tx, (unsigned)patch->leftoffset * FRACUNIT);
       }
-      x1 = (centerxfrac + FixedMul(tx,xscale)) >> FRACBITS;
+      x1 = WRAP_ADD(centerxfrac, FixedMul(tx,xscale)) >> FRACBITS;
 
-      tx += patch->width<<FRACBITS;
-      x2 = ((centerxfrac + FixedMul (tx,xscale) ) >> FRACBITS) - 1;
+      tx = WRAP_ADD(tx, (unsigned)patch->width<<FRACBITS);
+      x2 = (WRAP_ADD(centerxfrac, FixedMul(tx,xscale)) >> FRACBITS) - 1;
 
-      gzt = fz + (patch->topoffset * FRACUNIT);
+      gzt = WRAP_ADD(fz, (unsigned)patch->topoffset * FRACUNIT);
       width = patch->width;
       /* what is drawn about its middle, as an explosion is, hangs below
        * where the thing is */
-      gzb = (patch->topoffset - patch->height) * FRACUNIT;
+      gzb = (fixed_t)((unsigned)(patch->topoffset - patch->height) * FRACUNIT);
       if (gzb > 0)
          gzb = 0;
       else if (thing->info && thing->info->spritescale > FRACUNIT)
          gzb = FixedMul(gzb, thing->info->spritescale);
-      gzb += fz;
+      gzb = WRAP_ADD(gzb, fz);
    }
 
    // off the side?
@@ -1640,7 +1640,7 @@ static void R_ProjectSprite (mobj_t* thing, int lightlevel)
    vis->gy = fy;
    vis->gz = fz;
    vis->gzt = gzt;                          // killough 3/27/98
-   vis->texturemid = vis->gzt - viewz;
+   vis->texturemid = WRAP_SUB(vis->gzt, viewz);
    vis->x1 = x1 < 0 ? 0 : x1;
    vis->x2 = x2 >= viewwidth ? viewwidth-1 : x2;
    iscale = FixedDiv (FRACUNIT, xscale);
@@ -2228,7 +2228,7 @@ void R_DrawMasked(void)
                * DS_STRIPS * sizeof(strip_segs[0]), PU_STATIC, NULL);
       }
 
-      for (ds = ds_p; ds-- > drawsegs; )
+      for (ds = ds_p; drawsegs && ds-- > drawsegs; )
       {
          if (ds->silhouette || ds->maskedtexturecol)
          {
@@ -2244,7 +2244,8 @@ void R_DrawMasked(void)
       strip_words = (count + 31) / 32;
       for (strip_shift = 0; (SCREENWIDTH - 1) >> strip_shift >= DS_STRIPS; strip_shift++)
          ;
-      memset(strip_segs, 0, (size_t)strip_words * DS_STRIPS * sizeof(strip_segs[0]));
+      if (strip_words)
+         memset(strip_segs, 0, (size_t)strip_words * DS_STRIPS * sizeof(strip_segs[0]));
       for (i = 0; i < count; i++)
       {
          const int to = drawsegs_xrange[i].x2 >> strip_shift;
@@ -2255,7 +2256,7 @@ void R_DrawMasked(void)
    }
 
    // 3D-floor slab faces first, so sprites in front draw over them
-   for (ds=ds_p ; ds-- > drawsegs ; )
+   for (ds = ds_p; drawsegs && ds-- > drawsegs; )
       if (ds->curline && ds->curline->backsector &&
           ds->curline->backsector->ffloors)
          R_RenderThickSides(ds);
@@ -2273,7 +2274,7 @@ void R_DrawMasked(void)
 
    //    for (ds=ds_p-1 ; ds >= drawsegs ; ds--)    old buggy code
 
-   for (ds=ds_p ; ds-- > drawsegs ; )  // new -- killough
+   for (ds = ds_p; drawsegs && ds-- > drawsegs; )  // new -- killough
       if (ds->maskedtexturecol)
          R_RenderMaskedSegRange(ds, ds->x1, ds->x2);
 
@@ -2282,7 +2283,7 @@ void R_DrawMasked(void)
     * them); this final sweep covers the remaining columns -- those no
     * sprite occluded.  The per-column guard makes that a no-op where the
     * interleave already ran, so there is no overdraw. */
-   for (ds=ds_p ; ds-- > drawsegs ; )
+   for (ds = ds_p; drawsegs && ds-- > drawsegs; )
       R_DrawDecalsForSeg(ds, ds->x1, ds->x2);
 
 

@@ -408,8 +408,8 @@ void R_DrawDecalsForSeg(struct drawseg_s *ds_, int rx1, int rx2)
       if (fs)
       {
         fixed_t cscale = colscale;
-        fixed_t ctop = fs->ceilingheight - viewz;
-        fixed_t cbot = fs->floorheight   - viewz;
+        fixed_t ctop = WRAP_SUB(fs->ceilingheight, viewz);
+        fixed_t cbot = WRAP_SUB(fs->floorheight, viewz);
         int xx;
         for (xx = rx1; xx <= rx2; xx++, cscale += rw_scalestep)
         {

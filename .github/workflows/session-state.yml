@@ -100,6 +100,7 @@ jobs:
           make -C tests/decorate_weapon clean
           make -C tests/decorate_weapon check SAN=address,undefined IWAD=$PWD/tests/load_no_frame/freedoom1.wad
           make -C tests/random_play check SAN=address,undefined IWAD=$PWD/tests/load_no_frame/freedoom1.wad
+          make -C tests/random_play check-damaged SAN=address,undefined IWAD=$PWD/tests/load_no_frame/freedoom1.wad
           make -C tests/run_state clean
           make -C tests/run_state check SAN=address,undefined IWAD=$PWD/tests/load_no_frame/freedoom1.wad
           make -C tests/sc55 clean

@@ -132,6 +132,8 @@ const void *W_CacheLumpNum(int lump)
 
   if (mem)
     return mem;
+  if (lump < 0 || lump >= numlumps)
+    return NULL;
 
   /* Pass &cachelump[lump].cache as the user back-pointer so that
    * when this PU_CACHE block is auto-purged (Z_Malloc's cache-

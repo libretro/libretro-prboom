@@ -70,12 +70,11 @@ static dbool AddToACSStore(int map, int number, int *args);
 static int ReadCodeInt(void)
 {
   int          result;
-  const int   *ptr;
 
-  if (PCodeOffset + 3 >= ActionCodeSize)
+  if (PCodeOffset < 0 || PCodeOffset > ActionCodeSize - 4)
     return 0;
-  ptr = (const int *) (ActionCodeBase + PCodeOffset);
-  result = LONG(*ptr);
+  memcpy(&result, ActionCodeBase + PCodeOffset, 4);     /* at any alignment */
+  result = LONG(result);
   PCodeOffset += 4;
   return result;
 }
@@ -119,6 +118,9 @@ void P_LoadACScripts(int lump)
   PCodeOffset = LONG(header->infoOffset);
 
   ACScriptCount = ReadCodeInt();
+  /* no more than there are the bytes for */
+  if (ACScriptCount > ActionCodeSize / 12)
+    ACScriptCount = ActionCodeSize / 12;
   if (ACScriptCount <= 0)
   {
     ACScriptCount = 0;
@@ -149,6 +151,8 @@ void P_LoadACScripts(int lump)
   ACStringCount = ReadCodeInt();
   if (ACStringCount < 0)
     ACStringCount = 0;
+  if (ACStringCount > ActionCodeSize / 4)
+    ACStringCount = ActionCodeSize / 4;
   if (ACStringCount)
   {
     ACStrings = Z_Malloc(ACStringCount * sizeof(char *), PU_LEVEL, 0);
@@ -156,6 +160,8 @@ void P_LoadACScripts(int lump)
     {
       offset = ReadOffset();
       ACStrings[i] = (const char *) ActionCodeBase + offset;
+      if (!memchr(ACStrings[i], 0, ActionCodeSize - offset))
+        ACStrings[i] = "";
     }
   }
 
@@ -619,11 +625,15 @@ static int CmdLSpec5Direct(void)
   return SCRIPT_CONTINUE;
 }
 
-static int CmdAdd(void)      { Push(Pop() + Pop()); return SCRIPT_CONTINUE; }
-static int CmdSubtract(void) { int b = Pop(); Push(Pop() - b); return SCRIPT_CONTINUE; }
-static int CmdMultiply(void) { Push(Pop() * Pop()); return SCRIPT_CONTINUE; }
-static int CmdDivide(void)   { int b = Pop(); Push(b ? Pop() / b : (Drop(), 0)); return SCRIPT_CONTINUE; }
-static int CmdModulus(void)  { int b = Pop(); Push(b ? Pop() % b : (Drop(), 0)); return SCRIPT_CONTINUE; }
+static int CmdAdd(void)      { Push(WRAP_ADD(Pop(), Pop())); return SCRIPT_CONTINUE; }
+static int CmdSubtract(void) { int b = Pop(); Push(WRAP_SUB(Pop(), b)); return SCRIPT_CONTINUE; }
+static int CmdMultiply(void) { unsigned b = Pop(); Push((int) (Pop() * b)); return SCRIPT_CONTINUE; }
+/* what the machine will not divide */
+static int Quotient(int a, int b)  { return b == -1 ? (int) (0u - (unsigned) a) : b ? a / b : 0; }
+static int Remainder(int a, int b) { return b == -1 || !b ? 0 : a % b; }
+
+static int CmdDivide(void)   { int b = Pop(); Push(Quotient(Pop(), b)); return SCRIPT_CONTINUE; }
+static int CmdModulus(void)  { int b = Pop(); Push(Remainder(Pop(), b)); return SCRIPT_CONTINUE; }
 static int CmdEQ(void)       { Push(Pop() == Pop()); return SCRIPT_CONTINUE; }
 static int CmdNE(void)       { Push(Pop() != Pop()); return SCRIPT_CONTINUE; }
 static int CmdLT(void)       { int b = Pop(); Push(Pop() <  b); return SCRIPT_CONTINUE; }
@@ -646,12 +656,12 @@ static int CmdSubWorldVar(void)     { WorldVars[ReadWorldVar()] -= Pop(); return
 static int CmdMulScriptVar(void)    { ACScript->vars[ReadScriptVar()] *= Pop(); return SCRIPT_CONTINUE; }
 static int CmdMulMapVar(void)       { MapVars[ReadMapVar()] *= Pop(); return SCRIPT_CONTINUE; }
 static int CmdMulWorldVar(void)     { WorldVars[ReadWorldVar()] *= Pop(); return SCRIPT_CONTINUE; }
-static int CmdDivScriptVar(void)    { int v = ReadScriptVar(); int b = Pop(); if (b) ACScript->vars[v] /= b; return SCRIPT_CONTINUE; }
-static int CmdDivMapVar(void)       { int v = ReadMapVar();    int b = Pop(); if (b) MapVars[v] /= b; return SCRIPT_CONTINUE; }
-static int CmdDivWorldVar(void)     { int v = ReadWorldVar();  int b = Pop(); if (b) WorldVars[v] /= b; return SCRIPT_CONTINUE; }
-static int CmdModScriptVar(void)    { int v = ReadScriptVar(); int b = Pop(); if (b) ACScript->vars[v] %= b; return SCRIPT_CONTINUE; }
-static int CmdModMapVar(void)       { int v = ReadMapVar();    int b = Pop(); if (b) MapVars[v] %= b; return SCRIPT_CONTINUE; }
-static int CmdModWorldVar(void)     { int v = ReadWorldVar();  int b = Pop(); if (b) WorldVars[v] %= b; return SCRIPT_CONTINUE; }
+static int CmdDivScriptVar(void)    { int v = ReadScriptVar(); int b = Pop(); if (b) ACScript->vars[v] = Quotient(ACScript->vars[v], b); return SCRIPT_CONTINUE; }
+static int CmdDivMapVar(void)       { int v = ReadMapVar();    int b = Pop(); if (b) MapVars[v] = Quotient(MapVars[v], b); return SCRIPT_CONTINUE; }
+static int CmdDivWorldVar(void)     { int v = ReadWorldVar();  int b = Pop(); if (b) WorldVars[v] = Quotient(WorldVars[v], b); return SCRIPT_CONTINUE; }
+static int CmdModScriptVar(void)    { int v = ReadScriptVar(); int b = Pop(); if (b) ACScript->vars[v] = Remainder(ACScript->vars[v], b); return SCRIPT_CONTINUE; }
+static int CmdModMapVar(void)       { int v = ReadMapVar();    int b = Pop(); if (b) MapVars[v] = Remainder(MapVars[v], b); return SCRIPT_CONTINUE; }
+static int CmdModWorldVar(void)     { int v = ReadWorldVar();  int b = Pop(); if (b) WorldVars[v] = Remainder(WorldVars[v], b); return SCRIPT_CONTINUE; }
 static int CmdIncScriptVar(void)    { ++ACScript->vars[ReadScriptVar()]; return SCRIPT_CONTINUE; }
 static int CmdIncMapVar(void)       { ++MapVars[ReadMapVar()]; return SCRIPT_CONTINUE; }
 static int CmdIncWorldVar(void)     { ++WorldVars[ReadWorldVar()]; return SCRIPT_CONTINUE; }
@@ -669,14 +679,14 @@ static int CmdRandom(void)
 {
   int high = Pop();
   int low  = Pop();
-  Push(low + (P_Random(pr_heretic) % (high - low + 1)));
+  Push(low + Remainder(P_Random(pr_heretic), WRAP_ADD(WRAP_SUB(high, low), 1)));
   return SCRIPT_CONTINUE;
 }
 static int CmdRandomDirect(void)
 {
   int low  = ReadCodeInt();
   int high = ReadCodeInt();
-  Push(low + (P_Random(pr_heretic) % (high - low + 1)));
+  Push(low + Remainder(P_Random(pr_heretic), WRAP_ADD(WRAP_SUB(high, low), 1)));
   return SCRIPT_CONTINUE;
 }
 
@@ -763,9 +773,9 @@ static int CmdAndBitwise(void)  { Push(Pop() & Pop()); return SCRIPT_CONTINUE; }
 static int CmdOrBitwise(void)   { Push(Pop() | Pop()); return SCRIPT_CONTINUE; }
 static int CmdEorBitwise(void)  { Push(Pop() ^ Pop()); return SCRIPT_CONTINUE; }
 static int CmdNegateLogical(void) { Push(!Pop()); return SCRIPT_CONTINUE; }
-static int CmdLShift(void)      { int b = Pop(); Push(Pop() << b); return SCRIPT_CONTINUE; }
-static int CmdRShift(void)      { int b = Pop(); Push(Pop() >> b); return SCRIPT_CONTINUE; }
-static int CmdUnaryMinus(void)  { Push(-Pop()); return SCRIPT_CONTINUE; }
+static int CmdLShift(void)      { int b = Pop(); Push((int) ((unsigned) Pop() << (b & 31))); return SCRIPT_CONTINUE; }
+static int CmdRShift(void)      { int b = Pop(); Push(Pop() >> (b & 31)); return SCRIPT_CONTINUE; }
+static int CmdUnaryMinus(void)  { Push(WRAP_SUB(0, Pop())); return SCRIPT_CONTINUE; }
 static int CmdIfNotGoto(void)   { int o = ReadOffset(); if (Pop() == 0) PCodeOffset = o; return SCRIPT_CONTINUE; }
 static int CmdLineSide(void)    { Push(ACScript->side); return SCRIPT_CONTINUE; }
 
@@ -899,6 +909,8 @@ static int CmdSetLineTexture(void)
   int lineTag = Pop();
   int searcher = -1;
   line_t *line;
+  if (side < 0 || side > 1)
+    return SCRIPT_CONTINUE;
   while ((line = P_FindHexenLine(lineTag, &searcher)) != NULL)
   {
     if (line->sidenum[side] == NO_INDEX)

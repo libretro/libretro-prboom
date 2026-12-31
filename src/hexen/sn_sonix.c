@@ -138,7 +138,10 @@ void SN_InitSequenceScript(void)
         if (SequenceData[slot] == NULL)
           break;
       if (slot == SS_MAX_SCRIPTS)
+      {
         I_Error("SN_InitSequenceScript: too many sequences");
+        break;
+      }
 
       for (i = 0; i < SEQ_NUMSEQ; i++)
         if (!strcasecmp(SequenceTranslate[i].name, s.string))
@@ -152,6 +155,11 @@ void SN_InitSequenceScript(void)
     }
 
     if (inSequence == -1)
+      continue;
+
+    /* four at most to a command, and the end of it after the last */
+    if (tempDataPtr - tempDataStart > SS_TEMPBUFFER_SIZE - 5
+        && strcasecmp(s.string, "end"))
       continue;
 
     if (!strcasecmp(s.string, "playuntildone"))

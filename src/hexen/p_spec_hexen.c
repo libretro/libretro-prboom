@@ -2244,8 +2244,11 @@ void P_InitHexenTaggedLines(void)
       if (lines[i].args[0])
       {
         if (TaggedLineCount == MAX_TAGGED_LINES)
+        {
           I_Error("P_InitHexenTaggedLines: MAX_TAGGED_LINES (%d) exceeded.",
                   MAX_TAGGED_LINES);
+          return;
+        }
         TaggedLines[TaggedLineCount].line = &lines[i];
         TaggedLines[TaggedLineCount++].lineTag = lines[i].args[0];
       }

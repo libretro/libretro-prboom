@@ -271,7 +271,8 @@ void S_HexenLoadSndInfo(void)
     {
       int s;
       for (s = 1; s < num_sfx; s++)
-        if (S_sfx[s].name && !strcasecmp(S_sfx[s].name, tag))
+        /* (one that was given its lump has no tag there any more) */
+        if (S_sfx[s].name && !sndinfo_tag[s] && !strcasecmp(S_sfx[s].name, tag))
         {
           sndinfo_tag[s] = S_sfx[s].name;
           S_sfx[s].name  = strdup(lmp);

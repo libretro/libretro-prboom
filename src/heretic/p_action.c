@@ -1956,7 +1956,7 @@ void A_Quake(mobj_t * actor)
                 angle_t an;
                 if (P_Random(pr_heretic) < 50)
                     P_DamageMobj(victim, NULL, NULL, HITDICE(1));
-                an = victim->angle + ANG1 * P_Random(pr_heretic);
+                an = victim->angle + ANG1 * (angle_t) P_Random(pr_heretic);
                 P_ThrustMobj(victim, an, richters << (FRACBITS - 1));
             }
         }

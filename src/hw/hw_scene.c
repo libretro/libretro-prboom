@@ -1753,6 +1753,12 @@ static void box_add(fixed_t *box, fixed_t x, fixed_t y)
    if (y > box[BOXTOP])    box[BOXTOP]    = y;
 }
 
+/* a map unit as a corner of a box, as far out as there is a number for */
+static fixed_t box_unit(double at)
+{
+   return (at < -32768.0 ? -32768 : at > 32767.0 ? 32767 : (int)at) * FRACUNIT;
+}
+
 static void box_fill(unsigned child, fixed_t *box, int depth)
 {
    int i;
@@ -1769,8 +1775,8 @@ static void box_fill(unsigned child, fixed_t *box, int depth)
       xy  = sub_xy + sub_first[num] * 2;
       for (i = 0; i < sub_count[num]; i++)
       {
-         box_add(box, (fixed_t)floor(xy[i * 2] - 1.0f) * FRACUNIT, (fixed_t)floor(xy[i * 2 + 1] - 1.0f) * FRACUNIT);
-         box_add(box, (fixed_t)ceil(xy[i * 2] + 1.0f) * FRACUNIT,  (fixed_t)ceil(xy[i * 2 + 1] + 1.0f) * FRACUNIT);
+         box_add(box, box_unit(floor(xy[i * 2] - 1.0f)), box_unit(floor(xy[i * 2 + 1] - 1.0f)));
+         box_add(box, box_unit(ceil(xy[i * 2] + 1.0f)),  box_unit(ceil(xy[i * 2 + 1] + 1.0f)));
       }
       for (i = 0; i < sub->numlines; i++)
       {

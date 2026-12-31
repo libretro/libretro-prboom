@@ -107,7 +107,10 @@ void P_InitFTAnims(void)
     dbool ignore;
 
     if (AnimDefCount == MAX_ANIM_DEFS)
+    {
       I_Error("P_InitFTAnims: too many AnimDefs.");
+      break;
+    }
 
     if (!strcasecmp(s.string, "flat"))
       ad->type = ANIM_FLAT;
@@ -142,11 +145,20 @@ void P_InitFTAnims(void)
         break;                  /* the token (if any) starts the next def */
 
       if (fd == MAX_FRAME_DEFS)
+      {
         I_Error("P_InitFTAnims: too many FrameDefs.");
+        more = FALSE;
+        break;
+      }
 
       U_MustGetInteger(&s);
       if (!ignore)
-        FrameDefs[fd].index = ad->index + s.number - 1;
+      {
+        const int last = ad->type == ANIM_FLAT ? numflats : numtextures;
+        /* one that there is not shows the first */
+        FrameDefs[fd].index = s.number > 0 && s.number <= last - ad->index
+                            ? ad->index + s.number - 1 : ad->index;
+      }
 
       U_GetNextToken(&s, TRUE);
       if (!strcasecmp(s.string, "tics"))
@@ -167,7 +179,9 @@ void P_InitFTAnims(void)
         U_MustGetInteger(&s);
         if (!ignore)
         {
-          mod = s.number - base + 1;
+          /* one of so many tics from the first on, and there is always one to choose from */
+          mod  = MIN(255, MAX(1, s.number - base + 1));
+          base = MIN(32767, MAX(0, base));
           FrameDefs[fd].tics = (base << 16) + (mod << 8);
           fd++;
         }
@@ -178,7 +192,11 @@ void P_InitFTAnims(void)
     }
 
     if (!ignore && fd - ad->startFrameDef < 2)
+    {
       I_Error("P_InitFTAnims: AnimDef has framecount < 2.");
+      fd     = ad->startFrameDef;
+      ignore = TRUE;
+    }
 
     if (!ignore)
     {

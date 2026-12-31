@@ -204,8 +204,8 @@ int R_PointOnSegSide(fixed_t x, fixed_t y, const seg_t *line)
 {
   fixed_t lx = line->v1->x;
   fixed_t ly = line->v1->y;
-  fixed_t ldx = line->v2->x - lx;
-  fixed_t ldy = line->v2->y - ly;
+  fixed_t ldx = WRAP_SUB(line->v2->x, lx);
+  fixed_t ldy = WRAP_SUB(line->v2->y, ly);
 
   if (!ldx)
     return x <= lx ? ldy > 0 : ldy < 0;
@@ -317,8 +317,8 @@ angle_t R_PointToAngle (fixed_t x, fixed_t y)
 
 angle_t R_PointToAngle2(fixed_t x1, fixed_t y1, fixed_t x2, fixed_t y2)
 {
-   int x = x2 - x1;
-   int y = y2 - y1;
+   int x = WRAP_SUB(x2, x1);
+   int y = WRAP_SUB(y2, y1);
 
    if ( (!x) && (!y))
       return 0;

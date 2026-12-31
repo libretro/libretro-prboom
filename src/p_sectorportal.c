@@ -158,8 +158,8 @@ static void P_SpawnLinePortals(int *pairs)
 
     /* displacement between the two lines' reference vertices, plus the
      * height step between the two sectors' matching planes */
-    dx = view->v1->x - seen->v1->x;
-    dy = view->v1->y - seen->v1->y;
+    dx = WRAP_SUB(view->v1->x, seen->v1->x);
+    dy = WRAP_SUB(view->v1->y, seen->v1->y);
 
     /* Sector search by the special's own tag argument (Hexen lines keep the
      * editor id separate from args[0]). */
@@ -170,7 +170,7 @@ static void P_SpawnLinePortals(int *pairs)
                                           * seen floor meets the viewed
                                           * sector's ceiling */
       {
-        dz = view->frontsector->ceilingheight - sec->floorheight;
+        dz = WRAP_SUB(view->frontsector->ceilingheight, sec->floorheight);
         floorportals[s].active = 1;
         floorportals[s].dx = dx;
         floorportals[s].dy = dy;
@@ -182,7 +182,7 @@ static void P_SpawnLinePortals(int *pairs)
                                           * seen ceiling meets the viewed
                                           * sector's floor */
       {
-        dz = view->frontsector->floorheight - sec->ceilingheight;
+        dz = WRAP_SUB(view->frontsector->floorheight, sec->ceilingheight);
         ceilingportals[s].active = 1;
         ceilingportals[s].dx = dx;
         ceilingportals[s].dy = dy;

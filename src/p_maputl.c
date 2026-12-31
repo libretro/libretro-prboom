@@ -71,8 +71,8 @@ int P_PointOnLineSide(fixed_t x, fixed_t y, const line_t *line)
   return
     !line->dx ? x <= line->v1->x ? line->dy > 0 : line->dy < 0 :
     !line->dy ? y <= line->v1->y ? line->dx < 0 : line->dx > 0 :
-    FixedMul(y-line->v1->y, line->dx>>FRACBITS) >=
-    FixedMul(line->dy>>FRACBITS, x-line->v1->x);
+    FixedMul(WRAP_SUB(y, line->v1->y), line->dx>>FRACBITS) >=
+    FixedMul(line->dy>>FRACBITS, WRAP_SUB(x, line->v1->x));
 }
 
 //
@@ -118,7 +118,7 @@ static int P_PointOnDivlineSide(fixed_t x, fixed_t y, const divline_t *line)
   return
     !line->dx ? x <= line->x ? line->dy > 0 : line->dy < 0 :
     !line->dy ? y <= line->y ? line->dx < 0 : line->dx > 0 :
-    (line->dy^line->dx^(x -= line->x)^(y -= line->y)) < 0 ? (line->dy^x) < 0 :
+    (line->dy^line->dx^(x = WRAP_SUB(x, line->x))^(y = WRAP_SUB(y, line->y))) < 0 ? (line->dy^x) < 0 :
     FixedMul(y>>8, line->dx>>8) >= FixedMul(line->dy>>8, x>>8);
 }
 
@@ -163,7 +163,7 @@ fixed_t P_InterceptVector(const divline_t *v2, const divline_t *v1)
     den >>= 16;
     if (!den)
       return 0;
-    return (fixed_t)(((int64_t)(v1->x - v2->x) * v1->dy - (int64_t)(v1->y - v2->y) * v1->dx) / den);
+    return (fixed_t)(((int64_t)WRAP_SUB(v1->x, v2->x) * v1->dy - (int64_t)WRAP_SUB(v1->y, v2->y) * v1->dx) / den);
   }
 }
 
@@ -242,7 +242,7 @@ void P_LineOpening(const line_t *linedef)
   P_FFloorAdjustOpening(ffloor_clip_thing ? ffloor_clip_thing->x : 0,
                         ffloor_clip_thing ? ffloor_clip_thing->y : 0);
 
-  openrange = opentop - openbottom;
+  openrange = WRAP_SUB(opentop, openbottom);
 }
 
 /* P_LineOpeningAt: as P_LineOpening, with the heights evaluated at a
@@ -280,7 +280,7 @@ void P_LineOpeningAt(const line_t *linedef, fixed_t x, fixed_t y)
 
   P_FFloorAdjustOpening(x, y);
 
-  openrange = opentop - openbottom;
+  openrange = WRAP_SUB(opentop, openbottom);
 }
 
 //
@@ -841,8 +841,8 @@ dbool P_PathTraverse(fixed_t x1, fixed_t y1, fixed_t x2, fixed_t y2,
 
   trace.x = x1;
   trace.y = y1;
-  trace.dx = x2 - x1;
-  trace.dy = y2 - y1;
+  trace.dx = WRAP_SUB(x2, x1);
+  trace.dy = WRAP_SUB(y2, y1);
 
   xo  = (int64_t)x1 - bmaporgx;
   yo  = (int64_t)y1 - bmaporgy;
@@ -923,13 +923,13 @@ dbool P_PathTraverse(fixed_t x1, fixed_t y1, fixed_t x2, fixed_t y2,
 
       if ((yintercept >> FRACBITS) == mapy)
         {
-          yintercept += ystep;
+          yintercept = WRAP_ADD(yintercept, ystep);
           mapx += mapxstep;
         }
       else
         if ((xintercept >> FRACBITS) == mapx)
           {
-            xintercept += xstep;
+            xintercept = WRAP_ADD(xintercept, xstep);
             mapy += mapystep;
           }
     }

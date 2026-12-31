@@ -158,7 +158,7 @@ dbool P_CheckMeleeRange(mobj_t *actor)
 
   return  // killough 7/18/98: friendly monsters don't attack other friends
     pl && !(actor->flags & pl->flags & MF_FRIEND) &&
-    (P_AproxDistance(pl->x-actor->x, pl->y-actor->y) <
+    (P_AproxDistance(WRAP_SUB(pl->x, actor->x), WRAP_SUB(pl->y, actor->y)) <
      range - 20*FRACUNIT + pl->info->radius) &&
     P_CheckSight(actor, actor->target);
 }
@@ -175,8 +175,8 @@ static dbool   P_HitFriend(mobj_t *actor)
     (P_AimLineAttack(actor,
          R_PointToAngle2(actor->x, actor->y,
              actor->target->x, actor->target->y),
-         P_AproxDistance(actor->x-actor->target->x,
-             actor->y-actor->target->y), 0),
+         P_AproxDistance(WRAP_SUB(actor->x, actor->target->x),
+             WRAP_SUB(actor->y, actor->target->y)), 0),
      linetarget) && linetarget != actor->target &&
     !((linetarget->flags ^ actor->flags) & MF_FRIEND);
 }
@@ -366,8 +366,10 @@ static dbool   P_Move(mobj_t *actor, dbool   dropoff) /* killough 9/12/98 */
      * speed) / ORIG_FRICTION_FACTOR))
     speed = 1;      // always give the monster a little bit of speed
 
-  tryx = (origx = actor->x) + (deltax = speed * xspeed[actor->movedir]);
-  tryy = (origy = actor->y) + (deltay = speed * yspeed[actor->movedir]);
+  origx = actor->x;
+  origy = actor->y;
+  tryx = WRAP_ADD(origx, deltax = speed * xspeed[actor->movedir]);
+  tryy = WRAP_ADD(origy, deltay = speed * yspeed[actor->movedir]);
 
   try_ok = P_TryMove(actor, tryx, tryy, dropoff);
 
@@ -651,8 +653,8 @@ static fixed_t P_AvoidDropoff(mobj_t *actor)
 static void P_NewChaseDir(mobj_t *actor)
 {
   mobj_t *target = actor->target;
-  fixed_t deltax = target->x - actor->x;
-  fixed_t deltay = target->y - actor->y;
+  fixed_t deltax = WRAP_SUB(target->x, actor->x);
+  fixed_t deltay = WRAP_SUB(target->y, actor->y);
 
   // killough 8/8/98: sometimes move away from target, keeping distance
   //
@@ -727,7 +729,7 @@ static dbool   P_IsVisible(mobj_t *actor, mobj_t *mo, dbool   allaround)
       angle_t an = R_PointToAngle2(actor->x, actor->y,
            mo->x, mo->y) - actor->angle;
       if (an > ANG90 && an < ANG270 &&
-    P_AproxDistance(mo->x-actor->x, mo->y-actor->y) > MELEERANGE)
+    P_AproxDistance(WRAP_SUB(mo->x, actor->x), WRAP_SUB(mo->y, actor->y)) > MELEERANGE)
   return FALSE;
     }
   return P_CheckSight(actor, mo);
@@ -1494,7 +1496,7 @@ void A_HeadAttack(mobj_t *actor)
         }
 
       /* far = beyond 8 sectors (512 map units) */
-      dist = (P_AproxDistance(actor->x - target->x, actor->y - target->y)
+      dist = (P_AproxDistance(WRAP_SUB(actor->x, target->x), WRAP_SUB(actor->y, target->y))
               > 8 * 64 * FRACUNIT);
       randAttack = P_Random(pr_headattack);
       if (randAttack < atkResolve1[dist])
@@ -1664,7 +1666,7 @@ void A_Tracer(mobj_t *actor)
   actor->momy = FixedMul(actor->info->speed, finesine[exact]);
 
   // change slope
-  dist = P_AproxDistance(dest->x - actor->x, dest->y - actor->y);
+  dist = P_AproxDistance(WRAP_SUB(dest->x, actor->x), WRAP_SUB(dest->y, actor->y));
 
   dist = dist / actor->info->speed;
 
@@ -2071,7 +2073,7 @@ void A_SkullAttack(mobj_t *actor)
   an = actor->angle >> ANGLETOFINESHIFT;
   actor->momx = FixedMul(SKULLSPEED, finecosine[an]);
   actor->momy = FixedMul(SKULLSPEED, finesine[an]);
-  dist = P_AproxDistance(dest->x - actor->x, dest->y - actor->y);
+  dist = P_AproxDistance(WRAP_SUB(dest->x, actor->x), WRAP_SUB(dest->y, actor->y));
   dist = dist / SKULLSPEED;
 
   if (dist < 1)
@@ -3115,7 +3117,7 @@ static dbool P_CheckRange(mobj_t *actor, fixed_t range)
   mobj_t *pl = actor->target;
   return pl &&
     !(actor->flags & pl->flags & MF_FRIEND) &&
-    P_AproxDistance(pl->x-actor->x, pl->y-actor->y) < range &&
+    P_AproxDistance(WRAP_SUB(pl->x, actor->x), WRAP_SUB(pl->y, actor->y)) < range &&
     P_CheckSight(actor, actor->target);
 }
 
@@ -3163,7 +3165,7 @@ static dbool P_SeekerMissile(mobj_t *actor, mobj_t **seekTarget,
   actor->momx = FixedMul(actor->info->speed, finecosine[exact]);
   actor->momy = FixedMul(actor->info->speed, finesine[exact]);
 
-  dist = P_AproxDistance(target->x - actor->x, target->y - actor->y);
+  dist = P_AproxDistance(WRAP_SUB(target->x, actor->x), WRAP_SUB(target->y, actor->y));
   dist = dist / actor->info->speed;
   if (dist < 1)
     dist = 1;
@@ -3412,8 +3414,8 @@ void A_JumpIfTargetCloser(mobj_t *actor)
     return;
   state    = actor->state->args[0];
   distance = actor->state->args[1];
-  if (distance > P_AproxDistance(actor->x - actor->target->x,
-                                 actor->y - actor->target->y))
+  if (distance > P_AproxDistance(WRAP_SUB(actor->x, actor->target->x),
+                                 WRAP_SUB(actor->y, actor->target->y)))
     P_SetMobjState(actor, state);
 }
 
@@ -3438,8 +3440,8 @@ void A_JumpIfTracerCloser(mobj_t *actor)
     return;
   state    = actor->state->args[0];
   distance = actor->state->args[1];
-  if (distance > P_AproxDistance(actor->x - actor->tracer->x,
-                                 actor->y - actor->tracer->y))
+  if (distance > P_AproxDistance(WRAP_SUB(actor->x, actor->tracer->x),
+                                 WRAP_SUB(actor->y, actor->tracer->y)))
     P_SetMobjState(actor, state);
 }
 
@@ -4990,7 +4992,7 @@ void A_SorcOffense2(mobj_t *actor)
   if (mo)
   {
     mo->special2.i = 35 * 5 / 2;       /* 5 seconds */
-    dist = P_AproxDistance(dest->x - mo->x, dest->y - mo->y);
+    dist = P_AproxDistance(WRAP_SUB(dest->x, mo->x), WRAP_SUB(dest->y, mo->y));
     dist = dist / mo->info->speed;
     if (dist < 1)
       dist = 1;
@@ -5325,7 +5327,7 @@ void A_SorcFX2Orbit(mobj_t *actor)
   /* move to new position based on angle */
   if (actor->special_args[0])          /* counter clock-wise */
   {
-    actor->special1.i += ANG1 * 10;
+    actor->special1.i = (int) ((angle_t) actor->special1.i + ANG1 * 10);
     angle = ((angle_t) actor->special1.i) >> ANGLETOFINESHIFT;
     x = parent->x + FixedMul(dist, finecosine[angle]);
     y = parent->y + FixedMul(dist, finesine[angle]);
@@ -5336,7 +5338,7 @@ void A_SorcFX2Orbit(mobj_t *actor)
   }
   else                                 /* clock wise */
   {
-    actor->special1.i -= ANG1 * 10;
+    actor->special1.i = (int) ((angle_t) actor->special1.i - ANG1 * 10);
     angle = ((angle_t) actor->special1.i) >> ANGLETOFINESHIFT;
     x = parent->x + FixedMul(dist, finecosine[angle]);
     y = parent->y + FixedMul(dist, finesine[angle]);
@@ -5739,16 +5741,16 @@ void A_KSpiritWeave(mobj_t *actor)
   weaveZ = actor->special2.i & 0xFFFF;
   angle = (actor->angle + ANG90) >> ANGLETOFINESHIFT;
   newX = actor->x - FixedMul(finecosine[angle],
-                             FloatBobOffsets[weaveXY] << 2);
+                             FloatBobOffsets[weaveXY] * 4);
   newY = actor->y - FixedMul(finesine[angle],
-                             FloatBobOffsets[weaveXY] << 2);
+                             FloatBobOffsets[weaveXY] * 4);
   weaveXY = (weaveXY + (P_Random(pr_heretic) % 5)) & 63;
-  newX += FixedMul(finecosine[angle], FloatBobOffsets[weaveXY] << 2);
-  newY += FixedMul(finesine[angle], FloatBobOffsets[weaveXY] << 2);
+  newX += FixedMul(finecosine[angle], FloatBobOffsets[weaveXY] * 4);
+  newY += FixedMul(finesine[angle], FloatBobOffsets[weaveXY] * 4);
   P_TryMove(actor, newX, newY, FALSE);
-  actor->z -= FloatBobOffsets[weaveZ] << 1;
+  actor->z -= FloatBobOffsets[weaveZ] * 2;
   weaveZ = (weaveZ + (P_Random(pr_heretic) % 5)) & 63;
-  actor->z += FloatBobOffsets[weaveZ] << 1;
+  actor->z += FloatBobOffsets[weaveZ] * 2;
   actor->special2.i = weaveZ + (weaveXY << 16);
 }
 
@@ -5797,7 +5799,7 @@ static void A_KSpiritSeeker(mobj_t *actor, angle_t thresh, angle_t turnMax)
       else
         deltaZ = -15 * FRACUNIT;
     }
-    dist = P_AproxDistance(target->x - actor->x, target->y - actor->y);
+    dist = P_AproxDistance(WRAP_SUB(target->x, actor->x), WRAP_SUB(target->y, actor->y));
     dist = dist / actor->info->speed;
     if (dist < 1)
       dist = 1;
@@ -5997,7 +5999,7 @@ static void DragonSeek(mobj_t *actor, angle_t thresh, angle_t turnMax)
   if (actor->z + actor->height < target->z
       || target->z + target->height < actor->z)
   {
-    dist = P_AproxDistance(target->x - actor->x, target->y - actor->y);
+    dist = P_AproxDistance(WRAP_SUB(target->x, actor->x), WRAP_SUB(target->y, actor->y));
     dist = dist / actor->info->speed;
     if (dist < 1)
       dist = 1;
@@ -6005,7 +6007,7 @@ static void DragonSeek(mobj_t *actor, angle_t thresh, angle_t turnMax)
   }
   else
   {
-    dist = P_AproxDistance(target->x - actor->x, target->y - actor->y);
+    dist = P_AproxDistance(WRAP_SUB(target->x, actor->x), WRAP_SUB(target->y, actor->y));
     dist = dist / actor->info->speed;
   }
   if (target->flags & MF_SHOOTABLE && P_Random(pr_heretic) < 64)
@@ -6260,7 +6262,7 @@ void A_FastChase(mobj_t *actor)
     target = actor->target;
     actor->special2.i = 0;
     actor->momx = actor->momy = 0;
-    dist = P_AproxDistance(actor->x - target->x, actor->y - target->y);
+    dist = P_AproxDistance(WRAP_SUB(actor->x, target->x), WRAP_SUB(actor->y, target->y));
     if (dist < CLASS_BOSS_STRAFE_RANGE)
     {
       if (P_Random(pr_heretic) < 100)
@@ -6396,7 +6398,7 @@ static dbool P_CheckMeleeRange2(mobj_t *actor)
   if (!actor->target)
     return false;
   mo = actor->target;
-  dist = P_AproxDistance(mo->x - actor->x, mo->y - actor->y);
+  dist = P_AproxDistance(WRAP_SUB(mo->x, actor->x), WRAP_SUB(mo->y, actor->y));
   if (dist >= MELEERANGE * 2 || dist < MELEERANGE)
     return false;
   if (!P_CheckSight(actor, mo))
@@ -6812,7 +6814,7 @@ void A_FiredChase(mobj_t *actor)
   {
     actor->special2.i = 0;
     actor->momx = actor->momy = 0;
-    dist = P_AproxDistance(actor->x - target->x, actor->y - target->y);
+    dist = P_AproxDistance(WRAP_SUB(actor->x, target->x), WRAP_SUB(actor->y, target->y));
     if (dist < FIREDEMON_ATTACK_RANGE)
     {
       if (P_Random(pr_heretic) < 30)
@@ -7126,7 +7128,7 @@ void A_MinotaurLook(mobj_t *actor)
         continue;
       if (mo->health <= 0)
         continue;
-      dist = P_AproxDistance(actor->x - mo->x, actor->y - mo->y);
+      dist = P_AproxDistance(WRAP_SUB(actor->x, mo->x), WRAP_SUB(actor->y, mo->y));
       if (dist > MINOTAUR_LOOK_DIST)
         continue;
       P_SetTarget(&actor->target, mo);
@@ -7156,7 +7158,7 @@ void A_MinotaurLook(mobj_t *actor)
         continue;
       if (!(mo->flags & MF_SHOOTABLE))
         continue;
-      dist = P_AproxDistance(actor->x - mo->x, actor->y - mo->y);
+      dist = P_AproxDistance(WRAP_SUB(actor->x, mo->x), WRAP_SUB(actor->y, mo->y));
       if (dist > MINOTAUR_LOOK_DIST)
         continue;
       if ((mo == master) || (mo == actor))

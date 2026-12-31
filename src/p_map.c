@@ -310,10 +310,10 @@ dbool P_TeleportMove (mobj_t* thing,fixed_t x,fixed_t y, dbool boss)
   tmx = x;
   tmy = y;
 
-  tmbbox[BOXTOP] = y + tmthing->radius;
-  tmbbox[BOXBOTTOM] = y - tmthing->radius;
-  tmbbox[BOXRIGHT] = x + tmthing->radius;
-  tmbbox[BOXLEFT] = x - tmthing->radius;
+  tmbbox[BOXTOP] = WRAP_ADD(y, tmthing->radius);
+  tmbbox[BOXBOTTOM] = WRAP_SUB(y, tmthing->radius);
+  tmbbox[BOXRIGHT] = WRAP_ADD(x, tmthing->radius);
+  tmbbox[BOXLEFT] = WRAP_SUB(x, tmthing->radius);
 
   newsubsec = R_PointInSubsector (x,y);
   ceilingline = NULL;
@@ -1215,10 +1215,10 @@ mobj_t *P_CheckOnmobj(mobj_t *thing)
   tmx = x;
   tmy = y;
 
-  tmbbox[BOXTOP] = y + tmthing->radius;
-  tmbbox[BOXBOTTOM] = y - tmthing->radius;
-  tmbbox[BOXRIGHT] = x + tmthing->radius;
-  tmbbox[BOXLEFT] = x - tmthing->radius;
+  tmbbox[BOXTOP] = WRAP_ADD(y, tmthing->radius);
+  tmbbox[BOXBOTTOM] = WRAP_SUB(y, tmthing->radius);
+  tmbbox[BOXRIGHT] = WRAP_ADD(x, tmthing->radius);
+  tmbbox[BOXLEFT] = WRAP_SUB(x, tmthing->radius);
 
   newsec = R_PointInSubsector(x, y)->sector;
   ceilingline = NULL;
@@ -1275,10 +1275,10 @@ dbool P_CheckPosition (mobj_t* thing,fixed_t x,fixed_t y)
   tmx = x;
   tmy = y;
 
-  tmbbox[BOXTOP] = y + tmthing->radius;
-  tmbbox[BOXBOTTOM] = y - tmthing->radius;
-  tmbbox[BOXRIGHT] = x + tmthing->radius;
-  tmbbox[BOXLEFT] = x - tmthing->radius;
+  tmbbox[BOXTOP] = WRAP_ADD(y, tmthing->radius);
+  tmbbox[BOXBOTTOM] = WRAP_SUB(y, tmthing->radius);
+  tmbbox[BOXRIGHT] = WRAP_ADD(x, tmthing->radius);
+  tmbbox[BOXLEFT] = WRAP_SUB(x, tmthing->radius);
 
   newsubsec = R_PointInSubsector (x,y);
   found_subsector = newsubsec;
@@ -2394,8 +2394,8 @@ fixed_t P_AimLineAttack(mobj_t* t1,angle_t angle,fixed_t distance, uint64_t mask
   angle >>= ANGLETOFINESHIFT;
   shootthing = t1;
 
-  x2 = t1->x + (distance>>FRACBITS)*finecosine[angle];
-  y2 = t1->y + (distance>>FRACBITS)*finesine[angle];
+  x2 = WRAP_ADD(t1->x, (distance>>FRACBITS)*finecosine[angle]);
+  y2 = WRAP_ADD(t1->y, (distance>>FRACBITS)*finesine[angle]);
   shootz = t1->z + (t1->height>>1) + 8*FRACUNIT;
 
   // can't shoot outside view angles
@@ -2437,8 +2437,8 @@ void P_LineAttack
   angle >>= ANGLETOFINESHIFT;
   shootthing = t1;
   la_damage = damage;
-  x2 = t1->x + (distance>>FRACBITS)*finecosine[angle];
-  y2 = t1->y + (distance>>FRACBITS)*finesine[angle];
+  x2 = WRAP_ADD(t1->x, (distance>>FRACBITS)*finecosine[angle]);
+  y2 = WRAP_ADD(t1->y, (distance>>FRACBITS)*finesine[angle]);
   shootz = t1->z + (t1->height>>1) + 8*FRACUNIT;
   attackrange = distance;
   aimslope = slope;
@@ -2713,8 +2713,8 @@ void P_UseLines (player_t*  player)
 
   x1 = player->mo->x;
   y1 = player->mo->y;
-  x2 = x1 + (USERANGE>>FRACBITS)*finecosine[angle];
-  y2 = y1 + (USERANGE>>FRACBITS)*finesine[angle];
+  x2 = WRAP_ADD(x1, (USERANGE>>FRACBITS)*finecosine[angle]);
+  y2 = WRAP_ADD(y1, (USERANGE>>FRACBITS)*finesine[angle]);
 
   /* a use-activatable thing in front takes priority over a line behind it */
   use_thing_hit = NULL;
@@ -3464,10 +3464,10 @@ void P_CreateSecNodeList(mobj_t* thing,fixed_t x,fixed_t y)
   tmx = x;
   tmy = y;
 
-  tmbbox[BOXTOP]  = y + tmthing->radius;
-  tmbbox[BOXBOTTOM] = y - tmthing->radius;
-  tmbbox[BOXRIGHT]  = x + tmthing->radius;
-  tmbbox[BOXLEFT]   = x - tmthing->radius;
+  tmbbox[BOXTOP]  = WRAP_ADD(y, tmthing->radius);
+  tmbbox[BOXBOTTOM] = WRAP_SUB(y, tmthing->radius);
+  tmbbox[BOXRIGHT]  = WRAP_ADD(x, tmthing->radius);
+  tmbbox[BOXLEFT]   = WRAP_SUB(x, tmthing->radius);
 
   validcount++; // used to make sure we only process a line once
 
@@ -3517,10 +3517,10 @@ void P_CreateSecNodeList(mobj_t* thing,fixed_t x,fixed_t y)
       (compatibility_level >= prboom_4_compatibility) */) {
     tmx = saved_tmx, tmy = saved_tmy;
     if (tmthing) {
-      tmbbox[BOXTOP]  = tmy + tmthing->radius;
-      tmbbox[BOXBOTTOM] = tmy - tmthing->radius;
-      tmbbox[BOXRIGHT]  = tmx + tmthing->radius;
-      tmbbox[BOXLEFT]   = tmx - tmthing->radius;
+      tmbbox[BOXTOP]  = WRAP_ADD(tmy, tmthing->radius);
+      tmbbox[BOXBOTTOM] = WRAP_SUB(tmy, tmthing->radius);
+      tmbbox[BOXRIGHT]  = WRAP_ADD(tmx, tmthing->radius);
+      tmbbox[BOXLEFT]   = WRAP_SUB(tmx, tmthing->radius);
     }
   }
 }

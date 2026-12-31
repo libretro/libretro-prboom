@@ -7,7 +7,7 @@
 # SAN= builds the harness under a sanitizer, to be paired with a core built
 # the same way.  check-one CONTENT= plays any wad or .m3u: one of Hexen's or
 # Heretic's maps, which no free IWAD has, or a mod's.  HARDY=1 has nothing hurt
-# the player.
+# the player.  check-damaged plays maps and games that are broken.
 
 CORE    ?= ../../prboom_libretro.so
 IWAD    ?= freedoom1.wad
@@ -19,6 +19,10 @@ HARDY   ?=
 # over from a game that was closed.  NEXT= another IWAD goes from game to game.
 MEDDLES ?= 8 12 23 36
 NEXT    ?= $(IWAD)
+# Maps as damage.py leaves them.  Of these some went round and round in
+# their nodes, and some wrote past what there is room for.  BROKEN: the game.
+DAMAGED ?= $(shell seq 1 100) 186 202
+BROKEN  ?= $(shell seq 1 100)
 RA      := ../..
 CFLAGS  ?= -O1 -g -Wall -W
 CFLAGS  += -I$(RA)/libretro/libretro-common/include
@@ -49,6 +53,21 @@ check: all
 	   ./random_play_test $(CORE) $(IWAD) $$s 6450 0 $$((s % 5)) || exit 1; \
 	done
 
+# (2 is a game that did not load, as a broken one may)
+check-damaged: all
+	@test -f $(IWAD) || { echo "no IWAD at $(IWAD); pass IWAD=<path>"; exit 2; }
+	@for s in $(DAMAGED); do e=$$((s % 4)); echo "damaged map, seed $$s"; \
+	   python3 damage.py $(IWAD) damaged.wad $$s E$$((e + 1))M1 || exit 1; \
+	   printf '%s\n%s\n' $(abspath $(IWAD)) $(CURDIR)/damaged.wad > damaged.m3u; \
+	   ./random_play_test $(CORE) damaged.m3u $$s 500 $$e || exit 1; \
+	done
+	@for s in $(BROKEN); do echo "damaged game, seed $$s"; \
+	   python3 damage.py $(IWAD) damaged.wad $$s || exit 1; \
+	   ./random_play_test $(CORE) damaged.wad $$s 500; \
+	   case $$? in 0|2) ;; *) exit 1;; esac; \
+	done
+	@rm -rf damaged.wad damaged.m3u damaged
+
 check-one: all
 	@rm -f random_play.state; for s in $(SEEDS); do \
 	   echo "$(CONTENT), seed $$s"; \
@@ -57,7 +76,7 @@ check-one: all
 	done
 
 clean:
-	rm -f random_play_test random_play.state
-	rm -rf freedoom1
+	rm -f random_play_test random_play.state damaged.wad damaged.m3u
+	rm -rf freedoom1 damaged
 
-.PHONY: all check check-one clean
+.PHONY: all check check-damaged check-one clean

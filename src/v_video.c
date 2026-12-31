@@ -1006,8 +1006,8 @@ static void V_DrawMemPatch(int x, int y, int scrn, const rpatch_t *patch,
          const rpost_t *post = &column->posts[i];
          int yoffset = 0;
 
-         dcvars.yl = (((y + post->topdelta) * DY)>>FRACBITS);
-         dcvars.yh = (((y + post->topdelta + post->length) * DY - (FRACUNIT>>1))>>FRACBITS);
+         dcvars.yl = (int)(((int64_t)(y + post->topdelta) * DY)>>FRACBITS);
+         dcvars.yh = (int)(((int64_t)(y + post->topdelta + post->length) * DY - (FRACUNIT>>1))>>FRACBITS);
          dcvars.edgeslope = post->slope;
 
          if ((dcvars.yh < 0) || (dcvars.yh < top))

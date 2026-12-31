@@ -166,7 +166,8 @@ static polyobj_t *GetPolyobj(int polyNum)
 
   for (i = 0; i < po_NumPolyobjs; i++)
   {
-    if (polyobjs[i].tag == polyNum)
+    /* one the map has not all of is none */
+    if (polyobjs[i].tag == polyNum && polyobjs[i].originalPts)
     {
       return &polyobjs[i];
     }
@@ -302,8 +303,8 @@ static void UpdateSegBBox(seg_t *seg, polyobj_t *po)
   }
 
   /* Update the line's slopetype. */
-  line->dx = line->v2->x - line->v1->x;
-  line->dy = line->v2->y - line->v1->y;
+  line->dx = WRAP_SUB(line->v2->x, line->v1->x);
+  line->dy = WRAP_SUB(line->v2->y, line->v1->y);
   if (!line->dx)
   {
     line->slopetype = ST_VERTICAL;
@@ -507,6 +508,7 @@ dbool PO_MovePolyobj(int num, int x, int y)
   if (!(po = GetPolyobj(num)))
   {
     I_Error("PO_MovePolyobj:  Invalid polyobj number: %d\n", num);
+    return false;
   }
 
   UnLinkPolyobj(po);
@@ -623,6 +625,7 @@ dbool PO_RotatePolyobj(int num, angle_t angle)
   if (!(po = GetPolyobj(num)))
   {
     I_Error("PO_RotatePolyobj:  Invalid polyobj number: %d\n", num);
+    return false;
   }
   an = (po->angle + angle) >> ANGLETOFINESHIFT;
 
@@ -703,39 +706,37 @@ static void InitBlockMap(void)
 
   for (i = 0; i < po_NumPolyobjs; i++)
   {
-    LinkPolyobj(&polyobjs[i]);
+    if (polyobjs[i].numsegs)
+      LinkPolyobj(&polyobjs[i]);
   }
 }
 
-static void IterFindPolySegs(int x, int y, seg_t **segList)
+/* The segs from x, y on, round to where the polyobject starts: how many there
+ * are with that one, 0 when they do not come back to it. */
+static int IterFindPolySegs(int x, int y, seg_t **segList)
 {
-  int k;
+  int k, count = 1;
 
-  if (x == PolyStartX && y == PolyStartY)
+  while (x != PolyStartX || y != PolyStartY)
   {
-    return;
-  }
-  /* segs in this chain all have a linedef (the build skipped those without);
-   * pick the first whose v1 matches, which is the lowest index, exactly as
-   * the old full scan did. */
-  for (k = po_vtx_head[po_vtx_hash(x, y)]; k != -1; k = po_vtx_next[k])
-  {
-    if (segs[k].v1->x == x &&
-        segs[k].v1->y == y)
+    /* segs in this chain all have a linedef (the build skipped those without);
+     * pick the first whose v1 matches, which is the lowest index, exactly as
+     * the old full scan did. */
+    for (k = po_vtx_head[po_vtx_hash(x, y)]; k != -1; k = po_vtx_next[k])
+      if (segs[k].v1->x == x && segs[k].v1->y == y)
+        break;
+    if (k == -1 || count > numsegs)
     {
-      if (!segList)
-      {
-        PolySegCount++;
-      }
-      else
-      {
-        *segList++ = &segs[k];
-      }
-      IterFindPolySegs(segs[k].v2->x, segs[k].v2->y, segList);
-      return;
+      I_Error("IterFindPolySegs:  Non-closed Polyobj located.\n");
+      return 0;
     }
+    if (segList)
+      *segList++ = &segs[k];
+    count++;
+    x = segs[k].v2->x;
+    y = segs[k].v2->y;
   }
-  I_Error("IterFindPolySegs:  Non-closed Polyobj located.\n");
+  return count;
 }
 
 static void SpawnPolyobj(int index, int tag, dbool crush, dbool hurt)
@@ -762,10 +763,11 @@ static void SpawnPolyobj(int index, int tag, dbool crush, dbool hurt)
       }
       segs[i].linedef->special = 0;
       segs[i].linedef->args[0] = 0;
-      PolySegCount = 1;
       PolyStartX = segs[i].v1->x;
       PolyStartY = segs[i].v1->y;
-      IterFindPolySegs(segs[i].v2->x, segs[i].v2->y, NULL);
+      PolySegCount = IterFindPolySegs(segs[i].v2->x, segs[i].v2->y, NULL);
+      if (!PolySegCount)
+        return;
 
       polyobjs[index].numsegs = PolySegCount;
       polyobjs[index].segs = Z_Malloc(PolySegCount * sizeof(seg_t *),
@@ -820,14 +822,14 @@ static void SpawnPolyobj(int index, int tag, dbool crush, dbool hurt)
             I_Error("SpawnPolyobj:  Explicit line missing order number (probably %d) in poly %d.\n",
                     j + 1, tag);
           }
-          if (segs[i].linedef->args[1] == j)
+          if (segs[i].linedef->args[1] == j && psIndex < PO_MAXPOLYSEGS)
           {
             polySegList[psIndex] = &segs[i];
             polyobjs[index].numsegs++;
             psIndex++;
-            if (psIndex > PO_MAXPOLYSEGS)
+            if (psIndex == PO_MAXPOLYSEGS)
             {
-              I_Error("SpawnPolyobj:  psIndex > PO_MAXPOLYSEGS\n");
+              I_Error("SpawnPolyobj:  as many as PO_MAXPOLYSEGS in poly %d\n", tag);
             }
           }
         }
@@ -884,6 +886,7 @@ static void SpawnPolyobj(int index, int tag, dbool crush, dbool hurt)
     if (!polyobjs[index].segs)
     {
       I_Error("SpawnPolyobj: Missing start / explicit line for poly %d\n", tag);
+      return;
     }
 
     /* Next, change the polyobjs first line to point to a mirror
@@ -917,12 +920,16 @@ static void TranslateToStartSpot(int tag, int originX, int originY)
   if (!po)
   { /* didn't match the tag with a polyobj tag */
     I_Error("TranslateToStartSpot:  Unable to match polyobj tag: %d\n", tag);
+    return;
   }
   if (po->segs == NULL)
   {
     I_Error("TranslateToStartSpot:  Anchor point located without a StartSpot point: %d\n",
             tag);
+    return;
   }
+  if (po->originalPts)
+    return;                     /* a second anchor */
   po->originalPts = Z_Malloc(po->numsegs * sizeof(vertex_t), PU_LEVEL, 0);
   po->prevPts = Z_Malloc(po->numsegs * sizeof(vertex_t), PU_LEVEL, 0);
   memset(po->prevPts, 0, po->numsegs * sizeof(vertex_t));   /* until it moves */
@@ -962,8 +969,8 @@ static void TranslateToStartSpot(int tag, int originX, int originY)
     avg.y += (*tempSeg)->v1->y >> FRACBITS;
     /* the original Pts are based off the startSpot Pt, and are
      * unique to each seg, not each linedef */
-    tempPt->x = (*tempSeg)->v1->x - po->startSpot.x;
-    tempPt->y = (*tempSeg)->v1->y - po->startSpot.y;
+    tempPt->x = WRAP_SUB((*tempSeg)->v1->x, po->startSpot.x);
+    tempPt->y = WRAP_SUB((*tempSeg)->v1->y, po->startSpot.y);
   }
   avg.x /= po->numsegs;
   avg.y /= po->numsegs;
@@ -1135,6 +1142,8 @@ void PO_Init(int lump)
     {
       I_Error("PO_Init:  StartSpot located without an Anchor point: %d\n",
               polyobjs[i].tag);
+      polyobjs[i].segs    = NULL;
+      polyobjs[i].numsegs = 0;
     }
   }
   InitBlockMap();
@@ -1159,7 +1168,7 @@ static int GetPolyobjMirror(int poly)
 
   for (i = 0; i < po_NumPolyobjs; i++)
   {
-    if (polyobjs[i].tag == poly)
+    if (polyobjs[i].tag == poly && polyobjs[i].originalPts)
     {
       return ((*polyobjs[i].segs)->linedef->args[1]);
     }
@@ -1211,6 +1220,7 @@ dbool EV_RotatePoly(line_t *line, int *args, int direction, dbool overRide)
 {
   int polyNum;
   int mirror;
+  int mirrors = 0;
   polyevent_t *pe;
   polyobj_t *poly;
 
@@ -1227,6 +1237,7 @@ dbool EV_RotatePoly(line_t *line, int *args, int direction, dbool overRide)
   else
   {
     I_Error("EV_RotatePoly:  Invalid polyobj num: %d\n", polyNum);
+    return false;
   }
   pe = Z_Malloc(sizeof(polyevent_t), PU_LEVEL, 0);
     memset(pe, 0, sizeof(*pe));  /* P_AddThinker reads thinker fields */
@@ -1252,10 +1263,11 @@ dbool EV_RotatePoly(line_t *line, int *args, int direction, dbool overRide)
   poly->specialdata = pe;
   SN_StartSequence((mobj_t *) &poly->startSpot, SEQ_DOOR_STONE + poly->seqType);
 
-  while ((mirror = GetPolyobjMirror(polyNum)) != 0)
+  /* not round and round, when they are mirrors of each other */
+  while (++mirrors <= po_NumPolyobjs && (mirror = GetPolyobjMirror(polyNum)) != 0)
   {
     poly = GetPolyobj(mirror);
-    if (poly && poly->specialdata && !overRide)
+    if (!poly || (poly->specialdata && !overRide))
     { /* mirroring poly is already in motion */
       break;
     }
@@ -1322,6 +1334,7 @@ static void EV_SpawnMovePolyEvent(int polyNum, polyobj_t *poly, fixed_t speed,
                                   fixed_t dist, angle_t an, dbool overRide)
 {
   int mirror;
+  int mirrors = 0;
   polyevent_t *pe;
 
   pe = Z_Malloc(sizeof(polyevent_t), PU_LEVEL, 0);
@@ -1337,10 +1350,11 @@ static void EV_SpawnMovePolyEvent(int polyNum, polyobj_t *poly, fixed_t speed,
   pe->ySpeed = FixedMul(pe->speed, finesine[pe->angle]);
   SN_StartSequence((mobj_t *) &poly->startSpot, SEQ_DOOR_STONE + poly->seqType);
 
-  while ((mirror = GetPolyobjMirror(polyNum)) != 0)
+  /* not round and round, when they are mirrors of each other */
+  while (++mirrors <= po_NumPolyobjs && (mirror = GetPolyobjMirror(polyNum)) != 0)
   {
     poly = GetPolyobj(mirror);
-    if (poly && poly->specialdata && !overRide)
+    if (!poly || (poly->specialdata && !overRide))
     { /* mirroring poly is already in motion */
       break;
     }
@@ -1382,6 +1396,7 @@ dbool EV_MovePoly(line_t *line, int *args, dbool timesEight, dbool overRide)
   else
   {
     I_Error("EV_MovePoly:  Invalid polyobj num: %d\n", polyNum);
+    return false;
   }
 
   distance = args[3];
@@ -1524,6 +1539,7 @@ dbool EV_OpenPolyDoor(line_t *line, int *args, podoortype_t type)
 {
   int polyNum;
   int mirror;
+  int mirrors = 0;
   polydoor_t *pd;
   polyobj_t *poly;
   angle_t an = 0;
@@ -1541,6 +1557,7 @@ dbool EV_OpenPolyDoor(line_t *line, int *args, podoortype_t type)
   else
   {
     I_Error("EV_OpenPolyDoor:  Invalid polyobj num: %d\n", polyNum);
+    return false;
   }
   pd = Z_Malloc(sizeof(polydoor_t), PU_LEVEL, 0);
     memset(pd, 0, sizeof(*pd));  /* P_AddThinker reads thinker fields */
@@ -1573,10 +1590,11 @@ dbool EV_OpenPolyDoor(line_t *line, int *args, podoortype_t type)
 
   poly->specialdata = pd;
 
-  while ((mirror = GetPolyobjMirror(polyNum)) != 0)
+  /* not round and round, when they are mirrors of each other */
+  while (++mirrors <= po_NumPolyobjs && (mirror = GetPolyobjMirror(polyNum)) != 0)
   {
     poly = GetPolyobj(mirror);
-    if (poly && poly->specialdata)
+    if (!poly || poly->specialdata)
     { /* mirroring poly is already in motion */
       break;
     }

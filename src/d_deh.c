@@ -3305,10 +3305,10 @@ static void deh_procStrings(DEHFILE *fpin, FILE* fpout, char *line)
               continue;
             }
         }
-      while (strlen(deh_holdstring) + strlen(inbuffer) > (size_t)deh_holdstringlen) // Ty03/29/98 - fix stupid error
+      while (strlen(deh_holdstring) + strlen(inbuffer) >= (size_t)deh_holdstringlen) // Ty03/29/98 - fix stupid error
         {
     // killough 11/98: allocate enough the first time
-          deh_holdstringlen += strlen(deh_holdstring) + strlen(inbuffer) - deh_holdstringlen;
+          deh_holdstringlen = strlen(deh_holdstring) + strlen(inbuffer) + 1;
           deh_log(
                              "* increased buffer from to %d for buffer size %d\n",
                              deh_holdstringlen,(int)strlen(inbuffer));
@@ -3322,7 +3322,7 @@ static void deh_procStrings(DEHFILE *fpin, FILE* fpout, char *line)
       // but ones at the beginning of the next line will not, allowing
       // indentation in the file to read well without affecting the
       // string itself.
-      if (deh_holdstring[strlen(deh_holdstring)-1] == '\\')
+      if (*deh_holdstring && deh_holdstring[strlen(deh_holdstring)-1] == '\\')
         {
           deh_holdstring[strlen(deh_holdstring)-1] = '\0';
           continue; // ready to concatenate

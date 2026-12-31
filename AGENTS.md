@@ -662,6 +662,9 @@ load a game need an IWAD: `IWAD=<path to freedoom1.wad>`.
   on Heretic, Hexen and the mods after work on play, which CI cannot. It
   also goes through the menus, changes options, quits and loads again
   (`RANDOM_PLAY_MEDDLE`), and goes from one game to another (`NEXT=`).
+  `check-damaged` plays maps and games that `damage.py` broke by a seed:
+  they are refused or played, and never crash or hang. `I_Error` comes back, so
+  what follows it has to leave, or go on with something that holds.
 - `run_state` - Always Run: gamepad and keyboard moving alike, the toggle
   kept as the menu's setting, and save states leaving it alone.
 - `hdr_negotiate`, `hdr_rolloff` - HDR negotiation and tone mapping.

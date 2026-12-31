@@ -176,7 +176,7 @@ static const struct
 void R_FixWiggle (sector_t *sector)
 {
 	static int	lastheight = 0;
-	int		height = (sector->ceilingheight - sector->floorheight) >> FRACBITS;
+	int		height = WRAP_SUB(sector->ceilingheight, sector->floorheight) >> FRACBITS;
 
 	// disallow negative heights. using 1 forces cache initialization
 	if (height < 1)
@@ -383,7 +383,7 @@ void R_RenderMaskedSegRange(drawseg_t *ds, int x1, int x2)
       double slen = sqrt(sdx*sdx + sdy*sdy);
       if (slen > 2147483520.0)
          slen = 2147483520.0;
-      mulo = ds->curline->sidedef->textureoffset + ds->curline->offset;
+      mulo = WRAP_ADD(ds->curline->sidedef->textureoffset, ds->curline->offset);
       muhi = mulo + (fixed_t)slen - 1;
       if (muhi < mulo)
          muhi = mulo;
@@ -951,10 +951,10 @@ static void R_RenderSegLoop (void)
                                 R_SegPrepareLights(curline) > 0;
    /* seg line in map units, relative to the view origin, for the per-column
     * ray/line intersection that places each wall column in the world. */
-   const int seg_l1x = seg_has_dynlight ? (curline->v1->x - viewx) >> FRACBITS : 0;
-   const int seg_l1y = seg_has_dynlight ? (curline->v1->y - viewy) >> FRACBITS : 0;
-   const int seg_ldx = seg_has_dynlight ? (curline->v2->x - curline->v1->x) >> FRACBITS : 0;
-   const int seg_ldy = seg_has_dynlight ? (curline->v2->y - curline->v1->y) >> FRACBITS : 0;
+   const int seg_l1x = seg_has_dynlight ? WRAP_SUB(curline->v1->x, viewx) >> FRACBITS : 0;
+   const int seg_l1y = seg_has_dynlight ? WRAP_SUB(curline->v1->y, viewy) >> FRACBITS : 0;
+   const int seg_ldx = seg_has_dynlight ? WRAP_SUB(curline->v2->x, curline->v1->x) >> FRACBITS : 0;
+   const int seg_ldy = seg_has_dynlight ? WRAP_SUB(curline->v2->y, curline->v1->y) >> FRACBITS : 0;
    const int view_mx = viewx >> FRACBITS;
    const int view_my = viewy >> FRACBITS;
 
@@ -1397,8 +1397,8 @@ static void R_RenderSegLoop (void)
 
 static fixed_t R_PointToDist(fixed_t x, fixed_t y)
 {
-   fixed_t dx = D_abs(x - viewx);
-   fixed_t dy = D_abs(y - viewy);
+   fixed_t dx = D_abs(WRAP_SUB(x, viewx));
+   fixed_t dy = D_abs(WRAP_SUB(y, viewy));
    int64_t far_off;
 
    if ((dx | dy) < 0)   /* half the world away has no absolute value */
@@ -1428,8 +1428,8 @@ static void R_SlopeWallPoint(int x, fixed_t *wx, fixed_t *wy)
    double rdx = finecosine[ang >> ANGLETOFINESHIFT] / 65536.0;
    double rdy = finesine[ang >> ANGLETOFINESHIFT] / 65536.0;
    double p1x = curline->v1->x / 65536.0, p1y = curline->v1->y / 65536.0;
-   double ldx = (curline->v2->x - curline->v1->x) / 65536.0;
-   double ldy = (curline->v2->y - curline->v1->y) / 65536.0;
+   double ldx = WRAP_SUB(curline->v2->x, curline->v1->x) / 65536.0;
+   double ldy = WRAP_SUB(curline->v2->y, curline->v1->y) / 65536.0;
    double vx = viewx / 65536.0, vy = viewy / 65536.0;
    double den = ldx * rdy - ldy * rdx;
    double tt;
@@ -1566,8 +1566,8 @@ void R_StoreWallRange(const int start, const int stop)
    // calculate texture boundaries
    //  and decide if floor / ceiling marks are needed
 
-   worldtop = frontsector->ceilingheight - viewz;
-   worldbottom = frontsector->floorheight - viewz;
+   worldtop = WRAP_SUB(frontsector->ceilingheight, viewz);
+   worldbottom = WRAP_SUB(frontsector->floorheight, viewz);
    rw_anyslope = frontsector->floor_slope || frontsector->ceiling_slope ||
      (backsector && (backsector->floor_slope || backsector->ceiling_slope));
 
@@ -1652,8 +1652,8 @@ void R_StoreWallRange(const int start, const int stop)
             }
       }
 
-      worldhigh = backsector->ceilingheight - viewz;
-      worldlow = backsector->floorheight - viewz;
+      worldhigh = WRAP_SUB(backsector->ceilingheight, viewz);
+      worldlow = WRAP_SUB(backsector->floorheight, viewz);
 
       // hack to allow height changes in outdoor areas
       if (frontsector->ceilingpic == skyflatnum
@@ -1773,7 +1773,7 @@ void R_StoreWallRange(const int start, const int stop)
    {
       rw_offset = FixedMul (hyp, -finesine[offsetangle >>ANGLETOFINESHIFT]);
 
-      rw_offset = WRAP_ADD(rw_offset, sidedef->textureoffset + curline->offset);
+      rw_offset = WRAP_ADD(rw_offset, WRAP_ADD(sidedef->textureoffset, curline->offset));
 
       /* The seg covers whole screen columns, so the first and last
        * column's ray centres land slightly past the seg's vertices
@@ -1797,8 +1797,8 @@ void R_StoreWallRange(const int start, const int stop)
          double slen = sqrt(sdx*sdx + sdy*sdy);
          if (slen > 2147483520.0)
             slen = 2147483520.0;
-         rw_uclamp_lo = sidedef->textureoffset + curline->offset;
-         rw_uclamp_hi = rw_uclamp_lo + (fixed_t)slen - 1;
+         rw_uclamp_lo = WRAP_ADD(sidedef->textureoffset, curline->offset);
+         rw_uclamp_hi = WRAP_ADD(rw_uclamp_lo, (fixed_t)slen - 1);
          if (rw_uclamp_hi < rw_uclamp_lo)
             rw_uclamp_hi = rw_uclamp_lo;
       }

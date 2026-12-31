@@ -718,7 +718,11 @@ static void P_SetNewTarget(mobj_t **mop, mobj_t *targ)
 static int P_GetMobj(mobj_t* mi, size_t s)
 {
   uintptr_t i = (uintptr_t)mi;
-  if (i >= s) I_Error("Corrupt savegame");
+  if (i >= s)
+  {
+    I_Error("Corrupt savegame");
+    return 0;                   /* nobody */
+  }
   return (int)i;
 }
 
@@ -1923,7 +1927,8 @@ void P_ArchiveScripts(void)
   size = sizeof(*ACSInfo) * ACScriptCount + sizeof(MapVars);
   CheckSaveGame(size);
 
-  memcpy(save_p, ACSInfo, sizeof(*ACSInfo) * ACScriptCount);
+  if (ACScriptCount)
+    memcpy(save_p, ACSInfo, sizeof(*ACSInfo) * ACScriptCount);
   save_p += sizeof(*ACSInfo) * ACScriptCount;
   memcpy(save_p, MapVars, sizeof(MapVars));
   save_p += sizeof(MapVars);
@@ -1934,7 +1939,8 @@ void P_UnArchiveScripts(void)
   if (!hexen)
     return;
 
-  memcpy(ACSInfo, save_p, sizeof(*ACSInfo) * ACScriptCount);
+  if (ACScriptCount)
+    memcpy(ACSInfo, save_p, sizeof(*ACSInfo) * ACScriptCount);
   save_p += sizeof(*ACSInfo) * ACScriptCount;
   memcpy(MapVars, save_p, sizeof(MapVars));
   save_p += sizeof(MapVars);

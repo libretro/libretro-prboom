@@ -151,7 +151,11 @@ static void SV_Write(const void *buffer, size_t size)
 static void SV_Read(void *buffer, size_t size)
 {
   if ((size_t)(buffer_p - ma_p->buffer) + size > ma_p->size)
+  {
     I_Error("SV_Read: invalid map archive");
+    memset(buffer, 0, size);
+    return;
+  }
   if (size)
     memcpy(buffer, buffer_p, size);
   buffer_p += size;
@@ -247,13 +251,21 @@ static void SetMobjPtr(mobj_t **ptr, int archiveNum)
   if (archiveNum == MOBJ_XX_PLAYER)
   {
     if (TargetPlayerCount == MAX_TARGET_PLAYERS)
+    {
       I_Error("SV: exceeded MAX_TARGET_PLAYERS");
+      *ptr = NULL;
+      return;
+    }
     TargetPlayerAddrs[TargetPlayerCount++] = ptr;
     *ptr = NULL;
     return;
   }
   if (archiveNum < 0 || archiveNum >= MobjCount)
+  {
     I_Error("SV: bad mobj archive number %d", archiveNum);
+    *ptr = NULL;
+    return;
+  }
   P_SetTarget(ptr, MobjList[archiveNum]);
 }
 
@@ -605,7 +617,10 @@ static void UnarchiveThinkers(void)
       if (ThinkerInfo[i].tclass == tclass)
         break;
     if (i == NUM_THINKER_INFO)
+    {
       I_Error("SV: unknown thinker class %d", tclass);
+      return;
+    }
 
     th = Z_Malloc(ThinkerInfo[i].size, PU_LEVEL, NULL);
     SV_Read(th, ThinkerInfo[i].size);
@@ -695,7 +710,10 @@ static void UnarchiveScripts(void)
 {
   AssertSegment(ASEG_SCRIPTS);
   if (SV_ReadLong() != ACScriptCount)
+  {
     I_Error("SV: ACS script count changed");
+    return;
+  }
   SV_Read(ACSInfo, ACScriptCount * sizeof(acsInfo_t));
   SV_Read(MapVars, sizeof(MapVars[0]) * MAX_ACS_MAP_VARS);
 }
@@ -947,7 +965,10 @@ void SV_UnArchiveMaps(void)
     save_p += sizeof(int);
 
     if (map < 0 || map >= SV_MAX_MAPS || size <= 0)
+    {
       I_Error("SV_UnArchiveMaps: corrupt hub archive");
+      return;
+    }
 
     map_archive[map].size = size;
     map_archive[map].buffer = malloc(size);

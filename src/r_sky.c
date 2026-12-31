@@ -109,8 +109,9 @@ void R_InitSkyMap (void)
     {
       int pnum = textures[skytexture]->patches[0].patch;
       const rpatch_t *p = R_CachePatchNum(pnum);
-      int realh = p->height;
-      R_UnlockPatchNum(pnum);
+      int realh = p ? p->height : 0;
+      if (p)
+        R_UnlockPatchNum(pnum);
       if (realh == 200)
         skyheight = 200;
     }

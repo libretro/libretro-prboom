@@ -1867,15 +1867,15 @@ static void CHolyWeave(mobj_t *actor)
   weaveXY = actor->special2.i >> 16;
   weaveZ = actor->special2.i & 0xFFFF;
   angle = (actor->angle + ANG90) >> ANGLETOFINESHIFT;
-  newX = actor->x - FixedMul(finecosine[angle], FloatBobOffsets[weaveXY] << 2);
-  newY = actor->y - FixedMul(finesine[angle], FloatBobOffsets[weaveXY] << 2);
+  newX = actor->x - FixedMul(finecosine[angle], FloatBobOffsets[weaveXY] * 4);
+  newY = actor->y - FixedMul(finesine[angle], FloatBobOffsets[weaveXY] * 4);
   weaveXY = (weaveXY + (P_Random(pr_heretic) % 5)) & 63;
-  newX += FixedMul(finecosine[angle], FloatBobOffsets[weaveXY] << 2);
-  newY += FixedMul(finesine[angle], FloatBobOffsets[weaveXY] << 2);
+  newX += FixedMul(finecosine[angle], FloatBobOffsets[weaveXY] * 4);
+  newY += FixedMul(finesine[angle], FloatBobOffsets[weaveXY] * 4);
   P_TryMove(actor, newX, newY, 0);
-  actor->z -= FloatBobOffsets[weaveZ] << 1;
+  actor->z -= FloatBobOffsets[weaveZ] * 2;
   weaveZ = (weaveZ + (P_Random(pr_heretic) % 5)) & 63;
-  actor->z += FloatBobOffsets[weaveZ] << 1;
+  actor->z += FloatBobOffsets[weaveZ] * 2;
   actor->special2.i = weaveZ + (weaveXY << 16);
 }
 
@@ -2417,15 +2417,15 @@ void A_MStaffWeave(mobj_t *actor)
   weaveXY = actor->special2.i >> 16;
   weaveZ = actor->special2.i & 0xFFFF;
   angle = (actor->angle + ANG90) >> ANGLETOFINESHIFT;
-  newX = actor->x - FixedMul(finecosine[angle], FloatBobOffsets[weaveXY] << 2);
-  newY = actor->y - FixedMul(finesine[angle], FloatBobOffsets[weaveXY] << 2);
+  newX = actor->x - FixedMul(finecosine[angle], FloatBobOffsets[weaveXY] * 4);
+  newY = actor->y - FixedMul(finesine[angle], FloatBobOffsets[weaveXY] * 4);
   weaveXY = (weaveXY + 6) & 63;
-  newX += FixedMul(finecosine[angle], FloatBobOffsets[weaveXY] << 2);
-  newY += FixedMul(finesine[angle], FloatBobOffsets[weaveXY] << 2);
+  newX += FixedMul(finecosine[angle], FloatBobOffsets[weaveXY] * 4);
+  newY += FixedMul(finesine[angle], FloatBobOffsets[weaveXY] * 4);
   P_TryMove(actor, newX, newY, 0);
-  actor->z -= FloatBobOffsets[weaveZ] << 1;
+  actor->z -= FloatBobOffsets[weaveZ] * 2;
   weaveZ = (weaveZ + 3) & 63;
-  actor->z += FloatBobOffsets[weaveZ] << 1;
+  actor->z += FloatBobOffsets[weaveZ] * 2;
   if (actor->z <= actor->floorz)
     actor->z = actor->floorz + FRACUNIT;
   actor->special2.i = weaveZ + (weaveXY << 16);

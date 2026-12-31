@@ -531,8 +531,8 @@ static int GetOffset(vertex_t *v1, vertex_t *v2)
 {
   float a, b;
   int r;
-  a = (float)(v1->x - v2->x) / (float)FRACUNIT;
-  b = (float)(v1->y - v2->y) / (float)FRACUNIT;
+  a = (float)WRAP_SUB(v1->x, v2->x) / (float)FRACUNIT;
+  b = (float)WRAP_SUB(v1->y, v2->y) / (float)FRACUNIT;
   r = (int)(fast_sqrt(a*a+b*b) * (float)FRACUNIT);
   return r;
 }
@@ -596,7 +596,7 @@ static void P_LoadSegs (int lump)
       li->v2 = &vertexes[v2];
 
       li->miniseg = FALSE; // figgi -- there are no minisegs in classic BSP nodes
-      li->length  = GetDistance(li->v2->x - li->v1->x, li->v2->y - li->v1->y);
+      li->length  = GetDistance(WRAP_SUB(li->v2->x, li->v1->x), WRAP_SUB(li->v2->y, li->v1->y));
       /* *65536, not <<16: seg angles/offsets are negative shorts on
        * most maps and shifting them is undefined; the multiply wraps
        * to the identical bit pattern (-32768*65536 == INT_MIN). */
@@ -694,7 +694,7 @@ static void P_LoadGLSegs(int lump)
         segs[i].sidedef = &sides[ldef->sidenum[ml->side]];
         segs[i].frontsector = sides[ldef->sidenum[ml->side]].sector;
       }
-      segs[i].length  = GetDistance(segs[i].v2->x - segs[i].v1->x, segs[i].v2->y - segs[i].v1->y);
+      segs[i].length  = GetDistance(WRAP_SUB(segs[i].v2->x, segs[i].v1->x), WRAP_SUB(segs[i].v2->y, segs[i].v1->y));
       if (ldef->flags & ML_TWOSIDED)
         segs[i].backsector = sides[ldef->sidenum[ml->side^1]].sector;
       else
@@ -1126,7 +1126,7 @@ static dbool P_LoadXNOD(const uint8_t *data, int len)
     subsectors[i].numlines = (unsigned int)XNOD_U32(data); data += 4; len -= 4;
     if (subsectors[i].numlines < 0)
       return FALSE;
-    first_seg += subsectors[i].numlines;
+    first_seg = WRAP_ADD(first_seg, subsectors[i].numlines);
     if (first_seg < 0)                  /* the counts summed past INT_MAX */
       return FALSE;
   }
@@ -1168,8 +1168,8 @@ static dbool P_LoadXNOD(const uint8_t *data, int len)
     seg->v1 = vertexes + v1;
     seg->v2 = vertexes + v2;
     seg->miniseg = FALSE;
-    seg->length = GetDistance(seg->v2->x - seg->v1->x,
-                              seg->v2->y - seg->v1->y);
+    seg->length = GetDistance(WRAP_SUB(seg->v2->x, seg->v1->x),
+                              WRAP_SUB(seg->v2->y, seg->v1->y));
     seg->angle = R_PointToAngle2(seg->v1->x, seg->v1->y,
                                  seg->v2->x, seg->v2->y);
     seg->linedef = line;
@@ -1182,9 +1182,9 @@ static dbool P_LoadXNOD(const uint8_t *data, int len)
     seg->offset = (fixed_t)(FRACUNIT *
       (side == 0
        // Right side - offset is distance from start of line to start of seg
-       ? GetDistance(line->v1->x - seg->v1->x, line->v1->y - seg->v1->y)
+       ? GetDistance(WRAP_SUB(line->v1->x, seg->v1->x), WRAP_SUB(line->v1->y, seg->v1->y))
        // Left side - offset is distance from end of line to start of seg
-       : GetDistance(line->v2->x - seg->v1->x, line->v2->y - seg->v1->y)
+       : GetDistance(WRAP_SUB(line->v2->x, seg->v1->x), WRAP_SUB(line->v2->y, seg->v1->y))
       ));
   }
 
@@ -1240,6 +1240,46 @@ static dbool P_NodeChildrenInRange(const node_t *node, int nnodes)
       return FALSE;
   }
   return TRUE;
+}
+
+/* Whether no node is come to twice from the last one: what goes down the tree
+ * never comes out of one that leads back to itself. */
+static dbool P_NodesAreATree(void)
+{
+  int    j, n = 0;
+  dbool  ok = TRUE;
+  int   *todo;
+  byte  *seen;
+
+  if (numnodes < 1)
+    return TRUE;
+  todo = malloc((numnodes + 1) * sizeof(*todo));
+  seen = calloc(numnodes, 1);
+  if (todo && seen)
+  {
+    todo[n++] = numnodes - 1;
+    seen[numnodes - 1] = 1;
+  }
+  while (n && ok)
+  {
+    const node_t *node = &nodes[todo[--n]];
+    for (j = 0; j < 2; j++)
+    {
+      const unsigned int c = node->children[j];
+      if (c & NF_SUBSECTOR)
+        continue;
+      if (seen[c])
+        ok = FALSE;
+      else
+      {
+        seen[c]   = 1;
+        todo[n++] = (int) c;
+      }
+    }
+  }
+  free(todo);
+  free(seen);
+  return ok;
 }
 
 /* P_LoadXGLNodes -- load uncompressed ZDoom GL extended nodes.
@@ -1314,7 +1354,7 @@ static dbool P_LoadXGLNodes(const uint8_t *data, int len, int glver)
     subsectors[i].numlines = (unsigned int)XNOD_U32(data); data += 4; len -= 4;
     if (subsectors[i].numlines < 0)
       return FALSE;
-    first_seg += subsectors[i].numlines;
+    first_seg = WRAP_ADD(first_seg, subsectors[i].numlines);
     if (first_seg < 0)                  /* the counts summed past INT_MAX */
       return FALSE;
   }
@@ -1430,8 +1470,8 @@ static dbool P_LoadXGLNodes(const uint8_t *data, int len, int glver)
       {
         seg->angle = R_PointToAngle2(seg->v1->x, seg->v1->y,
                                      seg->v2->x, seg->v2->y);
-        seg->length = GetDistance(seg->v2->x - seg->v1->x,
-                                  seg->v2->y - seg->v1->y);
+        seg->length = GetDistance(WRAP_SUB(seg->v2->x, seg->v1->x),
+                                  WRAP_SUB(seg->v2->y, seg->v1->y));
       }
     }
   }
@@ -1603,8 +1643,8 @@ static void P_FinalizeLineDef(line_t *ld, int mv1,
 
   v1 = ld->v1 = &vertexes[mv1];
   v2 = ld->v2 = &vertexes[mv2];
-  ld->dx = v2->x - v1->x;
-  ld->dy = v2->y - v1->y;
+  ld->dx = WRAP_SUB(v2->x, v1->x);
+  ld->dy = WRAP_SUB(v2->y, v1->y);
 
   ld->slopetype = !ld->dx ? ST_VERTICAL : !ld->dy ? ST_HORIZONTAL :
     FixedDiv(ld->dy, ld->dx) > 0 ? ST_POSITIVE : ST_NEGATIVE;
@@ -2609,8 +2649,8 @@ static void P_RemoveSlimeTrails(void)         // killough 10/98
         int64_t dxy = (int64_t) (l->dx >> FRACBITS) * (l->dy >> FRACBITS);
         int64_t s = dx2 + dy2;
         int x0 = v->x, y0 = v->y, x1 = l->v1->x, y1 = l->v1->y;
-        v->x = (int)((dx2 * x0 + dy2 * x1 + dxy * (y0 - y1)) / s);
-        v->y = (int)((dy2 * y0 + dx2 * y1 + dxy * (x0 - x1)) / s);
+        v->x = (int)((dx2 * x0 + dy2 * x1 + dxy * WRAP_SUB(y0, y1)) / s);
+        v->y = (int)((dy2 * y0 + dx2 * y1 + dxy * WRAP_SUB(x0, x1)) / s);
       }
         }  // Obsfucated C contest entry:   :)
     while ((v != segs[i].v2) && (v = segs[i].v2));
@@ -3597,6 +3637,11 @@ void P_SetupLevel(int episode, int map, int playermask, skill_t skill)
          I_Error("P_SetupLevel: subsector %d names segs outside the map", i);
          level_setup_failed = TRUE;
       }
+   if (!level_setup_failed && !P_NodesAreATree())
+   {
+      I_Error("P_SetupLevel: the nodes go round in a circle");
+      level_setup_failed = TRUE;
+   }
    if (level_setup_failed)
       return;
    }

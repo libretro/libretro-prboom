@@ -556,7 +556,7 @@ static void R_InitFlats(void)
 
   firstflat = W_GetNumForName("F_START") + 1;
   lastflat  = W_GetNumForName("F_END") - 1;
-  numflats  = lastflat - firstflat + 1;
+  numflats  = MAX(0, lastflat - firstflat + 1);
 
   /* The drawers take a floor to be 64 by 64: one that is shorter is filled
    * up. */
@@ -594,7 +594,7 @@ static void R_InitSpriteLumps(void)
 {
   firstspritelump = W_GetNumForName("S_START") + 1;
   lastspritelump = W_GetNumForName("S_END") - 1;
-  numspritelumps = lastspritelump - firstspritelump + 1;
+  numspritelumps = MAX(0, lastspritelump - firstspritelump + 1);
 }
 
 //

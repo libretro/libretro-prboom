@@ -206,18 +206,18 @@ static void R_RecalcLineFlags(void)
     int c;
 
     /* Does top texture need tiling */
-    if ((c = frontsector->ceilingheight - backsector->ceilingheight) > 0 &&
+    if ((c = WRAP_SUB(frontsector->ceilingheight, backsector->ceilingheight)) > 0 &&
    (textureheight[texturetranslation[curline->sidedef->toptexture]] > c))
       linedef->r_flags |= RF_TOP_TILE;
 
     /* Does bottom texture need tiling */
-    if ((c = frontsector->floorheight - backsector->floorheight) > 0 &&
+    if ((c = WRAP_SUB(frontsector->floorheight, backsector->floorheight)) > 0 &&
    (textureheight[texturetranslation[curline->sidedef->bottomtexture]] > c))
       linedef->r_flags |= RF_BOT_TILE;
   } else {
     int c;
     /* Does middle texture need tiling */
-    if ((c = frontsector->ceilingheight - frontsector->floorheight) > 0 &&
+    if ((c = WRAP_SUB(frontsector->ceilingheight, frontsector->floorheight)) > 0 &&
    (textureheight[texturetranslation[curline->sidedef->midtexture]] > c))
       linedef->r_flags |= RF_MID_TILE;
   }

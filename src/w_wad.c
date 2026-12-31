@@ -808,8 +808,8 @@ void W_ReleaseAllWads(void)
 //
 int W_LumpLength (int lump)
 {
-  if (lump >= numlumps)
-    I_Error ("W_LumpLength: %i >= numlumps",lump);
+  if (lump < 0 || lump >= numlumps)
+    return 0;                   /* one that is not there has nothing in it */
   return lumpinfo[lump].size;
 }
 
@@ -864,9 +864,9 @@ static void W_FreeReplaced(void)
 const void *W_LumpMemory(int lump)
 {
   const lumpinfo_t     *l = &lumpinfo[lump];
-  const wadfile_info_t *f = l->wadfile;
+  const wadfile_info_t *f;
 
-  if (!f || l->size <= 0)
+  if (lump < 0 || lump >= numlumps || !(f = l->wadfile) || l->size <= 0)
     return NULL;
   if (f->embedded_data)
     return &f->embedded_data[l->position];

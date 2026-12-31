@@ -67,8 +67,8 @@ static INLINE int P_DivlineSide(fixed_t x, fixed_t y, const divline_t *node)
   return
     !node->dx ? x == node->x ? 2 : x <= node->x ? node->dy > 0 : node->dy < 0 :
     !node->dy ? ( compatibility_level < prboom_4_compatibility ? x : y) == node->y ? 2 : y <= node->y ? node->dx < 0 : node->dx > 0 :
-    (right = ((y - node->y) >> FRACBITS) * (node->dx >> FRACBITS)) <
-    (left  = ((x - node->x) >> FRACBITS) * (node->dy >> FRACBITS)) ? 0 :
+    (right = (WRAP_SUB(y, node->y) >> FRACBITS) * (node->dx >> FRACBITS)) <
+    (left  = (WRAP_SUB(x, node->x) >> FRACBITS) * (node->dy >> FRACBITS)) ? 0 :
     right == left ? 2 : 1;
 }
 
@@ -143,8 +143,8 @@ static dbool   P_CrossSubsector(int num)
           P_DivlineSide(v2->x, v2->y, &los.strace))
         continue;
 
-      divl.dx = v2->x - (divl.x = v1->x);
-      divl.dy = v2->y - (divl.y = v1->y);
+      divl.dx = WRAP_SUB(v2->x, (divl.x = v1->x));
+      divl.dy = WRAP_SUB(v2->y, (divl.y = v1->y));
 
       // line isn't crossed?
       if (P_DivlineSide(los.strace.x, los.strace.y, &divl) ==
@@ -303,6 +303,14 @@ void P_InitSight(void)
   P_FreeSight();
   if (numnodes <= 0)
     return;
+  for (i = 0; i < numsubsectors; i++)
+  {
+    /* a seg in two of them, and there is no room: the slow way it is */
+    if (subsectors[i].numlines > numsegs - n)
+      return;
+    n += subsectors[i].numlines;
+  }
+  n = 0;
   sight_first = Z_Malloc((numsubsectors + 1) * sizeof(*sight_first), PU_LEVEL, 0);
   sight_nodes = Z_Malloc(numnodes * sizeof(*sight_nodes), PU_LEVEL, 0);
   sight_lines = Z_Malloc((numsegs + 1) * sizeof(*sight_lines), PU_LEVEL, 0);
@@ -404,8 +412,8 @@ void P_SightPolyobjs(void)
  * all it is asked of */
 static INLINE int P_StraceSide(fixed_t x, fixed_t y, int dx, int dy)
 {
-  int right = ((y - los.strace.y) >> FRACBITS) * dx;
-  int left  = ((x - los.strace.x) >> FRACBITS) * dy;
+  int right = (WRAP_SUB(y, los.strace.y) >> FRACBITS) * dx;
+  int left  = (WRAP_SUB(x, los.strace.x) >> FRACBITS) * dy;
   return right < left ? 0 : right == left ? 2 : 1;
 }
 
@@ -449,8 +457,8 @@ static dbool P_SightLines(const sightline_t *at, const sightline_t *end)
       continue;
     divl.x  = l->x1;
     divl.y  = l->y1;
-    divl.dx = l->x2 - l->x1;
-    divl.dy = l->y2 - l->y1;
+    divl.dx = WRAP_SUB(l->x2, l->x1);
+    divl.dy = WRAP_SUB(l->y2, l->y1);
     if (P_DivlineSide(los.strace.x, los.strace.y, &divl) == P_DivlineSide(los.t2x, los.t2y, &divl))
       continue;
     if (l->back < 0)
@@ -612,11 +620,11 @@ dbool   P_CheckSight(mobj_t *t1, mobj_t *t2)
 
   validcount++;
 
-  los.topslope = (los.bottomslope = t2->z - (los.sightzstart =
-                                             t1->z + t1->height -
-                                             (t1->height>>2))) + t2->height;
-  los.strace.dx = (los.t2x = t2->x) - (los.strace.x = t1->x);
-  los.strace.dy = (los.t2y = t2->y) - (los.strace.y = t1->y);
+  los.sightzstart = WRAP_ADD(t1->z, t1->height - (t1->height>>2));
+  los.bottomslope = WRAP_SUB(t2->z, los.sightzstart);
+  los.topslope    = WRAP_ADD(los.bottomslope, t2->height);
+  los.strace.dx = WRAP_SUB(los.t2x = t2->x, los.strace.x = t1->x);
+  los.strace.dy = WRAP_SUB(los.t2y = t2->y, los.strace.y = t1->y);
 
   if (t1->x > t2->x)
     los.bbox[BOXRIGHT] = t1->x, los.bbox[BOXLEFT] = t2->x;

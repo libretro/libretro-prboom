@@ -108,6 +108,7 @@ const switchlist_t doom_alphSwitchList[] =
   {"SW1TEK",	"SW2TEK",	3},
   {"SW1MARB",	"SW2MARB",	3},
   {"SW1SKULL",	"SW2SKULL",	3},
+  {"",		"",		0}
 };
 
 /* Heretic has only two switch textures. */

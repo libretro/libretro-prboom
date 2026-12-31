@@ -47,7 +47,10 @@ static char *GetFinaleText(int sequence)
   msgLump = W_GetNumForName(msgLumpName);
   msgSize = W_LumpLength(msgLump);
   if (msgSize >= MAX_FINALE_MESSAGE_SIZE)
+  {
     I_Error("Finale message too long (%s)", msgLumpName);
+    msgSize = MAX_FINALE_MESSAGE_SIZE - 1;
+  }
 
   memcpy(FinaleMessage, W_CacheLumpNum(msgLump), msgSize);
   FinaleMessage[msgSize] = '\0';

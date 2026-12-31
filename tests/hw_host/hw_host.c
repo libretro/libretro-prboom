@@ -180,6 +180,7 @@ static void (*pglTexParameteri)(GLenum, GLenum, GLint);
 static void (*pglReadPixels)(GLint, GLint, GLsizei, GLsizei, GLenum, GLenum, void *);
 static void (*pglPixelStorei)(GLenum, GLint);
 static GLenum (*pglGetError)(void);
+static void (*pglFinish)(void);     /* set where there is a GL context */
 static unsigned gl_errors;
 #endif
 
@@ -655,6 +656,17 @@ static void video_refresh(const void *data, unsigned w, unsigned h, size_t pitch
       return;
    }
 #endif
+#ifndef HOST_NO_GL
+   if (data == RETRO_HW_FRAME_BUFFER_VALID && pglFinish && !want_dump())
+   {
+      /* a frame nobody looks at is waited for and not read: the core drops a
+       * frame when the GPU is behind, and here it is behind only when told */
+      pglFinish();
+      while (pglGetError() != GL_NO_ERROR)
+         gl_errors++;
+      return;
+   }
+#endif
    if (!data || !w || !h)
       return;
    rgb = (unsigned char *)malloc((size_t)w * h * 3);
@@ -849,7 +861,7 @@ static int gl_start(unsigned w, unsigned h)
    P(glGenRenderbuffers); P(glBindRenderbuffer); P(glRenderbufferStorage);
    P(glFramebufferRenderbuffer); P(glCheckFramebufferStatus);
    P(glGenTextures); P(glBindTexture); P(glTexImage2D); P(glTexParameteri);
-   P(glReadPixels); P(glPixelStorei); P(glGetError);
+   P(glReadPixels); P(glPixelStorei); P(glGetError); P(glFinish);
 #undef P
    fbo_w = w;
    fbo_h = h;

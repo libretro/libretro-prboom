@@ -473,7 +473,7 @@ static void ST_refreshBackground(void)
           cached_armson != st_armson   || cached_netface != netface ||
           cached_pal    != V_PaletteSerial)
         {
-          V_DrawNumPatch(ST_X, y, BG, stbarbg.lumpnum, CR_DEFAULT, VPT_STRETCH);
+          V_DrawNumPatchFS(ST_X, y, BG, stbarbg.lumpnum, CR_DEFAULT, VPT_STRETCH);
           if (st_armson)
             V_DrawNumPatch(ST_ARMSBGX, y, BG, armsbg.lumpnum, CR_DEFAULT, VPT_STRETCH);
 

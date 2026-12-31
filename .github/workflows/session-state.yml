@@ -40,6 +40,7 @@ jobs:
           make -C tests/dead_click check IWAD=$PWD/tests/load_no_frame/freedoom1.wad
           make -C tests/decorate_weapon check IWAD=$PWD/tests/load_no_frame/freedoom1.wad
           make -C tests/run_state check IWAD=$PWD/tests/load_no_frame/freedoom1.wad
+          make -C tests/status_bar check IWAD=$PWD/tests/load_no_frame/freedoom1.wad
           make -C tests/memory check IWAD=$PWD/tests/load_no_frame/freedoom1.wad
           make -C tests/sc55 check
           make -C tests/sc88 check
@@ -102,6 +103,8 @@ jobs:
           make -C tests/random_play check SAN=address,undefined IWAD=$PWD/tests/load_no_frame/freedoom1.wad
           make -C tests/run_state clean
           make -C tests/run_state check SAN=address,undefined IWAD=$PWD/tests/load_no_frame/freedoom1.wad
+          make -C tests/status_bar clean
+          make -C tests/status_bar check SAN=address,undefined IWAD=$PWD/tests/load_no_frame/freedoom1.wad
           make -C tests/sc55 clean
           make -C tests/sc55 check SAN=address,undefined
           make -C tests/sc88 clean

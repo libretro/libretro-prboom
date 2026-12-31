@@ -1432,15 +1432,26 @@ void G_PlayerReborn (int player)
 }
 
 /* The queue is as long as the setting says, which may change. */
+static int queuesize;
+
 void G_BodyQueueRoom(void)
 {
-  static int queuesize;
   if (queuesize < bodyquesize)
   {
     bodyque = realloc(bodyque, bodyquesize*sizeof*bodyque);
     memset(bodyque+queuesize, 0, (bodyquesize-queuesize)*sizeof*bodyque);
     queuesize = bodyquesize;
   }
+}
+
+/* A thing that leaves the world has no turn to be taken out of it. */
+void G_ForgetBody(const mobj_t *body)
+{
+  int i, bodies = bodyqueslot < queuesize ? bodyqueslot : queuesize;
+
+  for (i = 0; i < bodies; i++)
+    if (bodyque[i] == body)
+      bodyque[i] = NULL;
 }
 
 /*
@@ -1566,7 +1577,9 @@ static dbool   G_CheckSpot(int playernum, mapthing_t *mthing)
       default:	I_Error("G_CheckSpot: unexpected angle %d\n",an);
       }
 
-    mo = P_SpawnMobj(x+20*xa, y+20*ya, ss->sector->floorheight, MT_TFOG);
+    mo = P_SpawnMobj((fixed_t)((unsigned)x + 20u*(unsigned)xa),
+        (fixed_t)((unsigned)y + 20u*(unsigned)ya),
+        ss->sector->floorheight, MT_TFOG);
 
     if (players[consoleplayer].viewz != 1)
       S_StartSound(mo, sfx_telept);  // don't start sound on first frame

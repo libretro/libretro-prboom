@@ -389,15 +389,15 @@ static void P_XYMovement (mobj_t* mo)
   (!comp[comp_moveblock]
    && (xmove < -MAXMOVE/2 || ymove < -MAXMOVE/2)))
       {
-      ptryx = mo->x + xmove/2;
-      ptryy = mo->y + ymove/2;
+      ptryx = WRAP_ADD(mo->x, xmove/2);
+      ptryy = WRAP_ADD(mo->y, ymove/2);
       xmove >>= 1;
       ymove >>= 1;
       }
     else
       {
-      ptryx = mo->x + xmove;
-      ptryy = mo->y + ymove;
+      ptryx = WRAP_ADD(mo->x, xmove);
+      ptryy = WRAP_ADD(mo->y, ymove);
       xmove = ymove = 0;
       }
 
@@ -1274,7 +1274,7 @@ floater:
     if (mo->momz > 0)
       mo->momz = 0;
 
-    mo->z = mo->ceilingz - mo->height;
+    mo->z = WRAP_SUB(mo->ceilingz, mo->height);
 
     /* cph 2001/04/15 - 
      * We might have hit a ceiling but had downward momentum (e.g. ceiling is 
@@ -1417,8 +1417,8 @@ void P_MobjThinker (mobj_t* mobj)
 
   if (raven && (mobj->flags2 & MF2_FLOATBOB))
   {                             /* floating item bobbing motion */
-    mobj->z = mobj->floorz + (hexen ? mobj->special1.i : 0)
-            + FloatBobOffsets[(mobj->health++) & 63];
+    mobj->z = WRAP_ADD(mobj->floorz, (unsigned)(hexen ? mobj->special1.i : 0)
+                       + FloatBobOffsets[(mobj->health++) & 63]);
   }
   else if (raven && (mobj->flags2 & MF2_PASSMOBJ) &&
            (mobj->z != mobj->floorz || mobj->momz || BlockingMobj))
@@ -1782,6 +1782,10 @@ void P_RemoveMobj (mobj_t* mobj)
    * it is 64 pointer compares. */
   if (hexen)
     A_DeQueueCorpse(mobj);
+
+  /* and a player's body that queue: the head of one that froze goes away on
+   * its own, long before its turn */
+  G_ForgetBody(mobj);
 
   if ((mobj->flags & MF_SPECIAL)
       && !(mobj->flags & MF_DROPPED)
@@ -2702,9 +2706,9 @@ void P_SpawnMapThing (const mapthing_t* mthing)
      * ceiling spawners): apply it like vanilla so mid-air placements --
      * hanging decorations, floating items -- land where the map says. */
     if (z == ONFLOORZ)
-      mobj->z += hexen_thing_height * FRACUNIT;
+      mobj->z = WRAP_ADD(mobj->z, hexen_thing_height * FRACUNIT);
     else if (z == ONCEILINGZ)
-      mobj->z -= hexen_thing_height * FRACUNIT;
+      mobj->z = WRAP_SUB(mobj->z, hexen_thing_height * FRACUNIT);
   }
 
   if (raven && (mobj->flags2 & MF2_FLOATBOB))

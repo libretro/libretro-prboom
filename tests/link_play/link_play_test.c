@@ -22,6 +22,8 @@
 #include <unistd.h>
 
 #include "libretro.h"
+#define RANDOM_PAD_ONLY
+#include "../random_play/random_pad.h"
 
 #define MAXC       3
 #define MAXMSG     4096
@@ -209,6 +211,9 @@ struct press { int frame; unsigned id; };
 static struct press presses[MAXC][64];
 static int npresses[MAXC];
 static int playing[MAXC];
+/* or a pad of its own for each that no one holds, as in random_play */
+static int random_game;
+static unsigned pad_seed[MAXC], pad_now[MAXC], pad_held[MAXC];
 
 static void press(int k, int frame, unsigned id)
 {
@@ -231,6 +236,8 @@ static int16_t input_state(unsigned p, unsigned d, unsigned i, unsigned id)
          return 1;
    if (!playing[cur])
       return 0;
+   if (random_game)
+      return id < 16 ? (int16_t)((pad_held[cur] >> id) & 1) : 0;
    /* each console moves its own way */
    switch (cur)
    {
@@ -779,6 +786,15 @@ static void close_all(void)
 
 static void run_console(int k)
 {
+   if (random_game && playing[k])
+   {
+      int stick[4];
+      random_seed = pad_seed[k];
+      random_now  = pad_now[k];
+      random_pad((unsigned)frame_no, getenv("RANDOM_PLAY_INVENTORY") != NULL, &pad_held[k], stick);
+      pad_seed[k] = random_seed;
+      pad_now[k]  = random_now;
+   }
    cur = k;
    C[k].in_run = 1;
    C[k].retro_run();
@@ -1040,6 +1056,31 @@ static void test_game(const char *core, const char *iwad, int n, int deathmatch)
 }
 
 /* Faults on a running two-console deathmatch: each ends the game */
+/* What the seed makes of it: two or three consoles, of one mode, that each
+ * play at random, and are to have the same state all the way. */
+static void test_random(const char *core, const char *iwad, unsigned seed, int frames)
+{
+   const int n = seed % 3 == 2 ? 3 : 2, deathmatch = seed & 1;
+   int k;
+   printf("random play %u: %d consoles, %s\n", seed, n, deathmatch ? "deathmatch" : "cooperative");
+   open_consoles(core, n);
+   load_all(iwad);
+   reset_checks();
+   steps(40);
+   expect(until("Link: PEER READY", 60), "every console saw its peers ready");
+   menu_start(0, frame_no + 2, deathmatch);
+   expect(until(deathmatch ? "Link: deathmatch" : "Link: cooperative", 200),
+         "the game began on every console");
+   random_game = 1;
+   for (k = 0; k < n; k++)
+      pad_seed[k] = seed * 7919u + (unsigned)k * 104729u;
+   if (!failures)
+      play(frames, "random play");
+   random_game = 0;
+   common_checks();
+   close_all();
+}
+
 static void test_fault(const char *core, const char *iwad, const char *which)
 {
    printf("fault: %s\n", which);
@@ -1518,6 +1559,14 @@ int main(int argc, char **argv)
       test_solo(argv[1], argv[2]);
    if (all || !strcmp(mode, "fuzz"))
       test_fuzz(argv[1], argv[2], argc > 4 ? atoi(argv[4]) : 12);
+   if (all || !strcmp(mode, "random"))
+   {
+      /* random [seed] [frames]: one seed, or the lane's */
+      const int one = !all && argc > 4;
+      unsigned seed;
+      for (seed = one ? (unsigned)atoi(argv[4]) : 1; seed; seed = one || seed == 3 ? 0 : seed + 1)
+         test_random(argv[1], argv[2], seed, !all && argc > 5 ? atoi(argv[5]) : 3000);
+   }
    if (!strcmp(mode, "shots"))
    {
       shot_dir = argc > 4 ? argv[4] : ".";

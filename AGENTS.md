@@ -733,6 +733,8 @@ has not been run over a link.
 - **The gate.** `make -C tests/link_play check IWAD=...`, plain and with
   `SAN=address,undefined` against a core built the same way. For Heretic,
   which CI has no IWAD of: `./link_play_test <core> heretic.wad all 60`.
+  `<core> <iwad or .m3u> random [seed] [frames]` has each console play at
+  random (deathmatch when the seed is odd): run it on every game's maps.
 
 Wire format, version 1, little-endian. Header, 8 bytes: `'D' 'L'`,
 version, kind, game number (2), argument, 0.

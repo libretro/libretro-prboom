@@ -28,7 +28,7 @@ endif
 
 all: link_play_test
 
-link_play_test: link_play_test.c
+link_play_test: link_play_test.c ../random_play/random_pad.h
 	$(CC) $(CFLAGS) -o $@ $< -ldl
 
 check: all

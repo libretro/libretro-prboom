@@ -96,6 +96,7 @@ void R_UnlockTextureCompositePatchNum(int id);
 // Size query funcs
 int R_NumPatchWidth(int lump) ;
 int R_NumPatchHeight(int lump);
+int R_NumPatchLeftOffset(int lump);
 #define R_NamePatchWidth(name) R_NumPatchWidth(W_GetNumForName(name))
 #define R_NamePatchHeight(name) R_NumPatchHeight(W_GetNumForName(name))
 

@@ -473,15 +473,17 @@ void M_DrawMainMenu(void)
     return;
   }
   else if (W_CheckNumForName("M_DOOM") >= 0)
-    /* Center the title horizontally rather than using vanilla's fixed
-     * x=94 (which assumes the ~124-wide stock M_DOOM).  ZDoom packs ship
-     * much larger title graphics -- ZDCMP2's M_DOOM is 260 wide -- which
-     * at the fixed offset ran off the right of the 320-virtual page and,
-     * once VPT_STRETCH scaled it by SCREENWIDTH/320, blew up far past the
-     * screen.  Centering matches GZDoom and leaves the stock logo within
-     * ~4px of its original spot. */
-    V_DrawNamePatch((320 - V_NamePatchWidth("M_DOOM")) / 2, 2, 0,
-                    "M_DOOM", CR_DEFAULT, VPT_STRETCH);
+  {
+    /* A title drawn for vanilla's fixed x=94 says in its left offset where
+     * it goes from there, as the wide ones of Eviternity II and Back to
+     * Saturn X do.  One without is centered: at 94 a wide one, such as
+     * ZDCMP2's of 260, runs off the right of the 320-wide page. */
+    int lump = W_GetNumForName("M_DOOM");
+    int x    = R_NumPatchLeftOffset(lump) ? 94
+             : (320 - R_NumPatchWidth(lump)) / 2;
+
+    V_DrawNumPatch(x, 2, 0, lump, CR_DEFAULT, VPT_STRETCH);
+  }
 }
 
 /////////////////////////////

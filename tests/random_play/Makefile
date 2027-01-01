@@ -45,62 +45,29 @@ random_play_test: random_play_test.c random_pad.h Makefile
 # a thing that sanitizers only say is made an error
 export UBSAN_OPTIONS ?= halt_on_error=1:print_stacktrace=1
 
-check: all
-	@test -f $(IWAD) || { echo "no IWAD at $(IWAD); pass IWAD=<path>"; exit 2; }
-	@for e in 0 1 2 3; do rm -f random_play.state; for s in $(SEEDS); do \
-	   echo "episode $$((e + 1)), seed $$s"; \
-	   RANDOM_PLAY_STATE=random_play.state \
-	   ./random_play_test $(CORE) $(IWAD) $$s $(FRAMES) $$e $$((s % 5)) $(HARDY) || exit 1; \
-	done; done
-	@for s in $(MEDDLES); do \
-	   echo "menus, options, quit and begun again, seed $$s"; rm -rf freedoom1; \
-	   RANDOM_PLAY_MEDDLE=1 ./random_play_test $(CORE) $(IWAD) $$s 12000 0 $$((s % 5)) $$((s % 2)) || exit 1; \
-	   rm -rf freedoom1; \
-	   RANDOM_PLAY_MEDDLE=1 RANDOM_PLAY_NEXT=$(NEXT) RANDOM_PLAY_STATE=random_play.state \
-	   ./random_play_test $(CORE) $(IWAD) $$s 6450 0 $$((s % 5)) || exit 1; \
-	done
+# As many at once as there are processors; JOBS=1 for one after another.
+JOBS ?= $(shell nproc 2>/dev/null || echo 2)
+RUN   = CORE="$(abspath $(CORE))" IWAD="$(abspath $(IWAD))" NEXT="$(abspath $(NEXT))" \
+        HEXEN="$(abspath $(HEXEN))" SEEDS="$(SEEDS)" FRAMES="$(FRAMES)" HARDY="$(HARDY)" \
+        xargs -r -n 2 -P $(JOBS) ./one.sh
+# $(call runs,KIND,SEEDS)
+runs  = $(foreach s,$(2),$(1) $(s))
 
-# (2 is a game that did not load, as a broken one may)
-check-damaged: all
+ready: all
 	@test -f $(IWAD) || { echo "no IWAD at $(IWAD); pass IWAD=<path>"; exit 2; }
-	@for s in $(DAMAGED); do e=$$((s % 4)); echo "damaged map, seed $$s"; \
-	   python3 damage.py $(IWAD) damaged.wad $$s E$$((e + 1))M1 || exit 1; \
-	   printf '%s\n%s\n' $(abspath $(IWAD)) $(CURDIR)/damaged.wad > damaged.m3u; \
-	   ./random_play_test $(CORE) damaged.m3u $$s 500 $$e || exit 1; \
-	done
-	@rm -f damaged.state; RANDOM_PLAY_STATE=damaged.state \
-	   ./random_play_test $(CORE) $(IWAD) 1 700 || exit 1
-	@for s in $(CHANGED); do echo "a state into the map as changed, seed $$s"; \
-	   python3 damage.py $(IWAD) damaged.wad $$s E1M1 || exit 1; \
-	   printf '%s\n%s\n' $(abspath $(IWAD)) $(CURDIR)/damaged.wad > damaged.m3u; \
-	   cp damaged.state changed.state; \
-	   RANDOM_PLAY_OTHER=1 RANDOM_PLAY_STATE=changed.state \
-	   ./random_play_test $(CORE) damaged.m3u $$s 800 || exit 1; \
-	done
-	@for s in $(BROKEN); do echo "damaged game, seed $$s"; \
-	   python3 damage.py $(IWAD) damaged.wad $$s || exit 1; \
-	   ./random_play_test $(CORE) damaged.wad $$s 500; \
-	   case $$? in 0|2) ;; *) exit 1;; esac; \
-	done
-	@for s in $(MODS); do echo "damaged mod, seed $$s"; \
-	   python3 damage.py --mod damaged.wad $$s || exit 1; \
-	   printf '%s\n%s\n' $(abspath $(IWAD)) $(CURDIR)/damaged.wad > damaged.m3u; \
-	   ./random_play_test $(CORE) damaged.m3u $$s 450; \
-	   case $$? in 0|2) ;; *) exit 1;; esac; \
-	done
-	@for g in $(IWAD) $(HEXEN); do for s in $(DEMOS); do echo "damaged demos, seed $$s"; \
-	   python3 damage.py --demo $$g damaged.wad $$s || exit 1; \
-	   printf '%s\n%s\n' $$(realpath $$g) $(CURDIR)/damaged.wad > damaged.m3u; \
-	   RANDOM_PLAY_WATCH=1 ./random_play_test $(CORE) damaged.m3u $$s 1200 || exit 1; \
-	done; done
-	@test -z "$(HEXEN)" || for s in $(HUBS); do rm -f damaged.state; \
-	   for c in "" changed; do echo "a hub $$c, seed $$s"; \
-	   python3 damage.py --hub $(HEXEN) damaged.wad $$s $$c || exit 1; \
-	   printf '%s\n%s\n' $(HEXEN) $(CURDIR)/damaged.wad > damaged.m3u; \
-	   RANDOM_PLAY_OTHER=1 RANDOM_PLAY_STATE=damaged.state \
-	   ./random_play_test $(CORE) damaged.m3u $$s 4000 0 2 1 || exit 1; \
-	done; done
-	@rm -rf damaged.wad damaged.m3u damaged.state changed.state damaged
+	@rm -rf run
+
+check: ready
+	@echo $(call runs,episode,0 1 2 3) $(call runs,menus,$(MEDDLES)) | $(RUN)
+	@echo $(call runs,games,$(MEDDLES)) | $(RUN)
+	@rm -rf run
+
+check-damaged: ready
+	@echo state 1 | $(RUN)
+	@echo $(call runs,map,$(DAMAGED)) $(call runs,changed,$(CHANGED)) \
+	   $(call runs,game,$(BROKEN)) $(call runs,mod,$(MODS)) $(call runs,demo,$(DEMOS)) \
+	   $(if $(HEXEN),$(call runs,hexen-demo,$(DEMOS)) $(call runs,hub,$(HUBS))) | $(RUN)
+	@rm -rf run
 
 check-one: all
 	@rm -f random_play.state; for s in $(SEEDS); do \
@@ -110,7 +77,7 @@ check-one: all
 	done
 
 clean:
-	rm -f random_play_test random_play.state damaged.wad damaged.m3u damaged.state changed.state
-	rm -rf freedoom1 damaged
+	rm -f random_play_test random_play.state
+	rm -rf run
 
-.PHONY: all check check-damaged check-one clean
+.PHONY: all ready check check-damaged check-one clean

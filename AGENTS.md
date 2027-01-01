@@ -278,7 +278,8 @@ and nothing of Doom.
 - **What the view sees goes on the automap, and no more.** The walk knows
   what walls hide, not what a ledge or a low ceiling does: where it finds a
   line that is not on the map, `look_around` follows columns of the view
-  through the BSP until they close, as software's do, so many a tic.
+  through the BSP until they close, as software's do, so many a tic, and
+  only those that go the way of such a line (`look_ways`).
 - **The floor is one mesh, and the walls stand on it.** A subsector's
   polygon comes from the BSP's partitions, but walls stand on the map's
   vertices, which a node builder rounds, and a WAD's node boxes hold the

@@ -178,6 +178,10 @@ static unsigned char *walk_seen;       /* its line is on the automap */
 static int      look_wanted, look_spent, look_left, look_tic, look_work, look_found;
 static unsigned look_half, look_place, look_way;
 static double   look_x, look_y, look_top, look_bottom;
+/* Which ways those lines are, a bit for each 1/1024 of a turn: no column
+ * that goes another way comes to one. */
+#define LOOK_SHIFT   22
+static unsigned look_ways[(1 << (32 - LOOK_SHIFT)) / 32];
 
 static hw_vertang_t *vert_ang;         /* of the level's vertices, from where the scene is seen */
 /* Those are good for as long as that is the same place: a view that only
@@ -3725,6 +3729,19 @@ static const walk_sec_t *walk_sector(int num)
    return w;
 }
 
+/* a line from there to there that is not on the automap */
+static void look_want(unsigned from, unsigned to)
+{
+   unsigned i = from >> LOOK_SHIFT, last = to >> LOOK_SHIFT;
+   look_wanted = 1;
+   for (;; i = (i + 1) & ((1u << (32 - LOOK_SHIFT)) - 1))
+   {
+      look_ways[i >> 5] |= 1u << (i & 31);
+      if (i == last)
+         break;
+   }
+}
+
 /* hw_seg_clip for the segs of a subsector */
 static void walk_clip(int num, int secnum)
 {
@@ -3744,7 +3761,7 @@ static void walk_clip(int num, int secnum)
             if (line_portals_active)
                line->flags |= ML_MAPPED;
             else
-               look_wanted = 1;
+               look_want(a2, a1);
          }
          walk_seen[w->seg] = (line->flags & ML_MAPPED) != 0;
       }
@@ -4003,6 +4020,8 @@ static void look_around(void)
       look_place += 0x9E3779B9u;
       look_way    = (unsigned)viewangle
                   + (unsigned)(int64_t)((look_place / 2147483648.0 - 1.0) * look_half);
+      if (!(look_ways[look_way >> (LOOK_SHIFT + 5)] & (1u << ((look_way >> LOOK_SHIFT) & 31))))
+         continue;
       a           = look_way * (2.0 * M_PI / 4294967296.0);
       look_x      = cos(a);
       look_y      = sin(a);
@@ -4077,6 +4096,7 @@ void HW_SceneCollect(void)
    }
    hw_num_vis_subs = num_vis_secs = 0;
    look_wanted = look_spent = 0;
+   memset(look_ways, 0, sizeof(look_ways));
    look_half   = 0x7fffffffu;
    clip_n = 0;
    /* everything outside the horizontal extent of the view is shut */
@@ -6471,15 +6491,15 @@ static float hw_vert_factor(unsigned char light, float dist)
    return 1.0f - level * (1.0f / 32.0f);
 }
 
-/* A vertex drawn `to` ahead, lit as if it were `from` ahead: by whole
- * units in the vertex, and the rest in its colour. */
-static void hw_vert_light(hw_vertex_t *v, const hw_vertex_t *look, float from, float to)
+/* A vertex drawn `to` ahead, lit as if it were `from` ahead, where its
+ * light comes to `factor`: by whole units in the vertex, and the rest in its colour. */
+static void hw_vert_light(hw_vertex_t *v, const hw_vertex_t *look, float from, float factor, float to)
 {
    int   further = from - to < 255.0f ? (int)(from - to) : 255;
    float k;
    if (further < 0)
       further = 0;
-   k = hw_vert_factor(look->light, from) / hw_vert_factor(look->light, to + (float)further);
+   k = factor / hw_vert_factor(look->light, to + (float)further);
    v->further = (unsigned char)further;
    v->r = (unsigned char)((float)look->r * k + 0.5f);
    v->g = look->g == look->r ? v->r : (unsigned char)((float)look->g * k + 0.5f);
@@ -6678,6 +6698,9 @@ static void hw_sprites_order(hw_sprset_t *s, int n, int pulled)
       hw_sprites_by_strip(s, n);
    for (pass = 0; more && pass < 8; pass++)
    {
+      /* how many in each strip are nearer than the one looked at, or as near */
+      int before[SPR_STRIPS + 1];
+      memcpy(before, s->strip + 1, sizeof(before));
       more = 0;
       /* from the back, as what is moved is always nearer */
       for (i = n; i-- > 0;)
@@ -6686,6 +6709,11 @@ static void hw_sprites_order(hw_sprset_t *s, int n, int pulled)
          hw_drawn_t *d = &drawn[p->i];
          hw_sprpart_t box;
          int nparts;
+         if (p->s1 - p->s0 >= SPR_WIDE)
+            before[SPR_STRIPS]--;
+         else
+            for (b = p->s0; b <= p->s1; b++)
+               before[b]--;
          if (!d->look)
             continue;
          d->look = 0;
@@ -6694,22 +6722,16 @@ static void hw_sprites_order(hw_sprset_t *s, int n, int pulled)
          for (b = p->s0; b <= p->s1 + 1; b++)
          {
             int strip = b <= p->s1 ? b : SPR_STRIPS;
-            int lo = s->strip[strip], end = s->strip[strip + 1], hi = end;
-            /* those no nearer than its nearest part, up to itself */
-            while (lo < hi)
+            int at = before[strip], first = s->strip[strip];
+            /* those nearer than it, as far as its nearest part */
+            while (at-- > first)
             {
-               int m = (lo + hi) / 2;
-               if (by[s->in_strip[m]].dist < d->front)
-                  lo = m + 1;
-               else
-                  hi = m;
-            }
-            for (; lo < end; lo++)
-            {
-               const hw_bydist_t *q = &by[s->in_strip[lo]];
+               const hw_bydist_t *q = &by[s->in_strip[at]];
                hw_drawn_t *o;
-               if (q->dist >= p->dist)
+               if (q->dist < d->front)
                   break;
+               if (q->dist >= p->dist)
+                  continue;
                /* in the first strip that both are in, and in no other */
                if (q->r <= box.l || q->l >= box.r
                      || (strip != SPR_STRIPS && b != (q->s0 > p->s0 ? q->s0 : p->s0)))
@@ -6733,7 +6755,7 @@ static void hw_sprites_cut(hw_sprset_t *s)
    for (i = s->from; i < s->things; i++)
    {
       hw_drawn_t *d = &s->drawn[i];
-      hw_sprow_t rows[SPR_ROWS];
+      hw_sprow_t *rows = s->row + nrow;
       float cols[SPR_COLS], *dist, eye = 1.0f / d->dist, least;
       int upto[SPR_COLS], row, col, n;
       hw_spredge_t *e;
@@ -6753,7 +6775,6 @@ static void hw_sprites_cut(hw_sprset_t *s)
       d->quad = nquads;
       for (k = 0; k < n; k++)
       {
-         s->row[nrow]      = rows[k];
          s->row_at[nrow++] = (rows[k].z - hw_view.z) * eye;
       }
       e = s->edge + nedge;
@@ -6771,6 +6792,14 @@ static void hw_sprites_cut(hw_sprset_t *s)
       for (row = 0; row < d->nrows; row++)
       {
          float pull = rows[row].pull < rows[row + 1].pull ? rows[row].pull : rows[row + 1].pull;
+         if (d->ncols == 1 && cols[0] == 1.0f)
+         {
+            /* with no wall at it, which most are */
+            *dist++ = pull *= d->dist;
+            if (pull < d->front)
+               d->front = pull;
+            continue;
+         }
          for (col = 0; col < d->ncols; col++)
          {
             float wall = cols[col];
@@ -6875,7 +6904,7 @@ static void hw_sprites_write(const hw_sprset_t *s)
       const hw_spredge_t *e;
       const float *dist = s->dist + d->quad;
       hw_vertex_t  q[12], *to = s->v + d->to;
-      float was = d->dist;
+      float was = d->dist, factor = d->shaded && d->front < d->dist ? hw_vert_factor(d->looks.light, d->dist) : 1.0f;
       int   k, layer, layers = 1, row, col;
       q[0] = q[1] = q[2] = q[3] = d->looks;
       if (d->glow)
@@ -6906,7 +6935,7 @@ static void hw_sprites_write(const hw_sprset_t *s)
                was = *dist;
                if (was < d->dist)
                   /* lit as the rest of it, and not as what is nearer */
-                  hw_vert_light(q, &d->looks, d->dist, was);
+                  hw_vert_light(q, &d->looks, d->dist, factor, was);
                else
                   q[0] = d->looks;
                for (k = 1; k < 4; k++)

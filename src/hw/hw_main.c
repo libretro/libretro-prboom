@@ -1553,10 +1553,18 @@ static unsigned hw_order_bits(float order)
  * in each of those by state, and then what is blended from the back,
  * the 2D layer and the sky as they were drawn, and the rest by view,
  * where its vertices are, and texture.  1 when the key is one that many
- * prims share. */
-static int hw_prim_key(hw_prim_t *p)
+ * prims share.  `was`: one of those already, and no light's. */
+static int hw_prim_key(hw_prim_t *p, const hw_prim_t *was)
 {
-   unsigned hi = ((unsigned)hw_prim_rank(p) << 24) | ((unsigned)p->state << 20);
+   unsigned hi;
+   if (was && was->state == p->state && was->view == p->view && !((was->first ^ p->first) & HW_IN_STORE))
+   {
+      /* the one before it, whose key many share, differs in its texture */
+      p->key_hi = was->key_hi;
+      p->key_lo = p->texref;
+      return 1;
+   }
+   hi = ((unsigned)hw_prim_rank(p) << 24) | ((unsigned)p->state << 20);
    switch (p->state)
    {
       case HW_ST_TRANS:
@@ -1979,6 +1987,7 @@ int HW_FinishFrame(const void *screen, unsigned width, unsigned height,
    string_count = 0;
    for (i = 0; i <= slices; i++)
    {
+      const hw_prim_t *was = NULL;
       unsigned k;
       for (k = 0; k < ctx[i].nprims; k++)
       {
@@ -1991,8 +2000,14 @@ int HW_FinishFrame(const void *screen, unsigned width, unsigned height,
                continue;
             p->order = (float)light;
          }
-         if (!hw_prim_key(p) || hw_prim_string(p))
+         if (!hw_prim_key(p, was))
             prim_sorted[n++] = p;
+         else
+         {
+            was = p->state == HW_ST_LIGHT ? NULL : p;
+            if (hw_prim_string(p))
+               prim_sorted[n++] = p;
+         }
       }
       hw_stream_spills += ctx[i].spills;
       if (ctx[i].vcount)
@@ -2013,7 +2028,7 @@ int HW_FinishFrame(const void *screen, unsigned width, unsigned height,
          p = p->next ? p->next : i < n ? prim_sorted[i++] : NULL)
    {
       hw_batch_t *b = nb ? &batches[nb - 1] : NULL;
-      unsigned t, cnt, first, store;
+      unsigned cnt, first, store;
       int light = 0;
 
       cnt   = p->count & HW_QUADS ? (p->count & ~HW_QUADS) / 4u * 6u : ((unsigned)p->count - 2u) * 3u;
@@ -2067,11 +2082,13 @@ int HW_FinishFrame(const void *screen, unsigned width, unsigned height,
          ni += cnt;
       }
       else
-      for (t = 1; t + 1 < p->count; t++)
       {
-         frame_i[ni++] = first;
-         frame_i[ni++] = first + t;
-         frame_i[ni++] = first + t + 1;
+         unsigned *to = frame_i + ni, *end = to + cnt, t = first + 1;
+         for (; to != end; to += 3, t++)
+         {
+            to[0] = first; to[1] = t; to[2] = t + 1;
+         }
+         ni += cnt;
       }
       b->num_indices += cnt;
    }

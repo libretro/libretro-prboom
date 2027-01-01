@@ -21,8 +21,10 @@ MEDDLES ?= 8 12 23 36
 NEXT    ?= $(IWAD)
 # Maps as damage.py leaves them.  Of these some went round and round in
 # their nodes, and some wrote past what there is room for.  BROKEN: the game.
+# MODS: one with the texts ZDoom reads, which are.
 DAMAGED ?= $(shell seq 1 100) 186 202
 BROKEN  ?= $(shell seq 1 100)
+MODS    ?= $(shell seq 1 120)
 RA      := ../..
 CFLAGS  ?= -O1 -g -Wall -W
 CFLAGS  += -I$(RA)/libretro/libretro-common/include
@@ -64,6 +66,12 @@ check-damaged: all
 	@for s in $(BROKEN); do echo "damaged game, seed $$s"; \
 	   python3 damage.py $(IWAD) damaged.wad $$s || exit 1; \
 	   ./random_play_test $(CORE) damaged.wad $$s 500; \
+	   case $$? in 0|2) ;; *) exit 1;; esac; \
+	done
+	@for s in $(MODS); do echo "damaged mod, seed $$s"; \
+	   python3 damage.py --mod damaged.wad $$s || exit 1; \
+	   printf '%s\n%s\n' $(abspath $(IWAD)) $(CURDIR)/damaged.wad > damaged.m3u; \
+	   ./random_play_test $(CORE) damaged.m3u $$s 450; \
 	   case $$? in 0|2) ;; *) exit 1;; esac; \
 	done
 	@rm -rf damaged.wad damaged.m3u damaged

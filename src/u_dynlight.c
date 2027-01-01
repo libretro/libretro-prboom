@@ -135,29 +135,29 @@ static void dl_parse_light(u_scanner_t *s, int kind)
         /* accept either 0..1 or 0..255 colour scales */
         if (v0 > 1.0 || v1 > 1.0 || v2 > 1.0)
           { v0 /= 255.0; v1 /= 255.0; v2 /= 255.0; }
-        d.r = (float)v0; d.g = (float)v1; d.b = (float)v2;
+        d.r = (float)MIN(v0, 1.0); d.g = (float)MIN(v1, 1.0); d.b = (float)MIN(v2, 1.0);
       }
     }
     else if (!strcasecmp(s->string, "size") || !strcasecmp(s->string, "radius"))
     {
       if (dl_number(s, &v0))
-        d.size = (int)v0;
+        d.size = (int)MAX(0.0, MIN(v0, 32767.0));
     }
     else if (!strcasecmp(s->string, "secondarysize") ||
              !strcasecmp(s->string, "secondaryradius"))
     {
       if (dl_number(s, &v0))
-        d.size2 = (int)v0;
+        d.size2 = (int)MAX(0.0, MIN(v0, 32767.0));
     }
     else if (!strcasecmp(s->string, "interval"))   /* pulse: seconds */
     {
       if (dl_number(s, &v0))
-        d.interval = (int)(v0 * TICRATE + 0.5);
+        d.interval = (int)(MAX(0.0, MIN(v0, 32767.0)) * TICRATE + 0.5);
     }
     else if (!strcasecmp(s->string, "chance"))      /* flicker: 0..1 */
     {
       if (dl_number(s, &v0))
-        d.chance = (int)(v0 * 360.0 + 0.5);
+        d.chance = (int)(MAX(0.0, MIN(v0, 32767.0)) * 360.0 + 0.5);
     }
     /* offset/subtractive/attenuate/... : ignored */
   }

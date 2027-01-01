@@ -276,13 +276,13 @@ void P_LoadMapInfo(void)
             U_GetNextToken(&s, true);
             info->sky1Texture = (short) SafeTextureNumForName(s.string);
             U_MustGetInteger(&s);
-            info->sky1ScrollDelta = s.number << 8;
+            info->sky1ScrollDelta = (int) ((unsigned) s.number << 8);
             break;
           case MCMD_SKY2:
             U_GetNextToken(&s, true);
             info->sky2Texture = (short) SafeTextureNumForName(s.string);
             U_MustGetInteger(&s);
-            info->sky2ScrollDelta = s.number << 8;
+            info->sky2ScrollDelta = (int) ((unsigned) s.number << 8);
             break;
           case MCMD_DOUBLESKY:
             info->doubleSky = true;

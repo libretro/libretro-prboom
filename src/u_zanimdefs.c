@@ -57,7 +57,7 @@ static int Z_LookupPic(const char *name, int istexture)
   else
   {
     int lump = (W_CheckNumForName)(name, ns_flats);
-    return lump < 0 ? -1 : lump - firstflat;
+    return lump < firstflat || lump >= firstflat + numflats ? -1 : lump - firstflat;
   }
 }
 
@@ -132,7 +132,10 @@ void U_LoadAnimDefs(void)
            * relative form, used here by ffieldb1's "pic 1".."pic 9"). */
           int pic;
           if (s.token == TK_IntConst)
-            pic = cur.base + (s.number - 1);
+          {
+            const int last = (cur.istexture ? numtextures : numflats) - cur.base;
+            pic = s.number > 0 && s.number <= last ? cur.base + (s.number - 1) : -1;
+          }
           else
             pic = Z_LookupPic(s.string, cur.istexture);
           if (pic >= 0 && cur.numframes < MAX_ZANIM_FRAMES)

@@ -5784,6 +5784,10 @@ typedef struct
 
 /* MBF21 frame flags ("MBF21 Bits" in a Frame definition). */
 #define STATEF_SKILL5FAST 0x00000001 /* tics halve on nightmare/-fast */
+/* and whose the action is, as deh_MarkActions finds: it takes one or the
+ * other, and a patch may have given it to a frame of the wrong kind */
+#define STATEF_OF_WEAPONS 0x20000000
+#define STATEF_OF_THINGS  0x40000000
 
 /* these are in info.c */
 extern state_t *states;

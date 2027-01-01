@@ -9,6 +9,8 @@
  * Behavior is intended to be identical to the original.
  */
 
+#include <stdarg.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -49,10 +51,14 @@ static fixed_t udmf_to_fixed(const char *x)
   ipart = 0;
   while (*p >= '0' && *p <= '9')
   {
-    ipart = ipart * 10 + (*p - '0');
+    /* as far out as there is a number for */
+    if (ipart < 32768)
+      ipart = ipart * 10 + (*p - '0');
     p++;
   }
-  ipart <<= FRACBITS;
+  if (ipart > 32768)
+    ipart = 32768;
+  ipart = (fixed_t)((unsigned)ipart << FRACBITS);
 
   /* fractional part: accumulate up to 8 digits, tracking the divisor */
   frac_num = 0;
@@ -71,9 +77,9 @@ static fixed_t udmf_to_fixed(const char *x)
   }
 
   if (frac_num)
-    ipart += (fixed_t)(((long long)frac_num * FRACUNIT) / frac_div);
+    ipart = WRAP_ADD(ipart, (fixed_t)(((long long)frac_num * FRACUNIT) / frac_div));
 
-  return negative ? -ipart : ipart;
+  return negative ? WRAP_SUB(0, ipart) : ipart;
 }
 
 udmf_t udmf;
@@ -129,6 +135,30 @@ static udmf_arr_t udmf_things;
 
 static udmf_errorfunc udmf_err = NULL;
 
+/* A map may have a slip or two in its text and be read past them. One with
+ * more than this is not read any further, nor is there an end of what it is
+ * said to have wrong. */
+#define UDMF_SLIPS 64
+static int udmf_slips;
+
+static void udmf_slip(const char *fmt, ...)
+{
+  char    msg[256];
+  va_list ap;
+
+  if (++udmf_slips > UDMF_SLIPS)
+    return;
+  va_start(ap, fmt);
+  vsnprintf(msg, sizeof(msg), fmt, ap);
+  va_end(ap);
+  udmf_err("%s", msg);
+}
+
+static int udmf_lost(void)
+{
+  return udmf_slips > UDMF_SLIPS;
+}
+
 /* ------------------------------------------------------------------ */
 /* Helpers                                                             */
 /* ------------------------------------------------------------------ */
@@ -170,7 +200,7 @@ static void dsda_SkipValue(scanner_t *s)
 static fixed_t dsda_Fixed(scanner_t *s)
 {
   fixed_t f = udmf_to_fixed(s->string);
-  return s->decimal >= 0 ? f : -f;
+  return s->decimal >= 0 ? f : WRAP_SUB(0, f);
 }
 
 /* SCAN_* macros: faithful translations of the originals.  Each consumes
@@ -223,7 +253,7 @@ static void dsda_ParseUDMFLineDef(scanner_t *s)
   line.alpha = 1.0f;
 
   scanner_must_get_token(s, '{');
-  while (!scanner_check_token(s, '}'))
+  while (scanner_tokens_left(s) && !udmf_lost() && !scanner_check_token(s, '}'))
   {
     scanner_must_get_token(s, TK_Identifier);
 
@@ -303,7 +333,7 @@ static void dsda_ParseUDMFSideDef(scanner_t *s)
   memset(&side, 0, sizeof(side));
 
   scanner_must_get_token(s, '{');
-  while (!scanner_check_token(s, '}'))
+  while (scanner_tokens_left(s) && !udmf_lost() && !scanner_check_token(s, '}'))
   {
     scanner_must_get_token(s, TK_Identifier);
 
@@ -359,7 +389,7 @@ static void dsda_ParseUDMFVertex(scanner_t *s)
   memset(&vertex, 0, sizeof(vertex));
 
   scanner_must_get_token(s, '{');
-  while (!scanner_check_token(s, '}'))
+  while (scanner_tokens_left(s) && !udmf_lost() && !scanner_check_token(s, '}'))
   {
     scanner_must_get_token(s, TK_Identifier);
 
@@ -387,7 +417,7 @@ static void dsda_ParseUDMFSector(scanner_t *s)
   memset(&sector, 0, sizeof(sector));
 
   scanner_must_get_token(s, '{');
-  while (!scanner_check_token(s, '}'))
+  while (scanner_tokens_left(s) && !udmf_lost() && !scanner_check_token(s, '}'))
   {
     scanner_must_get_token(s, TK_Identifier);
 
@@ -459,7 +489,7 @@ static void dsda_ParseUDMFThing(scanner_t *s)
   thing.alpha = 1.0f;
 
   scanner_must_get_token(s, '{');
-  while (!scanner_check_token(s, '}'))
+  while (scanner_tokens_left(s) && !udmf_lost() && !scanner_check_token(s, '}'))
   {
     scanner_must_get_token(s, TK_Identifier);
 
@@ -591,7 +621,8 @@ void dsda_ParseUDMF(const unsigned char* buffer, size_t length, udmf_errorfunc e
   scanner_t s;
 
   udmf_err = err;
-  scanner_set_error_callback(err);
+  udmf_slips = 0;
+  scanner_set_error_callback(udmf_slip);
 
   udmf_lines.elem    = sizeof(udmf_line_t);
   udmf_sides.elem    = sizeof(udmf_side_t);
@@ -603,12 +634,17 @@ void dsda_ParseUDMF(const unsigned char* buffer, size_t length, udmf_errorfunc e
 
   scanner_init(&s, (const char *)buffer, (int)length);
 
-  while (scanner_tokens_left(&s))
+  while (scanner_tokens_left(&s) && !udmf_lost())
     dsda_ParseUDMFIdentifier(&s);
 
   if (!udmf_lines.count || !udmf_sides.count || !udmf_vertices.count ||
       !udmf_sectors.count || !udmf_things.count)
     udmf_err("Insufficient UDMF data");
+  if (udmf_lost())
+  {
+    udmf_err("%s", "Too much is wrong in the UDMF data: not read");
+    udmf_namespace = UDMF_NONE;
+  }
 
   udmf.lines        = (udmf_line_t *)udmf_lines.data;
   udmf.num_lines    = udmf_lines.count;

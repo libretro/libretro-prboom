@@ -1139,9 +1139,8 @@ void Z_ACSLoadGlobalLibraries(void)
     int n = 0;
     char name[9];
 
-    /* skip whitespace and line breaks */
-    while (i < len && (buf[i] == ' ' || buf[i] == '\t' ||
-                       buf[i] == '\r' || buf[i] == '\n'))
+    /* skip whitespace and line breaks, and all that is no name either */
+    while (i < len && (unsigned char)buf[i] <= ' ')
       i++;
     if (i >= len)
       break;

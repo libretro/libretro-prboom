@@ -1500,6 +1500,46 @@ static const deh_bexptr deh_bexptrs[] = // CPhipps - static const
     {{NULL},              "A_NULL"},  // Ty 05/16/98
 };
 
+/* Once every patch is in: marks the frames by whose their action is. */
+void deh_MarkActions(void)
+{
+  static const actionf_t of_weapons[] =
+  {
+    {(arg0_t)A_Light0},             {(arg0_t)A_WeaponReady},
+    {(arg0_t)A_Lower},              {(arg0_t)A_Raise},
+    {(arg0_t)A_Punch},              {(arg0_t)A_ReFire},
+    {(arg0_t)A_FirePistol},         {(arg0_t)A_Light1},
+    {(arg0_t)A_FireShotgun},        {(arg0_t)A_Light2},
+    {(arg0_t)A_FireShotgun2},       {(arg0_t)A_CheckReload},
+    {(arg0_t)A_OpenShotgun2},       {(arg0_t)A_LoadShotgun2},
+    {(arg0_t)A_CloseShotgun2},      {(arg0_t)A_FireCGun},
+    {(arg0_t)A_GunFlash},           {(arg0_t)A_FireMissile},
+    {(arg0_t)A_Saw},                {(arg0_t)A_FirePlasma},
+    {(arg0_t)A_BFGsound},           {(arg0_t)A_FireBFG},
+    {(arg0_t)A_FireOldBFG},         {(arg0_t)A_WeaponProjectile},
+    {(arg0_t)A_WeaponBulletAttack}, {(arg0_t)A_WeaponMeleeAttack},
+    {(arg0_t)A_WeaponSound},        {(arg0_t)A_WeaponAlert},
+    {(arg0_t)A_ConsumeAmmo},        {(arg0_t)A_CheckAmmo},
+    {(arg0_t)A_RefireTo},           {(arg0_t)A_GunFlashTo}
+  };
+  int    i;
+  size_t k;
+
+  for (i = 0; i < num_states; i++)
+  {
+    state_t *st = &states[i];
+    int      of = 0;
+
+    for (k = 0; st->action.arg0 && !of && deh_bexptrs[k].cptr.arg0; k++)
+      if (deh_bexptrs[k].cptr.arg0 == st->action.arg0)
+        of = STATEF_OF_THINGS;
+    for (k = 0; of && k < sizeof(of_weapons) / sizeof(of_weapons[0]); k++)
+      if (of_weapons[k].arg0 == st->action.arg0)
+        of = STATEF_OF_WEAPONS;
+    st->flags = (st->flags & ~(STATEF_OF_WEAPONS | STATEF_OF_THINGS)) | of;
+  }
+}
+
 // to hold startup code pointers from INFO.C
 // CPhipps - static
 // DSDHacked: deh_codeptr is owned by dsda_hacked.c and grows with states[].
@@ -1908,7 +1948,7 @@ void ProcessDehFile(const char *filename, const char *outfilename, int lumpnum)
 //
 static void deh_procBexCodePointers(DEHFILE *fpin, FILE* fpout, char *line)
 {
-  char key[DEH_MAXKEYLEN];
+  char key[DEH_MAXKEYLEN + 2];   // a mnemonic goes in it, behind "A_"
   char inbuffer[DEH_BUFFERMAX+1];
   int indexnum = 0;
   char mnemonic[DEH_MAXKEYLEN];  // to hold the codepointer mnemonic
@@ -1917,6 +1957,7 @@ static void deh_procBexCodePointers(DEHFILE *fpin, FILE* fpout, char *line)
 
   // Ty 05/16/98 - initialize it to something, dummy!
   strncpy(inbuffer,line,DEH_BUFFERMAX);
+  inbuffer[DEH_BUFFERMAX] = '\0';
 
   // for this one, we just read 'em until we hit a blank line
   while (!dehfeof(fpin) && *inbuffer && (*inbuffer != ' '))
@@ -2121,6 +2162,7 @@ static void deh_procThing(DEHFILE *fpin, FILE* fpout, char *line)
   char *strval;
 
   strncpy(inbuffer,line,DEH_BUFFERMAX);
+  inbuffer[DEH_BUFFERMAX] = '\0';
 
   // killough 8/98: allow hex numbers in input:
   {
@@ -2131,13 +2173,12 @@ static void deh_procThing(DEHFILE *fpin, FILE* fpout, char *line)
 
   // Note that the mobjinfo[] array is base zero, but object numbers
   // in the dehacked file start with one.  Grumble.
-  --indexnum;
-
-  if (indexnum < 0 || indexnum >= 1000000)
+  if (indexnum < 1 || indexnum > 1000000)
   {
-    deh_log("Invalid Thing id: %d", indexnum+1);
+    deh_log("Invalid Thing id: %d", indexnum);
     return;
   }
+  --indexnum;
   /* DSDHacked: grow the mobjinfo table to cover this thing index. */
   dsda_GetMobjInfo(indexnum);
 
@@ -2337,6 +2378,7 @@ static void deh_procFrame(DEHFILE *fpin, FILE* fpout, char *line)
   int indexnum = 0;
 
   strncpy(inbuffer,line,DEH_BUFFERMAX);
+  inbuffer[DEH_BUFFERMAX] = '\0';
 
   // killough 8/98: allow hex numbers in input:
   { char *p = deh_scan_word(inbuffer, key, sizeof(key)); if (p) deh_scan_int(p, &indexnum); }
@@ -2469,6 +2511,7 @@ static void deh_procPointer(DEHFILE *fpin, FILE* fpout, char *line) // done
   unsigned i; // looper
 
   strncpy(inbuffer,line,DEH_BUFFERMAX);
+  inbuffer[DEH_BUFFERMAX] = '\0';
   // NOTE: different format from normal
 
   // killough 8/98: allow hex numbers in input, fix error case:
@@ -2575,6 +2618,7 @@ static void deh_procSounds(DEHFILE *fpin, FILE* fpout, char *line)
   int indexnum = 0;
 
   strncpy(inbuffer,line,DEH_BUFFERMAX);
+  inbuffer[DEH_BUFFERMAX] = '\0';
 
   // killough 8/98: allow hex numbers in input:
   { char *p = deh_scan_word(inbuffer, key, sizeof(key)); if (p) deh_scan_int(p, &indexnum); }
@@ -2647,6 +2691,7 @@ static void deh_procAmmo(DEHFILE *fpin, FILE* fpout, char *line)
   int indexnum = 0;
 
   strncpy(inbuffer,line,DEH_BUFFERMAX);
+  inbuffer[DEH_BUFFERMAX] = '\0';
 
   // killough 8/98: allow hex numbers in input:
   { char *p = deh_scan_word(inbuffer, key, sizeof(key)); if (p) deh_scan_int(p, &indexnum); }
@@ -2696,6 +2741,7 @@ static void deh_procWeapon(DEHFILE *fpin, FILE* fpout, char *line)
   int indexnum = 0;
 
   strncpy(inbuffer,line,DEH_BUFFERMAX);
+  inbuffer[DEH_BUFFERMAX] = '\0';
 
   // killough 8/98: allow hex numbers in input:
   { char *p = deh_scan_word(inbuffer, key, sizeof(key)); if (p) deh_scan_int(p, &indexnum); }
@@ -2791,6 +2837,7 @@ static void deh_procSprite(DEHFILE *fpin, FILE* fpout, char *line) // Not suppor
   // there are better ways of handling sprite renaming.  Not supported.
 
   strncpy(inbuffer,line,DEH_BUFFERMAX);
+  inbuffer[DEH_BUFFERMAX] = '\0';
 
   // killough 8/98: allow hex numbers in input:
   { char *p = deh_scan_word(inbuffer, key, sizeof(key)); if (p) deh_scan_int(p, &indexnum); }
@@ -2834,6 +2881,7 @@ static void deh_procPars(DEHFILE *fpin, FILE* fpout, char *line) // extension
   // array sizes of[5][10] and [32]
 
   strncpy(inbuffer,line,DEH_BUFFERMAX);
+  inbuffer[DEH_BUFFERMAX] = '\0';
 
   // killough 8/98: allow hex numbers in input:
   { char *p = deh_scan_word(inbuffer, key, sizeof(key)); if (p) deh_scan_int(p, &indexnum); }
@@ -2942,6 +2990,7 @@ static void deh_procCheat(DEHFILE *fpin, FILE* fpout, char *line) // done
   deh_log("Processing Cheat: %s\n",line);
 
   strncpy(inbuffer,line,DEH_BUFFERMAX);
+  inbuffer[DEH_BUFFERMAX] = '\0';
   while (!dehfeof(fpin) && *inbuffer && (*inbuffer != ' '))
     {
       if (!dehfgets(inbuffer, sizeof(inbuffer), fpin)) break;
@@ -3014,6 +3063,7 @@ static void deh_procMisc(DEHFILE *fpin, FILE* fpout, char *line) // done
   uint64_t value;      // All deh values are ints or longs
 
   strncpy(inbuffer,line,DEH_BUFFERMAX);
+  inbuffer[DEH_BUFFERMAX] = '\0';
   while (!dehfeof(fpin) && *inbuffer && (*inbuffer != ' '))
     {
       if (!dehfgets(inbuffer, sizeof(inbuffer), fpin)) break;
@@ -3107,7 +3157,8 @@ static void deh_procMisc(DEHFILE *fpin, FILE* fpout, char *line) // done
 static void deh_procText(DEHFILE *fpin, FILE* fpout, char *line)
 {
   char key[DEH_MAXKEYLEN];
-  char inbuffer[DEH_BUFFERMAX*2];  // can't use line -- double size buffer too.
+  char skip[DEH_BUFFERMAX+1];
+  char *inbuffer;    // both strings: as large as they are said to be
   int i; // loop variable
   int fromlen = 0, tolen = 0;  // as specified on the text block line
   int usedlen;  // shorter of fromlen and tolen if not matched
@@ -3125,9 +3176,10 @@ static void deh_procText(DEHFILE *fpin, FILE* fpout, char *line)
     {
       deh_log(
                          "Skipped text block because of notext directive\n");
-      strcpy(inbuffer,line);
-      while (!dehfeof(fpin) && *inbuffer && (*inbuffer != ' '))
-        dehfgets(inbuffer, sizeof(inbuffer), fpin);  // skip block
+      strncpy(skip,line,DEH_BUFFERMAX);
+      skip[DEH_BUFFERMAX] = '\0';
+      while (!dehfeof(fpin) && *skip && (*skip != ' '))
+        dehfgets(skip, sizeof(skip), fpin);  // skip block
       // Ty 05/17/98 - don't care if this fails
       return; // ************** Early return
     }
@@ -3141,6 +3193,13 @@ static void deh_procText(DEHFILE *fpin, FILE* fpout, char *line)
   deh_log(
                      "Processing Text (key=%s, from=%d, to=%d)\n",
                      key, fromlen, tolen);
+
+  // (the longest there is a use for is a page of a story)
+  fromlen  = MAX(0, MIN(fromlen, 65536));
+  tolen    = MAX(0, MIN(tolen, 65536));
+  inbuffer = calloc(1, fromlen + tolen + 1);
+  if (!inbuffer)
+    return;
 
   // killough 10/98: fix incorrect usage of feof
   {
@@ -3252,9 +3311,11 @@ static void deh_procText(DEHFILE *fpin, FILE* fpout, char *line)
           inbuffer[fromlen] = '\0';
         }
 
-      deh_procStringSub(NULL, inbuffer, line2, fpout);
+      if (line2)   // or the patch ends in the middle of it
+        deh_procStringSub(NULL, inbuffer, line2, fpout);
     }
   free(line2); // may be NULL, ignored by free()
+  free(inbuffer);
   return;
 }
 
@@ -3263,6 +3324,7 @@ static void deh_procError(DEHFILE *fpin, FILE* fpout, char *line)
   char inbuffer[DEH_BUFFERMAX+1];
 
   strncpy(inbuffer,line,DEH_BUFFERMAX);
+  inbuffer[DEH_BUFFERMAX] = '\0';
   deh_log("Unmatched Block: '%s'\n",inbuffer);
   return;
 }
@@ -3289,6 +3351,7 @@ static void deh_procStrings(DEHFILE *fpin, FILE* fpout, char *line)
 
   *deh_holdstring = '\0';  // empty string to start with
   strncpy(inbuffer,line,DEH_BUFFERMAX);
+  inbuffer[DEH_BUFFERMAX] = '\0';
   // Ty 04/24/98 - have to allow inbuffer to start with a blank for
   // the continuations of C1TEXT etc.
   while (!dehfeof(fpin) && *inbuffer)  /* && (*inbuffer != ' ') */
@@ -3460,6 +3523,7 @@ static void deh_procHelperThing(DEHFILE *fpin, FILE *fpout, char *line)
   uint64_t value;      // All deh values are ints or longs
 
   strncpy(inbuffer,line,DEH_BUFFERMAX);
+  inbuffer[DEH_BUFFERMAX] = '\0';
   while (!dehfeof(fpin) && *inbuffer && (*inbuffer != ' '))
   {
       if (!dehfgets(inbuffer, sizeof(inbuffer), fpin)) break;
@@ -3497,6 +3561,7 @@ static void deh_procBexSprites(DEHFILE *fpin, FILE *fpout, char *line)
    deh_log("Processing sprite name substitution\n");
 
    strncpy(inbuffer,line,DEH_BUFFERMAX);
+  inbuffer[DEH_BUFFERMAX] = '\0';
 
    while(!dehfeof(fpin) && *inbuffer && (*inbuffer != ' '))
    {
@@ -3580,6 +3645,7 @@ static void deh_procBexSounds(DEHFILE *fpin, FILE *fpout, char *line)
    deh_log("Processing sound name substitution\n");
 
    strncpy(inbuffer,line,DEH_BUFFERMAX);
+  inbuffer[DEH_BUFFERMAX] = '\0';
 
    while(!dehfeof(fpin) && *inbuffer && (*inbuffer != ' '))
    {
@@ -3663,6 +3729,7 @@ static void deh_procBexMusic(DEHFILE *fpin, FILE *fpout, char *line)
    deh_log("Processing music name substitution\n");
 
    strncpy(inbuffer,line,DEH_BUFFERMAX);
+  inbuffer[DEH_BUFFERMAX] = '\0';
 
    while(!dehfeof(fpin) && *inbuffer && (*inbuffer != ' '))
    {

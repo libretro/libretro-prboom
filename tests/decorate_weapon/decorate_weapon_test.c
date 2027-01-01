@@ -15,6 +15,10 @@
  *   none     one of the things the stock tables leave to a wad, which says
  *            that nothing is dropped, stands before the player and is shot
  *   drop     the same, and the wad does not say: that is nothing too
+ *   within   an imp whose frame of attack is the one it chases in, so that its
+ *            action sets the state it is of, for good
+ *   kinds    an imp that chases with a weapon's action, and a pistol that
+ *            fires with an imp's
  *
  * None may hang.  The gun has to look after the shot as before it, and not
  * during it; the pistol unlike the stock one; and with the DEHACKED lump the
@@ -39,7 +43,7 @@
 #define STATE_AT   400
 #define TOO_LONG   100          /* seconds, for a session of three or so */
 
-enum { STOCK, FIST, ROUND, PISTOL, MBF21, OLDER, NONE, DROP, SESSIONS };
+enum { STOCK, FIST, ROUND, PISTOL, MBF21, OLDER, NONE, DROP, WITHIN, KINDS, SESSIONS };
 
 static int      mode;
 static int      frame_no;
@@ -170,6 +174,14 @@ static const char dehacked[] =
    "Death frame = 457\n"
 static const char target_none[] = TARGET "Dropped item = 0\n";
 static const char target[] = TARGET;
+#define IMP \
+   "Patch File for DeHackEd v3.0\nDoom version = 2021\nPatch format = 6\n\n" \
+   "Thing 12 (Imp)\nID # = 8001\nHit points = 20000\n"
+static const char imp_within[] = IMP
+   "Close attack frame = 444\nFar attack frame = 444\n";
+static const char imp_kinds[] = IMP
+   "\n[CODEPTR]\nFRAME 444 = FirePlasma\nFRAME 446 = ReFire\nFRAME 13 = Chase\n"
+   "FRAME 14 = ReFire\n\nWeapon 1 (Pistol)\nShooting frame = 14\n";
 
 /* E1M1 as one square room, and what the session adds */
 static int write_map(const char *path, int s)
@@ -191,7 +203,8 @@ static int write_map(const char *path, int s)
                         : s == STOCK ? "" : pistol;
    const int lumps = s == STOCK ? LUMPS - 2 : s >= MBF21 ? LUMPS : LUMPS - 1;
 
-   const char *patch = s == NONE ? target_none : s == DROP ? target : dehacked;
+   const char *patch = s == NONE ? target_none : s == DROP ? target
+      : s == WITHIN ? imp_within : s == KINDS ? imp_kinds : dehacked;
 
    put16(things, 160); put16(things + 2, 96);
    put16(things + 4, 90); put16(things + 6, 1); put16(things + 8, 7);
@@ -376,7 +389,7 @@ static int run_session(const char *core, const char *path, int fd)
 
 int main(int argc, char **argv)
 {
-   static const char *const what[SESSIONS] = { "stock", "fist", "round", "pistol", "mbf21", "older", "none", "drop" };
+   static const char *const what[SESSIONS] = { "stock", "fist", "round", "pistol", "mbf21", "older", "none", "drop", "within", "kinds" };
    uint32_t got[SESSIONS][3];
    char cwd[PATH_MAX], iwad[PATH_MAX], m3u[PATH_MAX + 32];
    FILE *f;
@@ -432,7 +445,7 @@ int main(int argc, char **argv)
       }
       printf("%-6s before %08x during %08x after %08x\n", what[s],
             (unsigned)got[s][0], (unsigned)got[s][1], (unsigned)got[s][2]);
-      if (s != ROUND && got[s][0] == got[s][1])
+      if (s != ROUND && s < WITHIN && got[s][0] == got[s][1])
       {
          printf("FAIL: %s: no shot was fired\n", what[s]);
          bad = 1;

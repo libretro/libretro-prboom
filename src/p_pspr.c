@@ -93,8 +93,10 @@ static const int recoil_values[] = {    // phares
 //
 
 #define PSPR_STEPS 4096         /* far more than any weapon has in a tic */
+#define PSPR_DEPTH 64           /* and of states set by one another's action */
 static void P_SetPsprite(player_t *player, int position, statenum_t stnum)
 {
+   static int within;
    pspdef_t *psp = &player->psprites[position];
    int steps = 0;
 
@@ -141,9 +143,12 @@ static void P_SetPsprite(player_t *player, int position, statenum_t stnum)
 
       // Call action routine.
       // Modified handling.
-      if (state->action.arg2)
+      if (state->action.arg2 && !(state->flags & STATEF_OF_THINGS)
+          && within < PSPR_DEPTH)
       {
+         within++;
          state->action.arg2(player, psp);
+         within--;
          if (!psp->state)
             break;
       }

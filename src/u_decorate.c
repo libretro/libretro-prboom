@@ -3163,6 +3163,10 @@ static int sfxrandom_member(int logical_id, int which)
   return logical_id;
 }
 
+/* what parts two names: a letter with an accent, which is less than nothing as
+ * a char, does not */
+#define SND_BLANK(c) ((unsigned char)(c) <= ' ')
+
 static void sndinfo_parse_lump_idx(int lump, int *cap)
 {
   int len, i;
@@ -3178,13 +3182,13 @@ static void sndinfo_parse_lump_idx(int lump, int *cap)
   {
     char tag[40];
     int  t = 0;
-    while (i < len && (b[i]==' '||b[i]=='\t'||b[i]=='\r'||b[i]=='\n')) i++;
+    while (i < len && SND_BLANK(b[i])) i++;
     if (i >= len) break;
     if (b[i]=='/' && i+1<len && b[i+1]=='/')   /* // comment */
     { while (i < len && b[i] != '\n') i++; continue; }
     if (b[i]==';')
     { while (i < len && b[i] != '\n') i++; continue; }
-    while (i < len && b[i]>' ' && t < 39) tag[t++] = b[i++];
+    while (i < len && !SND_BLANK(b[i]) && t < 39) tag[t++] = b[i++];
     tag[t] = 0;
     if (tag[0] == '$')
     {
@@ -3193,13 +3197,13 @@ static void sndinfo_parse_lump_idx(int lump, int *cap)
         char logical[40];
         int  n = 0;
         while (i < len && (b[i]==' '||b[i]=='\t')) i++;
-        while (i < len && b[i]>' ' && n < 39) logical[n++] = b[i++];
+        while (i < len && !SND_BLANK(b[i]) && n < 39) logical[n++] = b[i++];
         logical[n] = 0;
         /* find '{' (it may sit on the next line), then collect every member
          * token up to '}'.  Skip intervening whitespace and newlines, but a
          * comment line in between must not be mistaken for a brace. */
         while (i < len && b[i] != '{' &&
-               (b[i]==' '||b[i]=='\t'||b[i]=='\r'||b[i]=='\n'))
+               SND_BLANK(b[i]))
           i++;
         if (i < len && b[i] == '{' && logical[0] && snd_num_aliases < *cap)
         {
@@ -3212,10 +3216,10 @@ static void sndinfo_parse_lump_idx(int lump, int *cap)
           {
             char mem[40];
             int  m = 0;
-            while (i < len && (b[i]==' '||b[i]=='\t'||b[i]=='\r'||b[i]=='\n')) i++;
+            while (i < len && SND_BLANK(b[i])) i++;
             if (i >= len || b[i] == '}')
               break;
-            while (i < len && b[i]>' ' && b[i] != '}' && m < 39) mem[m++] = b[i++];
+            while (i < len && !SND_BLANK(b[i]) && b[i] != '}' && m < 39) mem[m++] = b[i++];
             mem[m] = 0;
             if (m > 0 && al->num_members < SND_ALIAS_MAX_MEMBERS)
             {
@@ -3237,7 +3241,7 @@ static void sndinfo_parse_lump_idx(int lump, int *cap)
       char lmp[16];
       int n = 0;
       while (i < len && (b[i]==' '||b[i]=='\t')) i++;
-      while (i < len && b[i]>' ' && n < 15) lmp[n++] = b[i++];
+      while (i < len && !SND_BLANK(b[i]) && n < 15) lmp[n++] = b[i++];
       lmp[n] = 0;
       if (n > 0 && snd_num_aliases < *cap)
       {
@@ -3866,8 +3870,8 @@ void U_RegisterDecorateThings(void)
     info->spawnhealth = 1000;
     info->mass        = 100;
     info->damage      = a->damage;
-    info->radius      = (a->radius >= 0 ? a->radius : 20) * FRACUNIT;
-    info->height      = (a->height >= 0 ? a->height : 16) * FRACUNIT;
+    info->radius      = MIN(a->radius >= 0 ? a->radius : 20, 32767) * FRACUNIT;
+    info->height      = MIN(a->height >= 0 ? a->height : 16, 32767) * FRACUNIT;
     info->flags       = (a->solid ? MF_SOLID : 0) |
                         (a->nogravity ? MF_NOGRAVITY : 0) |
                         (a->spawnceiling ? (MF_SPAWNCEILING | MF_NOGRAVITY)

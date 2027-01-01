@@ -2836,8 +2836,8 @@ static void P_LoadUDMFSectors(void)
     const udmf_sector_t *ms = &udmf.sectors[i];
 
     ss->cachedheight  = 0;
-    ss->floorheight   = ms->heightfloor * FRACUNIT;
-    ss->ceilingheight = ms->heightceiling * FRACUNIT;
+    ss->floorheight   = (fixed_t)((unsigned)ms->heightfloor * FRACUNIT);
+    ss->ceilingheight = (fixed_t)((unsigned)ms->heightceiling * FRACUNIT);
     ss->floorpic      = R_FlatNumForName(ms->texturefloor);
     ss->ceilingpic    = R_FlatNumForName(ms->textureceiling);
     ss->lightlevel    = (short)ms->lightlevel;
@@ -2921,8 +2921,8 @@ static void P_LoadUDMFSideDefs(void)
     side_t *sd = sides + i;
     unsigned int sector_num;
 
-    sd->textureoffset = ms->offsetx * FRACUNIT;
-    sd->rowoffset     = ms->offsety * FRACUNIT;
+    sd->textureoffset = (fixed_t)((unsigned)ms->offsetx * FRACUNIT);
+    sd->rowoffset     = (fixed_t)((unsigned)ms->offsety * FRACUNIT);
 
     sector_num = (unsigned int)ms->sector;
     if (sector_num >= (unsigned int)numsectors)
@@ -3147,14 +3147,14 @@ static void P_LoadUDMFThings(void)
 /* dsda_ParseUDMF and the scanner take a void-returning error callback, but
  * the engine's I_Error returns bool, so it can't be passed (or cast) without
  * tripping -Wcast-function-type.  This thin void wrapper forwards a formatted
- * message to I_Error, which aborts.  Buffer/format handling mirrors I_Error
- * itself (vsprintf is the C89/MSVC-safe choice here). */
+ * message to I_Error, which aborts.  A string of the map's may be in it, of
+ * any length. */
 static void P_UDMFError(const char *fmt, ...)
 {
   char msg[1024];
   va_list ap;
   va_start(ap, fmt);
-  vsprintf(msg, fmt, ap);
+  vsnprintf(msg, sizeof(msg), fmt, ap);
   va_end(ap);
   I_Error("%s", msg);
 }

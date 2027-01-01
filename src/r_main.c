@@ -334,7 +334,7 @@ angle_t R_PointToAngle2(fixed_t x1, fixed_t y1, fixed_t x2, fixed_t y2)
       }
       else
       { /* y < 0 */
-         y = -y;
+         y = WRAP_SUB(0, y);
          if (x > y)
             return -tantoangle[SlopeDiv(y,x)];                     /* octant 8 */
          return ANG270+tantoangle[SlopeDiv(x,y)];                  /* octant 7 */
@@ -343,7 +343,7 @@ angle_t R_PointToAngle2(fixed_t x1, fixed_t y1, fixed_t x2, fixed_t y2)
    else
    {
       /* x < 0 */
-      x = -x;
+      x = WRAP_SUB(0, x);
       if (y >= 0)
       {
          /* y >= 0 */
@@ -354,7 +354,7 @@ angle_t R_PointToAngle2(fixed_t x1, fixed_t y1, fixed_t x2, fixed_t y2)
       else
       {
          /* y < 0 */
-         y = -y;
+         y = WRAP_SUB(0, y);
          if (x > y)
             return ANG180+tantoangle[ SlopeDiv(y,x)];             /* octant 4 */
          return ANG270-1-tantoangle[SlopeDiv(x,y)];               /* octant 5 */

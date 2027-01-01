@@ -600,7 +600,7 @@ dbool   U_ScanInteger(u_scanner_t* s)
   }
   if (neg)
   {
-    s->number = -(s->number);
+    s->number = (int) (0u - (unsigned) s->number);
     s->decimal = -(s->decimal);
   }
   return TRUE;
@@ -634,7 +634,7 @@ dbool   U_ScanFloat(u_scanner_t* s)
   }
   if (neg)
   {
-    s->number = -(s->number);
+    s->number = (int) (0u - (unsigned) s->number);
     s->decimal = -(s->decimal);
   }
   return TRUE;

@@ -99,7 +99,7 @@ static void dd_parse_decal(u_scanner_t *s)
         }
         else if (U_CheckToken(s, TK_IntConst))
         {
-          fixed_t v = s->number * FRACUNIT;
+          fixed_t v = MAX(-32768, MIN(s->number, 32767)) * FRACUNIT;
           if (isx) d.xscale = v; else d.yscale = v;
         }
       }
@@ -112,7 +112,7 @@ static void dd_parse_decal(u_scanner_t *s)
         if (s->token == TK_FloatConst)
           d.alpha = (fixed_t)(s->decimal * FRACUNIT);
         else if (s->token == TK_IntConst)
-          d.alpha = s->number << FRACBITS;
+          d.alpha = MIN(MAX(s->number, 0), 1) << FRACBITS;
       }
     }
     else if (!strcasecmp(s->string, "add"))
@@ -121,7 +121,7 @@ static void dd_parse_decal(u_scanner_t *s)
       /* "add" is optionally followed by an amount (e.g. "add 1"); peek for
        * a number and consume it only if present. */
       if (U_CheckToken(s, TK_IntConst))
-        d.alpha = s->number << FRACBITS;
+        d.alpha = MIN(MAX(s->number, 0), 1) << FRACBITS;
       else if (U_CheckToken(s, TK_FloatConst))
         d.alpha = (fixed_t)(s->decimal * FRACUNIT);
     }

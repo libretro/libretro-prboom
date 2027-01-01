@@ -180,8 +180,8 @@ void P_InitFTAnims(void)
         if (!ignore)
         {
           /* one of so many tics from the first on, and there is always one to choose from */
-          mod  = MIN(255, MAX(1, s.number - base + 1));
           base = MIN(32767, MAX(0, base));
+          mod  = MIN(255, MAX(1, MAX(0, s.number) - base + 1));
           FrameDefs[fd].tics = (base << 16) + (mod << 8);
           fd++;
         }
@@ -268,8 +268,8 @@ void P_AnimateHexenSurfaces(void)
   for (i = 0; i < AnimDefCount; i++)
   {
     ad = &AnimDefs[i];
-    ad->tics--;
-    if (ad->tics == 0)
+    /* (with none to it, a frame stays) */
+    if (ad->tics > 0 && --ad->tics == 0)
     {
       if (ad->currentFrameDef == ad->endFrameDef)
         ad->currentFrameDef = ad->startFrameDef;
@@ -279,7 +279,7 @@ void P_AnimateHexenSurfaces(void)
       if (ad->tics > 255)
       {                         /* random tics: base<<16 | range<<8 */
         ad->tics = (ad->tics >> 16)
-                 + P_Random(pr_heretic) % ((ad->tics & 0xff00) >> 8);
+                 + P_Random(pr_heretic) % MAX(1, (ad->tics & 0xff00) >> 8);
       }
       P_ShowAnimFrame(ad);
     }

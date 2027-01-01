@@ -592,7 +592,7 @@ static dbool scanner_scan_integer(scanner_t *s)
     return FALSE;
   if (neg)
   {
-    s->number  = -s->number;
+    s->number  = (int)(0u - (unsigned)s->number);
     s->decimal = -s->decimal;
   }
   return TRUE;
@@ -618,7 +618,7 @@ static dbool scanner_scan_float(scanner_t *s)
     return FALSE;
   if (neg)
   {
-    s->number  = -s->number;
+    s->number  = (int)(0u - (unsigned)s->number);
     s->decimal = -s->decimal;
   }
   return TRUE;

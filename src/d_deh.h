@@ -1150,6 +1150,7 @@ extern const char* startup5;
 extern const char* savegamename;
 
 void D_BuildBEXTables(void);
+void deh_MarkActions(void);
 void D_FreeBEXTables(void);
 
 /* Quiet BEX-mnemonic string assignment for the ZDoom LANGUAGE layer

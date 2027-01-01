@@ -3,18 +3,26 @@
 
 damage.py in.wad out.wad seed map
 damage.py in.wad out.wad seed
+damage.py --mod out.wad seed
 
 With a map named, writes it alone to out.wad with a few of its lumps damaged:
 cut short, with numbers at their extremes, with records copied, swapped or
 gone, with bytes of nothing, or with a lump missing. With none, writes the
 whole of in.wad: cut short, with its directory damaged, or with lumps of it
-that are, those that the core reads most of all.
+that are, those that the core reads most of all. --mod writes a mod of the
+kind ZDoom plays, a room and all the texts that come with one, and damages the
+texts: words gone, twice or elsewhere, numbers there is no room for.
 The core is to refuse it, or to play it, and never to crash, hang or read what
 is not there.
 """
+import os
 import random
+import re
 import struct
 import sys
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "memory"))
+import make_mods  # noqa: E402
 
 PARTS = (b"THINGS LINEDEFS SIDEDEFS VERTEXES SEGS SSECTORS NODES SECTORS REJECT"
          b" BLOCKMAP BEHAVIOR SCRIPTS TEXTMAP ZNODES ENDMAP DIALOGUE LIGHTMAP").split()
@@ -117,7 +125,86 @@ def damage_game(path, out, r):
         f.write(wad)
 
 
+NUMBERS = (b"0 -1 1 255 256 32768 -32769 65536 2147483647 -2147483648 4294967295"
+           b" 1e30 -0.00001 99999999999999999999 nan").split()
+SIGNS = (b"{", b"}", b'"', b"(", b")", b",", b";", b"//", b"/*", b"*/", b":", b"=", b"|",
+         b"loop", b"goto", b"\0", b"\\", b"\xe9", b"x" * 8, b"y" * 9, b"z" * 64, b"w" * 5000)
+
+# The texts that make_mods has none of.
+TEXTS = (
+    (b"ZMAPINFO", b"""map E1M1 "A room" { sky1 = "SKY1", 0.5 cluster = 1 next = "E1M2" music = "D_E1M1"
+  nojump par = 30 SpecialAction = "Cyberdemon", "Exit_Normal", 0 }
+cluster 1 { flat = "FLOOR4_8" exittext = "It is", "over." }
+episode E1M1 { name = "Rooms" key = "r" }
+"""),
+    (b"LANGUAGE", b"""[enu default]
+GOTSTIM = "One" " and two";
+HUSTR_E1M1 = "A room";
+"""),
+    (b"TEXTURES", b"""WallTexture "BRICKS", 64, 128 { XScale 2.0 YScale 2.0
+  Patch "WALL00_3", 0, 0 { FlipX Rotate 90 Alpha 0.5 Style Translucent } Patch "WALL00_3", 32, 64 }
+Flat "FLOOR4_8", 64, 64 { Patch "WALL00_3", 0, 0 }
+"""),
+    (b"GLDEFS", b"""pointlight LAMP { color 1.0 0.5 0.2 size 64 offset 0 32 0 }
+flickerlight2 FIRE { color 1.0 0.5 0.2 size 48 secondarySize 64 interval 0.1 }
+object ZombieMan { frame POSS { light LAMP } frame POSSA { light FIRE } }
+brightmap flat FLOOR4_8 { map "FLOOR4_8" iwad }
+glow { flats { FLOOR4_8 CEIL3_5 } }
+"""),
+    (b"DECALDEF", b"""decal Chip1 { pic CHIP1 shade "00 00 00" x-scale 0.5 y-scale 0.5 randomflipx add 1 }
+decalgroup Chip { Chip1 10 Chip1 5 }
+generator Pistol Chip
+"""),
+)
+
+
+def damage_text(b, r):
+    if r.random() < 0.1:
+        return b[:r.randrange(len(b))]
+    words = re.findall(rb'"[^"\n]*"?|[A-Za-z0-9_.$#+-]+|\s+|.', b, re.S)
+    at = [i for i, w in enumerate(words) if not w.isspace()]
+    numbers = [i for i in at if re.match(rb"[+-]?[0-9.]+$", words[i])]
+    for _ in range(r.choice((1, 2, 5, 20, 100))):
+        i, what = r.choice(at), r.randrange(8)
+        if what < 2 and numbers:
+            words[r.choice(numbers)] = r.choice(NUMBERS)
+        elif what == 2:
+            words[i] = b""
+        elif what == 3:
+            words[i] += b" " + words[i]
+        elif what == 4:
+            words[i] = words[r.choice(at)]
+        elif what < 7:
+            words[i] = r.choice(SIGNS)
+        else:
+            for k in range(i, min(len(words), i + r.randrange(40))):
+                words[k] = b""
+    return b"".join(words)
+
+
+def damaged_mod(r):
+    lumps = make_mods.room(b"\0", 8)
+    names = [(n, t.encode()) for n, t in make_mods.NAMES] + list(TEXTS)
+    # one map text rules out the other: a mod has what it was made for
+    left_out = r.choice((b"UMAPINFO", b"ZMAPINFO", b"MAPINFO"))
+    lumps += [l for l in names if l[0] != left_out]
+    texts = [i for i, l in enumerate(lumps) if l[1] and l[0] not in (b"ZNODES", b"FILL")]
+    for i in r.sample(texts, r.choice((1, 1, 2, 4, 8))):
+        lumps[i] = (lumps[i][0], damage_text(lumps[i][1], r))
+    if r.random() < 0.2:
+        i = [l[0] for l in lumps].index(b"ZNODES")
+        b = bytearray(lumps[i][1])
+        for _ in range(r.choice((1, 4))):
+            b[r.randrange(len(b))] = r.choice((0, 1, 4, 127, 128, 255))
+        lumps[i] = (b"ZNODES", bytes(b))
+    return make_mods.wad(b"PWAD", lumps)
+
+
 def main():
+    if sys.argv[1] == "--mod":
+        with open(sys.argv[2], "wb") as f:
+            f.write(damaged_mod(random.Random(int(sys.argv[3]))))
+        return
     if len(sys.argv) < 5:
         damage_game(sys.argv[1], sys.argv[2], random.Random(int(sys.argv[3])))
         return

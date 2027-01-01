@@ -205,8 +205,12 @@ static void P_PinDebris(mobj_t *mobj)
   }
 }
 
+/* more than any game's actions set states within one another */
+#define STATE_DEPTH 64
+
 dbool P_SetMobjState(mobj_t* mobj,statenum_t state)
 {
+  static int within;
   state_t*  st;
 
   statenum_t first = state;                   /* initial state */
@@ -245,8 +249,15 @@ dbool P_SetMobjState(mobj_t* mobj,statenum_t state)
     // Modified handling.
     // Call action functions when the state is set
 
-    if (st->action.arg1)
+    /* An action may set a state whose action sets one again, and in a mod that
+     * can be for good: at some depth the state is set, and no more. */
+    if (st->action.arg1 && !(st->flags & STATEF_OF_WEAPONS)
+        && within < STATE_DEPTH)
+    {
+      within++;
       st->action.arg1(mobj);
+      within--;
+    }
 
     /* Persistent State: a debris mobj entering a finite rest frame that
      * chains to S_NULL is about to expire -- pin it instead.  After the

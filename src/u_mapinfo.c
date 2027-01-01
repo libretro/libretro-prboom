@@ -226,7 +226,7 @@ static int ParseStandardProperty(u_scanner_t* s, mapentry_t *mape)
   else if (!strcasecmp(pname, "partime"))
   {
     if (U_MustGetInteger(s))
-      mape->partime = TICRATE * s->number;
+      mape->partime = (int) ((unsigned) TICRATE * s->number);
   }
   else if (!strcasecmp(pname, "intertext"))
   {

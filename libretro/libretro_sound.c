@@ -873,18 +873,18 @@ static void I_MixMusic(float *mix, int frames)
    {
       /* first what the player gave already, past where a load put the
        * music; then more from the player, kept in its turn */
-      int have = 0, k;
+      int    have = 0, k, run;
+      size_t at;
 
       if (music_samples_played < mus_made)
       {
          uint64_t lag = mus_made - music_samples_played;
          have = lag < (uint64_t)frames ? (int)lag : frames;
-         for (k = 0; k < have; k++)
+         for (k = 0; k < have; k += run)
          {
-            size_t at = (size_t)((music_samples_played + (uint64_t)k)
-                  & (MUS_RING - 1));
-            mix[k * 2]     = mus_ring[at * 2];
-            mix[k * 2 + 1] = mus_ring[at * 2 + 1];
+            at  = (size_t)((music_samples_played + (uint64_t)k) & (MUS_RING - 1));
+            run = have - k < (int)(MUS_RING - at) ? have - k : (int)(MUS_RING - at);
+            memcpy(mix + k * 2, mus_ring + at * 2, (size_t)run * 2 * sizeof(float));
          }
       }
       if (have < frames)
@@ -900,11 +900,11 @@ static void I_MixMusic(float *mix, int frames)
             for (i = 0; i < n * 2; i++)
                more[i] = (float)snd_out16[i] * (1.0f / 32768.0f);
          }
-         for (k = 0; k < n; k++)
+         for (k = 0; k < n; k += run)
          {
-            size_t at = (size_t)((mus_made + (uint64_t)k) & (MUS_RING - 1));
-            mus_ring[at * 2]     = more[k * 2];
-            mus_ring[at * 2 + 1] = more[k * 2 + 1];
+            at  = (size_t)((mus_made + (uint64_t)k) & (MUS_RING - 1));
+            run = n - k < (int)(MUS_RING - at) ? n - k : (int)(MUS_RING - at);
+            memcpy(mus_ring + at * 2, more + k * 2, (size_t)run * 2 * sizeof(float));
          }
          mus_made += (uint64_t)n;
          if (mus_made - mus_ring_from > MUS_RING)

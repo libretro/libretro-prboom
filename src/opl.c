@@ -36,6 +36,14 @@
 
 #include "i_sound.h" // mus_opl_gain
 
+#include <retro_inline.h>
+
+#if defined(__SSE2__) || defined(_M_X64) \
+      || (defined(_M_IX86_FP) && _M_IX86_FP >= 2)
+#include <emmintrin.h>
+#define OPL_SSE2 1
+#endif
+
 #include <math.h>
 #ifndef M_PI
 #define M_PI 3.14159265358979323846
@@ -434,17 +442,15 @@ static void OPL_Source_Floats (int from, int to)
         opl_fsrc[OPL_FSRC_LEAD + i] = (float)opl_nsrc[i];
 }
 
-/* Advance the resampler one output frame: ensure the tap window is buffered
- * (generating native-rate chip samples on demand), apply the polyphase
- * windowed-sinc filter, step the read cursor, and return the filtered sample
- * in raw chip units -- mus_opl_gain is NOT applied here.  Shared by the s16
- * and float emitters below so the cursor arithmetic exists exactly once. */
-static float OPL_Resample_Frame (void)
+/* See to it that the filter has all it reads for the next output frame: its
+ * history (ridx - (NZ - 1)) and what is ahead (ridx + NZ). Chip samples are
+ * made as they are needed. Gives how many output frames the buffer then has
+ * the whole of, `most` at most. */
+static unsigned OPL_Resample_Ready (unsigned most)
 {
-    int ridx = opl_nsrc_pos + (int)(opl_rs_frac >> 16);
+    int      ridx = opl_nsrc_pos + (int)(opl_rs_frac >> 16);
+    unsigned room, n;
 
-    // Ensure the filter's history (ridx-(NZ-1)) and look-ahead (ridx+NZ)
-    // are both inside the source buffer.
     while (ridx + OPL_RS_NZ >= opl_nsrc_have)
     {
         int keep_from = ridx - (OPL_RS_NZ - 1);
@@ -476,26 +482,48 @@ static float OPL_Resample_Frame (void)
         ridx = opl_nsrc_pos + (int)(opl_rs_frac >> 16);
     }
 
+    /* the cursor's whole part may come to this much and no more */
+    room = (unsigned)(opl_nsrc_have - OPL_RS_NZ - opl_nsrc_pos) << 16;
+    n    = (room - 1 - opl_rs_frac) / opl_rs_step + 1;
+    return n < most ? n : most;
+}
+
+/* One frame of the polyphase windowed sinc at `frac` from the cursor, in raw
+ * chip units: mus_opl_gain is not in it. The taps run from ridx - (NZ - 1);
+ * before the stream's start they read the zeros opl_fsrc leads with. Four
+ * sums side by side, added up the same way with SSE2 as without. */
+static INLINE float OPL_Filter (uint32_t frac)
+{
+    const float *k = opl_rs_tab[(frac >> OPL_RS_PSHIFT) & (OPL_RS_NP - 1)];
+    const float *s = opl_fsrc + opl_nsrc_pos + (int)(frac >> 16);
+#ifdef OPL_SSE2
+    __m128 a = _mm_add_ps(_mm_setzero_ps(),
+                          _mm_mul_ps(_mm_loadu_ps(s), _mm_loadu_ps(k)));
+    a = _mm_add_ps(a, _mm_mul_ps(_mm_loadu_ps(s + 4),  _mm_loadu_ps(k + 4)));
+    a = _mm_add_ps(a, _mm_mul_ps(_mm_loadu_ps(s + 8),  _mm_loadu_ps(k + 8)));
+    a = _mm_add_ps(a, _mm_mul_ps(_mm_loadu_ps(s + 12), _mm_loadu_ps(k + 12)));
+    a = _mm_add_ps(a, _mm_mul_ps(_mm_loadu_ps(s + 16), _mm_loadu_ps(k + 16)));
+    a = _mm_add_ps(a, _mm_mul_ps(_mm_loadu_ps(s + 20), _mm_loadu_ps(k + 20)));
+    a = _mm_add_ps(a, _mm_mul_ps(_mm_loadu_ps(s + 24), _mm_loadu_ps(k + 24)));
+    a = _mm_add_ps(a, _mm_mul_ps(_mm_loadu_ps(s + 28), _mm_loadu_ps(k + 28)));
+    /* (a0 + a1) + (a2 + a3) */
     {
-        const float *k = opl_rs_tab[(opl_rs_frac >> OPL_RS_PSHIFT) & (OPL_RS_NP - 1)];
-        /* the taps run from ridx - (NZ - 1); before the stream's start
-         * they read the zeros opl_fsrc leads with */
-        const float *s = opl_fsrc + ridx;
-        /* four sums side by side, so one tap does not wait for the last */
-        float a0 = 0.0f, a1 = 0.0f, a2 = 0.0f, a3 = 0.0f;
-        int   t;
-
-        for (t = 0; t < OPL_RS_NTAPS; t += 4)
-        {
-            a0 += s[t]     * k[t];
-            a1 += s[t + 1] * k[t + 1];
-            a2 += s[t + 2] * k[t + 2];
-            a3 += s[t + 3] * k[t + 3];
-        }
-
-        opl_rs_frac += opl_rs_step;
-        return (a0 + a1) + (a2 + a3);
+        __m128 b = _mm_add_ps(a, _mm_shuffle_ps(a, a, _MM_SHUFFLE(2, 3, 0, 1)));
+        return _mm_cvtss_f32(_mm_add_ss(b, _mm_movehl_ps(b, b)));
     }
+#else
+    float a0 = 0.0f, a1 = 0.0f, a2 = 0.0f, a3 = 0.0f;
+    int   t;
+
+    for (t = 0; t < OPL_RS_NTAPS; t += 4)
+    {
+        a0 += s[t]     * k[t];
+        a1 += s[t + 1] * k[t + 1];
+        a2 += s[t + 2] * k[t + 2];
+        a3 += s[t + 3] * k[t + 3];
+    }
+    return (a0 + a1) + (a2 + a3);
+#endif
 }
 
 void OPL_Render_Samples (void *dest, unsigned buffer_len)
@@ -511,15 +539,21 @@ void OPL_Render_Samples (void *dest, unsigned buffer_len)
 
     while (buffer_len > 0)
     {
-        float acc = OPL_Resample_Frame () * gain;
-        int   s   = (int)(acc < 0.0f ? acc - 0.5f : acc + 0.5f);
+        unsigned n    = OPL_Resample_Ready (buffer_len), i;
+        uint32_t frac = opl_rs_frac, step = opl_rs_step;
 
-        if (s > 32767)        s = 32767;
-        else if (s < -32768)  s = -32768;
-        out[0] = (short) s;
-        out[1] = (short) s;
-        out += 2;
-        buffer_len--;
+        for (i = 0; i < n; i++, frac += step, out += 2)
+        {
+            float acc = OPL_Filter (frac) * gain;
+            int   s   = (int)(acc < 0.0f ? acc - 0.5f : acc + 0.5f);
+
+            if (s > 32767)        s = 32767;
+            else if (s < -32768)  s = -32768;
+            out[0] = (short) s;
+            out[1] = (short) s;
+        }
+        opl_rs_frac = frac;
+        buffer_len -= n;
     }
 }
 
@@ -534,14 +568,20 @@ void OPL_Render_Samples_Float (void *dest, unsigned buffer_len)
 
     while (buffer_len > 0)
     {
-        float s = OPL_Resample_Frame () * gain;
+        unsigned n    = OPL_Resample_Ready (buffer_len), i;
+        uint32_t frac = opl_rs_frac, step = opl_rs_step;
 
-        if (s >  1.0f)        s =  1.0f;
-        else if (s < -1.0f)   s = -1.0f;
-        out[0] = s;
-        out[1] = s;
-        out += 2;
-        buffer_len--;
+        for (i = 0; i < n; i++, frac += step, out += 2)
+        {
+            float s = OPL_Filter (frac) * gain;
+
+            if (s >  1.0f)        s =  1.0f;
+            else if (s < -1.0f)   s = -1.0f;
+            out[0] = s;
+            out[1] = s;
+        }
+        opl_rs_frac = frac;
+        buffer_len -= n;
     }
 }
 

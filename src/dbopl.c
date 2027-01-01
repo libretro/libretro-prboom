@@ -1004,16 +1004,24 @@ static Channel* Channel__Block2(Channel *self, Chip* chip,
     if ( !run1 )
       run1 = Operator__ForwardRun( op1, samples, &mul1 );
     n = run0 < run1 ? run0 : run1;
-    for ( i = 0; i < n; i++ ) {
-      Bit32u mod = (Bit32u)( old0 + old1 ) >> feedback;
-      old0 = old1;
-      index0 += add0;
-      index1 += add1;
-      old1 = ( wave0[ ( ( index0 >> WAVE_SH ) + mod ) & mask0 ] * mul0 ) >> MUL_SH;
-      if ( am )
+    if ( am ) {
+      for ( i = 0; i < n; i++ ) {
+        Bit32u mod = (Bit32u)( old0 + old1 ) >> feedback;
+        old0 = old1;
+        index0 += add0;
+        index1 += add1;
+        old1 = ( wave0[ ( ( index0 >> WAVE_SH ) + mod ) & mask0 ] * mul0 ) >> MUL_SH;
         output[ i ] += old0 + ( ( wave1[ ( index1 >> WAVE_SH ) & mask1 ] * mul1 ) >> MUL_SH );
-      else
+      }
+    } else {
+      for ( i = 0; i < n; i++ ) {
+        Bit32u mod = (Bit32u)( old0 + old1 ) >> feedback;
+        old0 = old1;
+        index0 += add0;
+        index1 += add1;
+        old1 = ( wave0[ ( ( index0 >> WAVE_SH ) + mod ) & mask0 ] * mul0 ) >> MUL_SH;
         output[ i ] += ( wave1[ ( ( index1 >> WAVE_SH ) + (Bit32u)old0 ) & mask1 ] * mul1 ) >> MUL_SH;
+      }
     }
     output  += n;
     samples -= n;

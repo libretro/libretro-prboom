@@ -19,6 +19,9 @@
  *            action sets the state it is of, for good
  *   kinds    an imp that chases with a weapon's action, and a pistol that
  *            fires with an imp's
+ *   boss     a thing the patch adds, whose death ends the level by UMAPINFO,
+ *            that has it as Deh_Actor_150
+ *   other    the same, and UMAPINFO has that of another
  *
  * None may hang.  The gun has to look after the shot as before it, and not
  * during it; the pistol unlike the stock one; and with the DEHACKED lump the
@@ -43,7 +46,7 @@
 #define STATE_AT   400
 #define TOO_LONG   100          /* seconds, for a session of three or so */
 
-enum { STOCK, FIST, ROUND, PISTOL, MBF21, OLDER, NONE, DROP, WITHIN, KINDS, SESSIONS };
+enum { STOCK, FIST, ROUND, PISTOL, MBF21, OLDER, NONE, DROP, WITHIN, KINDS, BOSS, OTHER, SESSIONS };
 
 static int      mode;
 static int      frame_no;
@@ -127,7 +130,7 @@ static bool environ_cb(unsigned cmd, void *data)
    return false;
 }
 
-#define LUMPS 13
+#define LUMPS 14
 
 static void put16(unsigned char *p, unsigned v)
 {
@@ -177,6 +180,12 @@ static const char target[] = TARGET;
 #define IMP \
    "Patch File for DeHackEd v3.0\nDoom version = 2021\nPatch format = 6\n\n" \
    "Thing 12 (Imp)\nID # = 8001\nHit points = 20000\n"
+static const char target_boss[] = TARGET
+   "Dropped item = 0\n\n[CODEPTR]\nFRAME 459 = BossDeath\n";
+static const char info_boss[] =
+   "MAP E1M1\n{\n bossaction = Deh_Actor_150, 11, 0\n levelname = \"Boss\"\n}\n";
+static const char info_other[] =
+   "MAP E1M1\n{\n bossaction = Deh_Actor_151, 11, 0\n levelname = \"Boss\"\n}\n";
 static const char imp_within[] = IMP
    "Close attack frame = 444\nFar attack frame = 444\n";
 static const char imp_kinds[] = IMP
@@ -188,7 +197,7 @@ static int write_map(const char *path, int s)
 {
    static const char *const names[LUMPS] = { "E1M1", "THINGS", "LINEDEFS",
       "SIDEDEFS", "VERTEXES", "SEGS", "SSECTORS", "NODES", "SECTORS",
-      "REJECT", "BLOCKMAP", "DECORATE", "DEHACKED" };
+      "REJECT", "BLOCKMAP", "DECORATE", "DEHACKED", "UMAPINFO" };
    /* clockwise, so that the lines face into the room */
    static const short vx[4][2] = { {0,0}, {0,256}, {256,256}, {256,0} };
    static unsigned char things[20], lines[4 * 14], sides[4 * 30], verts[16];
@@ -201,10 +210,13 @@ static int write_map(const char *path, int s)
    FILE *f;
    const char *decorate = s == FIST ? fist : s == ROUND ? round_
                         : s == STOCK ? "" : pistol;
-   const int lumps = s == STOCK ? LUMPS - 2 : s >= MBF21 ? LUMPS : LUMPS - 1;
+   const int lumps = s == STOCK ? LUMPS - 3 : s >= BOSS ? LUMPS
+                        : s >= MBF21 ? LUMPS - 1 : LUMPS - 2;
+   const char *info = s == BOSS ? info_boss : info_other;
 
    const char *patch = s == NONE ? target_none : s == DROP ? target
-      : s == WITHIN ? imp_within : s == KINDS ? imp_kinds : dehacked;
+      : s == WITHIN ? imp_within : s == KINDS ? imp_kinds
+      : s >= BOSS ? target_boss : dehacked;
 
    put16(things, 160); put16(things + 2, 96);
    put16(things + 4, 90); put16(things + 6, 1); put16(things + 8, 7);
@@ -271,6 +283,7 @@ static int write_map(const char *path, int s)
    data[10] = hdr;     len[10] = 0;   /* the core makes the blockmap */
    data[11] = (const unsigned char*)decorate; len[11] = strlen(decorate);
    data[12] = (const unsigned char*)patch; len[12] = strlen(patch);
+   data[13] = (const unsigned char*)info; len[13] = strlen(info);
 
    f = fopen(path, "wb");
    if (!f)
@@ -389,7 +402,7 @@ static int run_session(const char *core, const char *path, int fd)
 
 int main(int argc, char **argv)
 {
-   static const char *const what[SESSIONS] = { "stock", "fist", "round", "pistol", "mbf21", "older", "none", "drop", "within", "kinds" };
+   static const char *const what[SESSIONS] = { "stock", "fist", "round", "pistol", "mbf21", "older", "none", "drop", "within", "kinds", "boss", "other" };
    uint32_t got[SESSIONS][3];
    char cwd[PATH_MAX], iwad[PATH_MAX], m3u[PATH_MAX + 32];
    FILE *f;
@@ -481,6 +494,11 @@ int main(int argc, char **argv)
    if (memcmp(got[DROP], got[NONE], sizeof(got[NONE])))
    {
       printf("FAIL: a wad's own thing drops what it does not name\n");
+      return 1;
+   }
+   if (got[BOSS][2] == got[OTHER][2])
+   {
+      printf("FAIL: the level does not end with the boss that a patch added\n");
       return 1;
    }
    printf("decorate_weapon: they fire, and are ready again\n");

@@ -88,9 +88,8 @@ void U_ParseMusInfo(const char *mapid)
           inMap = true; // begin first line parsing
         }
 
-        // If we were already parsing and found a map as identifier, stop search
-        else if (s.string[0] == 'E' || s.string[0] == 'e' ||
-                 s.string[0] == 'M' || s.string[0] == 'm')
+        // The next map's name ends this one's list: a line of it has a number
+        else if (U_CheckToken(&s, TK_Identifier))
         {
           break;
         }

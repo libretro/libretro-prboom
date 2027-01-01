@@ -272,9 +272,16 @@ static int ParseStandardProperty(u_scanner_t* s, mapentry_t *mape)
       else
       {
         int i, special, tag;
-        for (i = 0; i < num_mobj_types; i++)
+        int of_patch = -1;
+        // A thing that a DEHACKED patch adds has no name but its number: the
+        // thing 157 of the patch is Deh_Actor_156, as it is for other ports.
+        // (one the patch does not have yet may be past the end of the table)
+        if (!strncasecmp(s->string, "Deh_Actor_", 10) && isdigit((unsigned char)s->string[10]))
+          of_patch = MAX(-1, MIN(atoi(s->string + 10), 999999));
+        for (i = 0; i < MAX(num_mobj_types, of_patch + 1); i++)
         {
-          if (mobjinfo[i].actorname != NULL && !strcasecmp(s->string, mobjinfo[i].actorname))
+          if (i == of_patch || (i < num_mobj_types && mobjinfo[i].actorname != NULL
+                && !strcasecmp(s->string, mobjinfo[i].actorname)))
           {
             U_MustGetToken(s, ',');
             U_MustGetInteger(s);
@@ -296,8 +303,12 @@ static int ParseStandardProperty(u_scanner_t* s, mapentry_t *mape)
             break;
           }
         }
-        if (i == NUMMOBJTYPES)
+        if (i >= MAX(num_mobj_types, of_patch + 1))
+        {
           U_Error(s, "bossaction: unknown thing type '%s'", s->string);
+          while (U_CheckToken(s, ','))    // nor are its numbers anything
+            U_GetNextToken(s, TRUE);
+        }
       }
     }
   }

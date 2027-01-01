@@ -1564,12 +1564,15 @@ static void AM_drawMarks(void)
         do
         {
            int d = j % 10;
-           if (d==1)           // killough 2/22/98: less spacing for '1'
+           if (d==1 && !raven) // killough 2/22/98: less spacing for '1'
               fx++;
 
            if (fx >= f_x && fx < f_w - w && fy >= f_y && fy < f_h - h) {
               // cph - construct patch name and draw marker
-              char namebuf[] = { 'A', 'M', 'M', 'N', 'U', 'M', '0'+d, 0 };
+              // (Heretic's and Hexen's small digits have another name)
+              char namebuf[9];
+              strcpy(namebuf, raven ? "SMALLIN0" : "AMMNUM0");
+              namebuf[raven ? 7 : 6] += d;
 
               V_DrawNamePatch(fx, fy, FB, namebuf, CR_DEFAULT, VPT_NONE);
            }

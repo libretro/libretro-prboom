@@ -434,6 +434,35 @@ void S_Stop(void)
         S_StopChannel(cnum);
 }
 
+/* Heretic has fewer songs than levels, and plays one again where there is
+ * none of a level's own: episode and map of the song for each.  A wad that
+ * has one is taken at its word. */
+static int S_HereticSong(int episode, int map)
+{
+  static const unsigned char song[6][9] =
+  {
+    { 11, 12, 13, 14, 15, 16, 17, 18, 19 },
+    { 21, 22, 23, 24, 14, 26, 27, 28, 29 },
+    { 11, 32, 33, 16, 13, 12, 15, 19, 26 },
+    { 16, 12, 13, 14, 15, 11, 17, 18, 19 },
+    { 21, 22, 23, 24, 14, 26, 27, 28, 29 },
+    { 32, 33, 16, 11, 12, 13, 14, 15, 16 }
+  };
+  char name[16];
+  int  of;
+
+  if (episode < 1 || episode > 6 || map < 1 || map > 9)
+    return mus_e1m1;
+  of = song[episode - 1][map - 1];
+  if (episode < 6)
+  {
+    snprintf(name, sizeof(name), "MUS_E%dM%d", episode, map);
+    if (W_CheckNumForName(name) >= 0)
+      of = episode * 10 + map;
+  }
+  return mus_e1m1 + (of / 10 - 1) * 9 + of % 10 - 1;
+}
+
 //
 // Per level startup code.
 // Kills playing sounds at start of level,
@@ -477,6 +506,8 @@ void S_Start(void)
   else
     if (gamemode == commercial)
       mnum = mus_runnin + gamemap - 1;
+    else if (heretic)
+      mnum = S_HereticSong(gameepisode, gamemap);
     else
       mnum = mus_e1m1 + (gameepisode-1)*9 + gamemap-1;
 
@@ -964,7 +995,7 @@ void S_ChangeMusic(int musicnum, int looping)
     }
   }
   if (music->lumpnum < 0) {
-    I_Error("S_ChangeMusic: No valid music lump");
+    I_Error("S_ChangeMusic: no music lump %.8s", music->name);
     return;
   }
   music_file_failed = 1;

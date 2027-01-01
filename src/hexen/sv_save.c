@@ -177,6 +177,7 @@ static void AssertSegment(int segType)
 }
 
 #define ASEG_MAP_HEADER 102
+#define ASEG_MAP_SUM    0x4d555347
 #define ASEG_WORLD      103
 #define ASEG_POLYOBJS   104
 #define ASEG_MOBJS      105
@@ -842,6 +843,27 @@ static void SV_SaveMap(void)
   ArchiveMisc();
 
   SV_WriteLong(ASEG_END);
+  /* and which map this was, behind what a build that knows nothing of it
+   * reads; and no more than was written, which is the same each time */
+  SV_WriteLong(ASEG_MAP_SUM);
+  SV_WriteLong((int) P_MapSum(NULL, gameepisode, gamemap));
+  ma_p->size = buffer_p - ma_p->buffer;
+}
+
+/* One of the map as it was before it was changed is of no use. */
+static dbool MapArchiveFits(int map)
+{
+  const map_archive_t *ma = &map_archive[map];
+  int sum[2];
+
+  if (ma->size < sizeof(sum))
+    return TRUE;
+  memcpy(sum, ma->buffer + ma->size - sizeof(sum), sizeof(sum));
+  if (sum[0] != ASEG_MAP_SUM
+      || (uint32_t) sum[1] == P_MapSum(NULL, gameepisode, map))
+    return TRUE;
+  lprintf(LO_WARN, "SV: map %d was changed since it was left: it begins anew\n", map);
+  return FALSE;
 }
 
 static void RemoveAllThinkers(void)
@@ -1015,7 +1037,7 @@ void SV_MapTeleport(int map, int position)
 
   gamemap = map;   /* G_InitNew refreshes gamemapinfo for both paths */
 
-  if (!deathmatch && MapArchiveExists(gamemap))
+  if (!deathmatch && MapArchiveExists(gamemap) && MapArchiveFits(gamemap))
   {
     SV_LoadMap();
     P_MapStart();

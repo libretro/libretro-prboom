@@ -26,6 +26,10 @@ DAMAGED ?= $(shell seq 1 100) 186 202
 BROKEN  ?= $(shell seq 1 100)
 MODS    ?= $(shell seq 1 120)
 CHANGED ?= $(shell seq 1 40)
+DEMOS   ?= $(shell seq 1 60)
+# Hexen, when there is one: its hubs, left and come back to.
+HEXEN   ?=
+HUBS    ?= $(shell seq 1 12)
 RA      := ../..
 CFLAGS  ?= -O1 -g -Wall -W
 CFLAGS  += -I$(RA)/libretro/libretro-common/include
@@ -84,6 +88,18 @@ check-damaged: all
 	   ./random_play_test $(CORE) damaged.m3u $$s 450; \
 	   case $$? in 0|2) ;; *) exit 1;; esac; \
 	done
+	@for g in $(IWAD) $(HEXEN); do for s in $(DEMOS); do echo "damaged demos, seed $$s"; \
+	   python3 damage.py --demo $$g damaged.wad $$s || exit 1; \
+	   printf '%s\n%s\n' $$(realpath $$g) $(CURDIR)/damaged.wad > damaged.m3u; \
+	   RANDOM_PLAY_WATCH=1 ./random_play_test $(CORE) damaged.m3u $$s 1200 || exit 1; \
+	done; done
+	@test -z "$(HEXEN)" || for s in $(HUBS); do rm -f damaged.state; \
+	   for c in "" changed; do echo "a hub $$c, seed $$s"; \
+	   python3 damage.py --hub $(HEXEN) damaged.wad $$s $$c || exit 1; \
+	   printf '%s\n%s\n' $(HEXEN) $(CURDIR)/damaged.wad > damaged.m3u; \
+	   RANDOM_PLAY_OTHER=1 RANDOM_PLAY_STATE=damaged.state \
+	   ./random_play_test $(CORE) damaged.m3u $$s 4000 0 2 1 || exit 1; \
+	done; done
 	@rm -rf damaged.wad damaged.m3u damaged.state changed.state damaged
 
 check-one: all

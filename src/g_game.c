@@ -1206,6 +1206,9 @@ void G_Ticker (void)
   switch (gamestate)
     {
     case GS_LEVEL:
+      /* a demo of the other players is over, and its level with it */
+      if (!players[consoleplayer].mo)
+        break;
       P_Ticker ();
       ST_Ticker ();
       AM_Ticker ();
@@ -1474,7 +1477,8 @@ static dbool   G_CheckSpot(int playernum, mapthing_t *mthing)
   {
      /* first spawn of level, before corpses */
      for (i=0 ; i<playernum ; i++)
-        if (players[i].mo->x == mthing->x * FRACUNIT
+        if (players[i].mo /* one is not in the game */
+              && players[i].mo->x == mthing->x * FRACUNIT
               && players[i].mo->y == mthing->y * FRACUNIT)
            return FALSE;
      return TRUE;
@@ -2755,6 +2759,10 @@ static void G_DoSaveGame (dbool   menu)
   gameaction = ga_nothing; // cph - cancel savegame at top of this function,
     // in case later problems cause a premature exit
 
+  /* asked for by a demo whose map there is not, or that is over */
+  if (gamestate != GS_LEVEL)
+    return;
+
   G_SaveGameName(name,sizeof(name),savegameslot, demoplayback && !menu);
 
   length = G_DoSaveGameToSaveBuffer();
@@ -3198,6 +3206,7 @@ void G_ReloadDefaults(void)
 
   // killough 2/21/98:
   memset(playeringame+1, 0, sizeof(*playeringame)*(MAXPLAYERS-1));
+  playeringame[0] = TRUE;  /* a demo may have been of the others */
 
   consoleplayer = 0;
 
@@ -3795,6 +3804,21 @@ static dbool   CheckForOverrun(const uint8_t *start_p, const uint8_t *current_p,
   return FALSE;
 }
 
+/* The one whose eyes a demo is seen through has to be in it. */
+static dbool DemoPlayerIsIn(void)
+{
+   int i;
+
+   if (consoleplayer >= 0 && consoleplayer < MAXPLAYERS && playeringame[consoleplayer])
+      return TRUE;
+   I_Error("G_ReadDemoHeader: player %d is not in the demo", consoleplayer);
+   consoleplayer = 0;
+   playeringame[0] = TRUE;
+   for (i = 1; i < MAXPLAYERS; i++)
+      playeringame[i] = FALSE;
+   return FALSE;
+}
+
 static const uint8_t* G_ReadDemoHeader(const uint8_t *demo_p, size_t size, dbool   failonerror)
 {
    skill_t skill;
@@ -3852,11 +3876,14 @@ static const uint8_t* G_ReadDemoHeader(const uint8_t *demo_p, size_t size, dbool
          if (i < MAXPLAYERS)
          {
             playeringame[i] = (*demo_p++) != 0;
-            PlayerClass[i]  = *demo_p++ + 1;
+            PlayerClass[i]  = *demo_p < 3 ? *demo_p + 1 : PCLASS_FIGHTER;
+            demo_p++;
          }
          else
             demo_p += 2;
       }
+      if (!DemoPlayerIsIn())
+         return NULL;
 
       if (playeringame[1])
       {
@@ -4102,16 +4129,8 @@ static const uint8_t* G_ReadDemoHeader(const uint8_t *demo_p, size_t size, dbool
       demo_p += MIN_MAXPLAYERS - MAXPLAYERS;
    }
 
-   /* the one whose eyes it is seen through has to be in it */
-   if (consoleplayer < 0 || consoleplayer >= MAXPLAYERS || !playeringame[consoleplayer])
-   {
-      I_Error("G_ReadDemoHeader: player %d is not in the demo", consoleplayer);
-      consoleplayer = 0;
-      playeringame[0] = TRUE;
-      for (i = 1; i < MAXPLAYERS; i++)
-         playeringame[i] = FALSE;
+   if (!DemoPlayerIsIn())
       return NULL;
-   }
 
    if (playeringame[1])
    {

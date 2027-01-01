@@ -2544,8 +2544,8 @@ static int P_GroupLines (void)
       // set the degenmobj_t to the middle of the bounding box
       if (comp[comp_sound])
       {
-         sector->soundorg.x = (bbox[BOXRIGHT]+bbox[BOXLEFT])/2;
-         sector->soundorg.y = (bbox[BOXTOP]+bbox[BOXBOTTOM])/2;
+         sector->soundorg.x = WRAP_ADD(bbox[BOXRIGHT], bbox[BOXLEFT])/2;
+         sector->soundorg.y = WRAP_ADD(bbox[BOXTOP], bbox[BOXBOTTOM])/2;
       }
       else
       {

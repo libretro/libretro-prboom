@@ -4,6 +4,8 @@
 damage.py in.wad out.wad seed map
 damage.py in.wad out.wad seed
 damage.py --mod out.wad seed
+damage.py --hub hexen.wad out.wad seed [changed]
+damage.py --demo in.wad out.wad seed
 
 With a map named, writes it alone to out.wad with a few of its lumps damaged:
 cut short, with numbers at their extremes, with records copied, swapped or
@@ -11,7 +13,10 @@ gone, with bytes of nothing, or with a lump missing. With none, writes the
 whole of in.wad: cut short, with its directory damaged, or with lumps of it
 that are, those that the core reads most of all. --mod writes a mod of the
 kind ZDoom plays, a room and all the texts that come with one, and damages the
-texts: words gone, twice or elsewhere, numbers there is no room for.
+texts: words gone, twice or elsewhere, numbers there is no room for. --hub has two of
+Hexen's maps with many a line that leads to the other one, and "changed" has
+one of them with more lines, sides or sectors than that. --demo has the game's
+demos, damaged.
 The core is to refuse it, or to play it, and never to crash, hang or read what
 is not there.
 """
@@ -200,7 +205,63 @@ def damaged_mod(r):
     return make_mods.wad(b"PWAD", lumps)
 
 
+def hub(path, r, changed):
+    lumps = []
+    second = 2 + r.randrange(4)
+    for number, other in ((1, second), (second, 1)):
+        level = read_map(path, b"MAP%02d" % number)
+        lines = [l for l in level if l[0] == b"LINEDEFS"][0][1]
+        for at in range(0, len(lines), 16):
+            flags, = struct.unpack_from("<H", lines, at + 4)
+            back, = struct.unpack_from("<H", lines, at + 14)
+            if back != 0xFFFF and not lines[at + 6] and r.random() < 0.3:
+                # again and again, by who walks over it, Teleport_NewMap
+                struct.pack_into("<H", lines, at + 4, flags & ~0x1C00 | 0x200)
+                lines[at + 6:at + 12] = bytes((74, other, 0, 0, 0, 0))
+        lumps.append(level)
+    if changed:
+        name, size = r.choice(((b"LINEDEFS", 16), (b"SIDEDEFS", 30), (b"SECTORS", 26)))
+        b = [l for l in r.choice(lumps) if l[0] == name][0][1]
+        b += b[-size:] * r.randrange(1, 50)
+    return [l for level in lumps for l in level]
+
+
+def demos(path, r):
+    with open(path, "rb") as f:
+        wad = f.read()
+    count, at = struct.unpack_from("<ii", wad, 4)
+    lumps = []
+    for i in range(count):
+        pos, size, name = struct.unpack_from("<ii8s", wad, at + 16 * i)
+        if name[:4] == b"DEMO" and size > 20:
+            b = bytearray(wad[pos:pos + size])
+            # who is in it and what is played, as often as not what there is
+            # not; and a save, a load or a pause among what was pressed
+            for _ in range(r.randrange(4)):
+                b[r.randrange(13)] = r.choice((0, 1, 1, 2, 3, 4, 7, 99, 128, 255))
+            way = r.randrange(5)
+            if way == 0:    # a deathmatch, by all but the first
+                b[4], b[8:13] = 1, bytes((1, 0, 1, 1, r.randrange(2)))
+            elif way == 1:  # saved on a map there is none of
+                b[3], b[16 + 4 * r.randrange(20)] = 99, 130
+            elif way == 2:  # soon over, for the next one to be seen
+                del b[13 + 4 * 30:]
+                size = len(b)
+            for _ in range(r.randrange(6)):
+                b[13 + r.randrange(min(size - 13, r.choice((40, 400, size))))] = r.choice((129, 130, 131, 134, r.randrange(256)))
+            if r.random() < 0.2:
+                del b[r.randrange(size):]
+            lumps.append((name.rstrip(b"\0"), b))
+    return lumps
+
+
 def main():
+    if sys.argv[1] in ("--hub", "--demo"):
+        r = random.Random(int(sys.argv[4]))
+        lumps = demos(sys.argv[2], r) if sys.argv[1] == "--demo" else hub(sys.argv[2], r, len(sys.argv) > 5)
+        with open(sys.argv[3], "wb") as f:
+            f.write(make_mods.wad(b"PWAD", lumps))
+        return
     if sys.argv[1] == "--mod":
         with open(sys.argv[2], "wb") as f:
             f.write(damaged_mod(random.Random(int(sys.argv[3]))))

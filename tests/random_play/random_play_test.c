@@ -14,6 +14,8 @@
  * RANDOM_PLAY_NEXT is another game to load in the first one's place, and the
  * other way about, each 1500 frames.
  *
+ * RANDOM_PLAY_WATCH leaves the pad alone: the demos play.
+ *
  * hardy is 1 for a player that nothing hurts.
  *
  * random_play_test core.so content seed [frames] [episode] [skill] [hardy]
@@ -33,7 +35,7 @@
 #define TOO_LONG 60 /* seconds for one frame, under a sanitizer */
 #define PRESSED(id) (1u << RETRO_DEVICE_ID_JOYPAD_##id)
 
-static int inventory, meddle, told, quit;
+static int inventory, meddle, told, quit, watch;
 static unsigned began;                 /* the frame this session did */
 static unsigned frame_no, held, episode, skill = 2;
 static int stick[4], hardy;
@@ -154,6 +156,7 @@ int main(int argc, char **argv)
    random_seed = (unsigned)strtoul(argv[3], NULL, 0);
    meddle = getenv("RANDOM_PLAY_MEDDLE") != NULL;
    inventory = getenv("RANDOM_PLAY_INVENTORY") != NULL;
+   watch     = getenv("RANDOM_PLAY_WATCH") != NULL;
    if (argc > 4) frames  = (unsigned)strtoul(argv[4], NULL, 0);
    if (argc > 5) episode = (unsigned)strtoul(argv[5], NULL, 0);
    if (argc > 6) skill   = (unsigned)strtoul(argv[6], NULL, 0);
@@ -227,7 +230,9 @@ int main(int argc, char **argv)
       }
       if (frame_no - began == PLAYS_AT)
          retro_set_controller_port_device(0, RETRO_DEVICE_SUBCLASS(RETRO_DEVICE_ANALOG, 2));
-      if (frame_no - began < PLAYS_AT)
+      if (watch)
+         held = 0;
+      else if (frame_no - began < PLAYS_AT)
          menu(frame_no - began);
       else if (meddle && RANDOM_IN_MENU(frame_no))
          random_menu(frame_no, &held, stick);

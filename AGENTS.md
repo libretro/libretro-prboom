@@ -666,8 +666,9 @@ load a game need an IWAD: `IWAD=<path to freedoom1.wad>`.
   on Heretic, Hexen and the mods after work on play, which CI cannot. It
   also goes through the menus, changes options, quits and loads again
   (`RANDOM_PLAY_MEDDLE`), and goes from one game to another (`NEXT=`).
-  `check-damaged` plays maps, games and mods that `damage.py` broke by a
-  seed: they are refused or played, and never crash or hang. `I_Error`
+  `check-damaged` plays maps, games, mods and demos that `damage.py` broke by
+  a seed: they are refused or played, and never crash or hang. `HEXEN=` adds
+  that game's demos, and its hubs left and come back to. `I_Error`
   comes back, so what follows it has to leave, or go on with something
   that holds; and what reads a text ends where the text does.
 - `run_state` - Always Run: gamepad and keyboard moving alike, the toggle

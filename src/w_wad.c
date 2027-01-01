@@ -714,8 +714,11 @@ static void W_DropShortLumps(const char *name, int least)
     }
 }
 
+unsigned w_inits;
+
 void W_Init(void)
 {
+  w_inits++;
   // CPhipps - start with nothing
 
   numlumps = 0; lumpinfo = NULL;

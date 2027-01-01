@@ -3,7 +3,9 @@
  * and what comes after it, and a savegame loaded into another moment of play
  * now and then. What it plays is told by a seed, and is the same each time.
  * RANDOM_PLAY_STATE names a file: a state in it, as another process left it,
- * is loaded first, and it is written at the end. RANDOM_PLAY_INVENTORY has the
+ * is loaded first, and it is written at the end. With RANDOM_PLAY_OTHER that
+ * may be one of the map as it was before it was changed, which is declined, or
+ * loaded when nothing of it is different. RANDOM_PLAY_INVENTORY has the
  * shoulder buttons pressed as well.
  *
  * RANDOM_PLAY_MEDDLE has more to it than play: the game's menus gone through
@@ -245,7 +247,11 @@ int main(int argc, char **argv)
          state      = calloc(1, state_size);
          state_size = state ? fread(state, 1, state_size, f) : 0;
          fclose(f);
-         if (!state_size || !retro_unserialize(state, state_size))
+         if (state_size && retro_unserialize(state, state_size))
+            ;
+         else if (getenv("RANDOM_PLAY_OTHER"))
+            state_size = 0;
+         else
          {
             fprintf(stderr, "FAIL: the state in %s did not load\n", kept);
             return 1;

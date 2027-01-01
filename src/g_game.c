@@ -2063,6 +2063,7 @@ extern dbool   setsizeneeded;
 //CPhipps - savename variable redundant
 
 #define SAVE_TABLES_MARK '\001'
+#define SAVE_MAP_MARK    '\002'        /* and what the map was: P_MapSum */
 
 /* killough 12/98:
  * This function returns a signature for the current wad.
@@ -2089,12 +2090,13 @@ static uint64_t G_UpdateSignature(uint64_t s, const char *name)
 static uint64_t G_Signature(void)
 {
   static uint64_t s = 0;
-  static dbool   computed = FALSE;
+  static unsigned computed;
   char name[9];
   int episode, map;
 
-  if (!computed) {
-   computed = TRUE;
+  if (computed != w_inits) {
+   computed = w_inits;
+   s = 0;
    if (gamemode == commercial)
     for (map = haswolflevels ? 32 : 30; map; map--)
       sprintf(name, "map%02u", (unsigned)(map & 0xff)), s = G_UpdateSignature(s, name);
@@ -2198,6 +2200,28 @@ static const size_t num_version_headers = sizeof(version_headers) / sizeof(versi
 //
 void G_SetLoadMapName(const char *mn);
 
+/* Whether the map that the savegame is of is still what it was: save_p is at
+ * the names of the wads, and the map is named behind them.  One that was
+ * changed has other lines and sectors than there are numbers for.  A savegame
+ * from before there was a sum does not say. */
+static dbool G_SavedMapIsHere(void)
+{
+  const char       *was  = strrchr((const char*)save_p, SAVE_MAP_MARK);
+  const uint8_t    *then = save_p + strlen((const char*)save_p) + 1;
+  const mapentry_t *info;
+  char              name[9];
+
+  if (!was)
+    return TRUE;
+  /* the level of compatibility, the skill, the episode, the map, its name */
+  memcpy(name, then + 4, 8);
+  name[8] = 0;
+  info = name[0] ? G_LookupMapinfoByName(name) : NULL;
+  if (!info)
+    info = G_LookupMapinfo(then[2], then[3]);
+  return strtoul(was + 1, NULL, 16) == P_MapSum(info ? info->mapname : NULL, then[2], then[3]);
+}
+
 static int G_DoLoadGameFromSaveBuffer(int length)
 {
   int isok;
@@ -2278,6 +2302,8 @@ static int G_DoLoadGameFromSaveBuffer(int length)
     const char    *was = strrchr((const char*)save_p, SAVE_TABLES_MARK);
     P_SetOtherTables(is && (!was || strtoul(was + 1, NULL, 16) != is));
   }
+  if (!G_SavedMapIsHere())
+    return -5;
   save_p += strlen((const char*)save_p)+1;
 
   compatibility_level = (savegame_compatibility >= prboom_4_compatibility) ? *save_p : savegame_compatibility;
@@ -2334,6 +2360,8 @@ static int G_DoLoadGameFromSaveBuffer(int length)
   p_loading_state = TRUE;
   G_InitNew (gameskill, gameepisode, gamemap);
   p_loading_state = FALSE;
+  if (level_setup_failed)       /* and there is the title, and no level */
+    return -4;
 
   /* get the times - killough 11/98: save entire word */
   memcpy(&leveltime, save_p, sizeof leveltime);
@@ -2443,6 +2471,9 @@ void G_DoLoadGame(void)
   if (err == -2) {
     G_LoadGameErr("Unrecognised savegame version!\nAre you sure? (y/n) ");
   }
+
+  if (err == -5 && !demoplayback)
+    M_StartMessage("The map is not as it was when\nthis game was saved.\n\npress a key.", NULL, FALSE);
 
   if (err == -3) {
     char *msg;
@@ -2626,7 +2657,9 @@ static int G_DoSaveGameToSaveBuffer(void) {
     {
       int first_state, first_type;
       const uint32_t is = U_DecorateTables(&first_state, &first_type);
-      CheckSaveGame(16);
+      CheckSaveGame(32);
+      save_p += sprintf((char*)save_p, "%c%08x", SAVE_MAP_MARK,
+          (unsigned)P_MapSum(gamemapinfo ? gamemapinfo->mapname : NULL, gameepisode, gamemap));
       if (is)
         save_p += sprintf((char*)save_p, "%c%08x", SAVE_TABLES_MARK, (unsigned)is);
     }

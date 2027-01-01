@@ -128,6 +128,7 @@ extern wadfile_info_t *wadfiles;
 extern size_t numwadfiles; // CPhipps - size of the wadfiles array
 
 void W_Init(void); // CPhipps - uses the above array
+extern unsigned w_inits;        /* how often: what is found out of the wads is so of these */
 
 /* Swap a lump's backing bytes for a caller-owned buffer (e.g. a decoded
  * PNG).  Must run before the lump is first cached; the buffer must stay

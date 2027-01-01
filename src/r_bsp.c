@@ -809,8 +809,8 @@ void R_RenderBSPNode(int bspnum)
             side = (viewy <= bsp->y) ? (ndx < 0) : (ndx > 0);
          else
          {
-            fixed_t dx = viewx - bsp->x;
-            fixed_t dy = viewy - bsp->y;
+            fixed_t dx = WRAP_SUB(viewx, bsp->x);
+            fixed_t dy = WRAP_SUB(viewy, bsp->y);
 
             /* quick sign-bit decision */
             if ((ndy ^ ndx ^ dx ^ dy) < 0)

@@ -25,6 +25,7 @@ NEXT    ?= $(IWAD)
 DAMAGED ?= $(shell seq 1 100) 186 202
 BROKEN  ?= $(shell seq 1 100)
 MODS    ?= $(shell seq 1 120)
+CHANGED ?= $(shell seq 1 40)
 RA      := ../..
 CFLAGS  ?= -O1 -g -Wall -W
 CFLAGS  += -I$(RA)/libretro/libretro-common/include
@@ -63,6 +64,15 @@ check-damaged: all
 	   printf '%s\n%s\n' $(abspath $(IWAD)) $(CURDIR)/damaged.wad > damaged.m3u; \
 	   ./random_play_test $(CORE) damaged.m3u $$s 500 $$e || exit 1; \
 	done
+	@rm -f damaged.state; RANDOM_PLAY_STATE=damaged.state \
+	   ./random_play_test $(CORE) $(IWAD) 1 700 || exit 1
+	@for s in $(CHANGED); do echo "a state into the map as changed, seed $$s"; \
+	   python3 damage.py $(IWAD) damaged.wad $$s E1M1 || exit 1; \
+	   printf '%s\n%s\n' $(abspath $(IWAD)) $(CURDIR)/damaged.wad > damaged.m3u; \
+	   cp damaged.state changed.state; \
+	   RANDOM_PLAY_OTHER=1 RANDOM_PLAY_STATE=changed.state \
+	   ./random_play_test $(CORE) damaged.m3u $$s 800 || exit 1; \
+	done
 	@for s in $(BROKEN); do echo "damaged game, seed $$s"; \
 	   python3 damage.py $(IWAD) damaged.wad $$s || exit 1; \
 	   ./random_play_test $(CORE) damaged.wad $$s 500; \
@@ -74,7 +84,7 @@ check-damaged: all
 	   ./random_play_test $(CORE) damaged.m3u $$s 450; \
 	   case $$? in 0|2) ;; *) exit 1;; esac; \
 	done
-	@rm -rf damaged.wad damaged.m3u damaged
+	@rm -rf damaged.wad damaged.m3u damaged.state changed.state damaged
 
 check-one: all
 	@rm -f random_play.state; for s in $(SEEDS); do \
@@ -84,7 +94,7 @@ check-one: all
 	done
 
 clean:
-	rm -f random_play_test random_play.state damaged.wad damaged.m3u
+	rm -f random_play_test random_play.state damaged.wad damaged.m3u damaged.state changed.state
 	rm -rf freedoom1 damaged
 
 .PHONY: all check check-damaged check-one clean

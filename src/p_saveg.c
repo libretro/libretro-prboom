@@ -310,6 +310,12 @@ void P_ArchiveWorld (void)
 
 
 
+/* the wads may have had other textures then */
+static short P_TextureIn(short num)
+{
+  return num < 0 || num >= numtextures ? NO_TEXTURE : num;
+}
+
 //
 // P_UnArchiveWorld
 //
@@ -365,9 +371,9 @@ void P_UnArchiveWorld (void)
       memcpy(&si->rowoffset, get, sizeof si->rowoffset);
       get = (void *)((char *) get + sizeof si->rowoffset);
 
-            si->toptexture = *get++;
-            si->bottomtexture = *get++;
-            si->midtexture = *get++;
+            si->toptexture = P_TextureIn(*get++);
+            si->bottomtexture = P_TextureIn(*get++);
+            si->midtexture = P_TextureIn(*get++);
           }
     }
   save_p = (uint8_t*) get;

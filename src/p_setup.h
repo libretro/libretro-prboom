@@ -38,6 +38,7 @@
 
 extern dbool level_setup_failed;   /* there is no such map, or it cannot be made */
 void P_SetupLevel(int episode, int map, int playermask, skill_t skill);
+uint32_t P_MapSum(const char *named, int episode, int map);
 void P_Init(void);               /* Called by startup code. */
 size_t P_LargestMap(size_t thing, size_t line, size_t sector);
 void P_Deinit(void);

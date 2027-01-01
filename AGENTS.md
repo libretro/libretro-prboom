@@ -572,6 +572,10 @@ ever edited in this core.
   before it is filled), nothing a load works out again, nothing left by
   the game before (`D_DoomDeinit`), no counter that
   only this process has had, and the rest of the buffer cleared.
+- **A savegame is of one map.** `P_MapSum` of the map's lines, sides,
+  sectors and scripts is in it, and one of the map as it was before it was
+  changed is declined before anything of the game is: its numbers are of
+  lines and sectors that are others now.
 - **What a ZDoom map adds comes last in a savegame** (`P_ArchiveZDoom`):
   the scripts that run and every variable and array of theirs
   (`Z_ACSArchive`), things' ids, specials and DECORATE variables, the

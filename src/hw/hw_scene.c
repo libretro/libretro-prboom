@@ -708,6 +708,20 @@ static int gap_join(const weld_t *w, const edge_t *ed, unsigned emask,
    return rn;
 }
 
+/* A leaf with the lines of a polyobject is where that was drawn, out of sight,
+ * and they have been taken from it to where it starts. */
+static int sub_of_polyobj(int num)
+{
+   const seg_t *first = segs + subsectors[num].firstline;
+   int i, k;
+   for (i = 0; i < po_NumPolyobjs; i++)
+      for (k = 0; k < polyobjs[i].numsegs; k++)
+         if (polyobjs[i].segs[k] >= first
+               && polyobjs[i].segs[k] < first + subsectors[num].numlines)
+            return 1;
+   return 0;
+}
+
 /* The mesh, checked and closed.  Every edge of every ring must be
  * answered by the same edge of a neighbour, run the other way, or lie
  * along a one-sided wall.
@@ -1345,7 +1359,8 @@ static int sub_close(weld_t *w, const int *vid, const int *fr,
                continue;
             }
          }
-         hw_mesh_open++;
+         if (!sub_of_polyobj(osub[i]))
+            hw_mesh_open++;
       }
 
    free(ed); free(ewall); free(sd); free(adj); free(adj_first);

@@ -1435,13 +1435,13 @@ dbool P_TryMove(mobj_t* thing,fixed_t x,fixed_t y,
       // killough 7/26/98: reformatted slightly
       // killough 8/1/98: Possibly allow escape if otherwise stuck
 
-      if (tmceilingz - tmfloorz < thing->height ||     // doesn't fit
+      if (WRAP_SUB(tmceilingz, tmfloorz) < thing->height ||     // doesn't fit
     // mobj must lower to fit
     (floatok = TRUE, !(thing->flags & MF_TELEPORT) &&
-     tmceilingz - thing->z < thing->height) ||
+     WRAP_SUB(tmceilingz, thing->z) < thing->height) ||
     // too big a step up
     (!(thing->flags & MF_TELEPORT) &&
-     tmfloorz - thing->z > STEPSIZE))
+     WRAP_SUB(tmfloorz, thing->z) > STEPSIZE))
         {
           dbool unstuck = tmunstuck
             && !(ceilingline && untouched(ceilingline))
@@ -2174,14 +2174,14 @@ dbool PTR_AimTraverse (intercept_t* in)
 
     if (li->frontsector->floorheight != li->backsector->floorheight)
       {
-      slope = FixedDiv (openbottom - shootz , dist);
+      slope = FixedDiv (WRAP_SUB(openbottom, shootz) , dist);
       if (slope > bottomslope)
         bottomslope = slope;
       }
 
     if (li->frontsector->ceilingheight != li->backsector->ceilingheight)
       {
-      slope = FixedDiv (opentop - shootz , dist);
+      slope = FixedDiv (WRAP_SUB(opentop, shootz) , dist);
       if (slope < topslope)
         topslope = slope;
       }
@@ -2267,9 +2267,9 @@ dbool PTR_ShootTraverse (intercept_t* in)
          // killough 11/98: simplify
 
          if ((li->frontsector->floorheight==li->backsector->floorheight ||
-                  (slope = FixedDiv(openbottom - shootz , dist)) <= aimslope) &&
+                  (slope = FixedDiv(WRAP_SUB(openbottom, shootz) , dist)) <= aimslope) &&
                (li->frontsector->ceilingheight==li->backsector->ceilingheight ||
-                (slope = FixedDiv (opentop - shootz , dist)) >= aimslope))
+                (slope = FixedDiv (WRAP_SUB(opentop, shootz) , dist)) >= aimslope))
             return TRUE;      // shot continues
       }
 

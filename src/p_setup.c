@@ -50,6 +50,7 @@
 #include "m_argv.h"
 #include "g_game.h"
 #include "w_wad.h"
+#include <encodings/crc32.h>
 #include "r_main.h"
 #include "r_things.h"
 #include "r_sky.h"
@@ -3329,6 +3330,82 @@ static const mapthing_t *P_AnyPlayerStart(int player)
    return NULL;
 }
 
+/* `named` is what MAPINFO or UMAPINFO has as the map's lump, or NULL. */
+static void P_MapLumpNames(const char *named, int episode, int map,
+                           char lumpname[9], char gl_lumpname[9])
+{
+   int mi_epi = -1, mi_map = -1;
+   int mi_named    = named && named[0];
+   int mi_standard = mi_named && G_ValidateMapName(named, &mi_epi, &mi_map);
+
+   /* Load straight from the MAPINFO lump name when it is either a
+    * non-standard name the MAPnn/ExMy derivation cannot express (e.g.
+    * ZDCMP2), or a standard name whose map number is not launchable by
+    * the numeric path (MAP00 -- which G_InitNew clamps up to map 1, so
+    * the derivation below would wrongly pick MAP01). */
+   if (mi_named && (!mi_standard || mi_map < 1))
+   {
+      /* Such maps may be UDMF carrying nodes inline (ZNODES), so no
+       * separate GL_ lump applies; point gl_lumpname at a name that
+       * cannot resolve. */
+      strncpy(lumpname, named, 8);
+      lumpname[8] = 0;
+      snprintf(gl_lumpname, 9, "GL_%.5s", lumpname);
+   }
+   else if (gamemode == commercial)
+   {
+      snprintf(lumpname, 9, "map%02d", map);        // killough 1/24/98: simplify
+      snprintf(gl_lumpname, 9, "gl_map%02d", map);  // figgi
+   }
+   else
+   {
+      snprintf(lumpname, 9, "E%dM%d", episode, map);   // killough 1/24/98: simplify
+      snprintf(gl_lumpname, 9, "GL_E%iM%i", episode, map); // figgi
+   }
+}
+
+/* A sum of what a savegame of a map goes by: its lines, sides, sectors and
+ * scripts, and the things when they have polyobjects among them.  The nodes
+ * may be built anew.  0 when there is no such map. */
+uint32_t P_MapSum(const char *named, int episode, int map)
+{
+   static const char *const part[] = { "LINEDEFS", "SIDEDEFS", "VERTEXES",
+      "SECTORS", "BEHAVIOR", "TEXTMAP", "THINGS" };
+   static char     last_name[9];
+   static unsigned last_inits;
+   static uint32_t last_sum;
+   char     lumpname[9], gl_lumpname[9];
+   uint32_t sum = 0;
+   int      i, k, end, lump, parts = 6;
+
+   P_MapLumpNames(named, episode, map, lumpname, gl_lumpname);
+   if (last_inits == w_inits && !strcasecmp(last_name, lumpname))
+      return last_sum;
+   lump = P_FindMapMarker(lumpname);
+   if (lump < 0)
+      return 0;
+   end = lump + 1;
+   if (P_LevelIsUDMF(lump))
+      while (end < numlumps && strncasecmp(lumpinfo[end].name, "ENDMAP", 8))
+         end++;
+   else
+      end = MIN(numlumps, lump + ML_BLOCKMAP + 2);
+   for (i = lump + 1; i < end; i++)
+      if (!strncasecmp(lumpinfo[i].name, "BEHAVIOR", 8))
+         parts = 7;
+   for (i = lump + 1; i < end; i++)
+      for (k = 0; k < parts; k++)
+         if (!strncasecmp(lumpinfo[i].name, part[k], 8) && W_LumpLength(i))
+         {
+            sum = encoding_crc32(sum, (const uint8_t *)W_CacheLumpBytes(i),
+                  W_LumpLength(i));
+            W_UnlockLumpBytes(i);
+         }
+   strcpy(last_name, lumpname);
+   last_inits = w_inits;
+   return last_sum = sum ? sum : 1;
+}
+
 void P_SetupLevel(int episode, int map, int playermask, skill_t skill)
 {
    int   i;
@@ -3391,41 +3468,19 @@ void P_SetupLevel(int episode, int map, int playermask, skill_t skill)
    //    W_Reload ();     killough 1/31/98: W_Reload obsolete
 
    // find map name
-   {
-      int mi_epi = -1, mi_map = -1;
-      int mi_named = gamemapinfo && gamemapinfo->mapname && gamemapinfo->mapname[0];
-      int mi_standard = mi_named &&
-         G_ValidateMapName(gamemapinfo->mapname, &mi_epi, &mi_map);
-      /* Load straight from the MAPINFO lump name when it is either a
-       * non-standard name the MAPnn/ExMy derivation cannot express (e.g.
-       * ZDCMP2), or a standard name whose map number is not launchable by
-       * the numeric path (MAP00 -- which G_InitNew clamps up to map 1, so
-       * the derivation below would wrongly pick MAP01). */
-      if (mi_named && (!mi_standard || mi_map < 1))
-      {
-         /* Such maps may be UDMF carrying nodes inline (ZNODES), so no
-          * separate GL_ lump applies; point gl_lumpname at a name that
-          * cannot resolve. */
-         strncpy(lumpname, gamemapinfo->mapname, 8);
-         lumpname[8] = 0;
-         snprintf(gl_lumpname, sizeof(gl_lumpname), "GL_%.5s", lumpname);
-      }
-      else if (gamemode == commercial)
-      {
-         snprintf(lumpname, sizeof(lumpname), "map%02d", map);           // killough 1/24/98: simplify
-         snprintf(gl_lumpname, sizeof(gl_lumpname), "gl_map%02d", map);    // figgi
-      }
-      else
-      {
-         snprintf(lumpname, sizeof(lumpname), "E%dM%d", episode, map);   // killough 1/24/98: simplify
-         snprintf(gl_lumpname, sizeof(gl_lumpname), "GL_E%iM%i", episode, map); // figgi
-      }
-   }
+   P_MapLumpNames(gamemapinfo ? gamemapinfo->mapname : NULL, episode, map,
+                  lumpname, gl_lumpname);
 
    lumpnum = P_FindMapMarker(lumpname);
    gl_lumpnum = W_CheckNumForName(gl_lumpname); // figgi
 
    leveltime = 0; totallive = 0;
+
+#ifndef MEMORY_LOW
+   /* a state may be asked for at any time of play, and has it */
+   if (lumpnum >= 0)
+      P_MapSum(gamemapinfo ? gamemapinfo->mapname : NULL, episode, map);
+#endif
 
    if (lumpnum < 0)
    {

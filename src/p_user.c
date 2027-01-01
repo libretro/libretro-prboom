@@ -293,7 +293,7 @@ void P_SetPitch(player_t *player)
         }
         else
         {
-          mo->pitch += (mlooky << 16);
+          mo->pitch += mlooky * (1 << 16);
           P_CheckPitch(&mo->pitch);
           mlooky = 0;
         }

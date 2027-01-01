@@ -3930,8 +3930,8 @@ void U_RegisterDecorateThings(void)
       info->painchance   = (a->painchance >= 0) ? a->painchance : 0;
       info->mass         = (a->mass   >= 0)     ? a->mass       : 100;
       info->reactiontime = 8;
-      info->radius       = (a->radius >= 0 ? a->radius : 20) * FRACUNIT;
-      info->height       = (a->height >= 0 ? a->height : 56) * FRACUNIT;
+      info->radius       = MIN(a->radius >= 0 ? a->radius : 20, 32767) * FRACUNIT;
+      info->height       = MIN(a->height >= 0 ? a->height : 56, 32767) * FRACUNIT;
 
       info->flags |= MF_SHOOTABLE;          /* can be hurt; deliberately NOT MF_SOLID */
       if (!a->m_nocountkill)
@@ -4056,8 +4056,8 @@ static void register_one_monster_repl(decorate_actor_t *a, int *sp_next,
   info->actorname = a->name;
 
   /* property overrides the header captured (others stay at stock values) */
-  if (a->radius >= 0) info->radius = a->radius * FRACUNIT;
-  if (a->height >= 0) info->height = a->height * FRACUNIT;
+  if (a->radius >= 0) info->radius = MIN(a->radius, 32767) * FRACUNIT;
+  if (a->height >= 0) info->height = MIN(a->height, 32767) * FRACUNIT;
 
   /* sound overrides: the clone inherited the stock monster's sounds, but the
    * replacement defines its own (SeeSound "impse/see" etc.).  Resolve each
@@ -4334,8 +4334,8 @@ static int register_spawnonly_actor(decorate_actor_t *a, int *st_cursor,
   info->spawnhealth = 1000;
   info->mass        = 100;
   info->damage      = a->damage;
-  info->radius      = (a->radius >= 0 ? a->radius : 20) * FRACUNIT;
-  info->height      = (a->height >= 0 ? a->height : 16) * FRACUNIT;
+  info->radius      = MIN(a->radius >= 0 ? a->radius : 20, 32767) * FRACUNIT;
+  info->height      = MIN(a->height >= 0 ? a->height : 16, 32767) * FRACUNIT;
   info->seestate = info->painstate = info->meleestate =
     info->missilestate = info->deathstate = info->xdeathstate =
     info->raisestate = 0;

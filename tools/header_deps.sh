@@ -18,4 +18,12 @@ for f in src/p_enemy.c libretro/libretro-common/formats/png/rpng.c; do
    built Makefile $f "$@" || fail "the Makefile changed and $f is not compiled"
 done
 built src/hw/hw_local.h src/p_enemy.c "$@" && fail "hw_local.h compiles what does not include it"
-echo "headers: every object goes with its own"
+# devkitPro installs an implicit rule that writes /path/to/object.d.
+sdk=$(mktemp -d) || exit 1
+trap 'rm -rf "$sdk"' EXIT
+mkdir "$sdk/libnx" || exit 1
+printf '%%.o: %%.c\n\t$(CC) -MMD -MF /$*.d -c $<\n' > "$sdk/libnx/switch_rules"
+$MAKE -Bn platform=libnx DEVKITPRO="$sdk" all > "$sdk/build" || exit 1
+grep -q 'rrar_archive.c$' "$sdk/build" || fail "missing Switch archive build"
+grep -Eq ' -M(MD|D|F|P)( |$)' "$sdk/build" && fail "Switch writes dependency files"
+echo "headers: rebuilds without compiler dependency files"

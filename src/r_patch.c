@@ -134,6 +134,15 @@ int R_NumPatchHeight(int lump)
   return height;
 }
 
+//---------------------------------------------------------------------------
+int R_NumPatchLeftOffset(int lump)
+{
+  const rpatch_t *patch = R_CachePatchNum(lump);
+  int leftoffset = patch->leftoffset;
+  R_UnlockPatchNum(lump);
+  return leftoffset;
+}
+
 /* A picture's columns are found by offsets in it and end with a byte of
  * 255, and nothing else says where they stop: in one that was cut off, or is
  * no picture, all that reads them would go on past the lump.  Such a one is

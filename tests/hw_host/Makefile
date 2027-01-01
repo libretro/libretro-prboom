@@ -496,6 +496,12 @@ check: all
 	         || { cat check.log; echo "FAILED: $$r does not keep $$m in the store"; exit 1; }; \
 	   done; \
 	done; \
+	for w in 1 2 3; do \
+	   rm -rf check_slab; mkdir check_slab; echo "filter_wall $$w" > check_slab/prboom.cfg; \
+	   ./hw_host $(CORE) check_slab.m3u frames=482 dump=$(SLAB_DUMP) out=check_bsw $(SAME) press=$(SLAB_PRESS) \
+	      prboom-renderer=software >/dev/null 2>check.log \
+	      || { cat check.log; echo "FAILED: a 3D floor, walls smoothed"; exit 1; }; \
+	done; rm -rf check_slab; \
 	./hw_host mkblack=check_black.wad; \
 	printf '%s\n%s\n' "$(abspath $(IWAD))" check_black.wad > check_black.m3u; \
 	echo "usegamma 2" > check_black.prboom.cfg; \

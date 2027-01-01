@@ -666,9 +666,9 @@ void R_RenderThickSides(drawseg_t *ds)
          int     tc;
 
          tt = ((int64_t) centeryfrac) -
-              ((int64_t) FixedMul(top - viewz, spryscale));
+              ((int64_t) FixedMul(WRAP_SUB(top, viewz), spryscale));
          tb = ((int64_t) centeryfrac) -
-              ((int64_t) FixedMul(bot - viewz, spryscale));
+              ((int64_t) FixedMul(WRAP_SUB(bot, viewz), spryscale));
          yl = (int)(tt >> FRACBITS);
          yh = (int)(tb >> FRACBITS);
 
@@ -687,18 +687,27 @@ void R_RenderThickSides(drawseg_t *ds)
          angle = ((ds->rw_centerangle + xtoviewangle[x]) >> ANGLETOFINESHIFT)
                & (FINEANGLES/2 - 1);
          texu  = WRAP_SUB(ds->rw_offset, FixedMul(finetangent[angle], ds->rw_distance));
+         /* as in R_RenderSegLoop */
+         if (drawvars.filterwall == RDRAW_FILTER_LINEAR)
+            texu = WRAP_SUB(texu, FRACUNIT>>1);
          tc    = texu >> FRACBITS;
 
          dcvars.x         = x;
+         dcvars.texu      = texu;
          dcvars.yl        = yl;
          dcvars.yh        = yh;
          dcvars.iscale    = 0xffffffffu / (unsigned) spryscale;
-         dcvars.texturemid = top - viewz + (cs ? cs->rowoffset : 0);
+         dcvars.texturemid = WRAP_ADD(WRAP_SUB(top, viewz), cs ? cs->rowoffset : 0);
          dcvars.texheight = texheight;
          dcvars.z         = spryscale;
          dcvars.colormap     = R_ColourMap(light, spryscale);
          dcvars.nextcolormap = R_ColourMap(light + 1, spryscale);
          dcvars.source    = R_GetTextureColumn(patch, tc);
+         if (drawvars.filterwall != RDRAW_FILTER_POINT)
+         {
+            dcvars.prevsource = R_GetTextureColumn(patch, tc-1);
+            dcvars.nextsource = R_GetTextureColumn(patch, tc+1);
+         }
          colfunc(&dcvars);
       }
 

@@ -3823,6 +3823,8 @@ struct extra_serialize {
   uint32_t used;
   uint32_t crc;
 };
+/* so many bytes of nothing after a state that is not cleared to its end */
+#define STATE_TAIL 256
 /* one from before those two */
 #define STATE_HEAD_UNCHECKED offsetof(struct extra_serialize, used)
 
@@ -4205,6 +4207,7 @@ bool retro_serialize(void *data_, size_t size)
   struct extra_serialize *extra = &header;
   size_t head = sizeof(*extra) + D_LinkStateSize(), used;
   uint32_t prevs = 0;
+  int context = RETRO_SAVESTATE_CONTEXT_NORMAL;
 
   if (size < head)
      return false;
@@ -4387,8 +4390,8 @@ bool retro_serialize(void *data_, size_t size)
      int ret = G_DoSaveGameToBuffer((char *) data_ + head, size - head);
      if (!ret)
         return false;
-     used = head + (size_t)ret;
-     head = size;               /* it clears what it leaves */
+     head += (size_t)ret;
+     used  = head;
 
      if (players[displayplayer].mo)
      {
@@ -4408,8 +4411,14 @@ bool retro_serialize(void *data_, size_t size)
         used = head;
   }
 
-  /* nor is the rest what the frontend's memory held */
-  memset((char *) data_ + head, 0, size - head);
+  /* Nor is the rest what the frontend's memory held, but in one made to run
+   * ahead, which is read back at once: enough there that what comes last is
+   * seen to, and that nothing of an older state is taken for more of it. */
+  if (!environ_cb(RETRO_ENVIRONMENT_GET_SAVESTATE_CONTEXT, &context))
+     context = RETRO_SAVESTATE_CONTEXT_NORMAL;
+  memset((char *) data_ + head, 0,
+        context == RETRO_SAVESTATE_CONTEXT_RUNAHEAD_SAME_INSTANCE
+        && size - head > STATE_TAIL ? STATE_TAIL : size - head);
 
   extra->gametic     = gametic;
   extra->basetic     = basetic;
@@ -4488,17 +4497,13 @@ bool retro_serialize(void *data_, size_t size)
               ? (int32_t)(psp_oldpos[p][n].state - states) : -1;
         }
   }
+  if (context == RETRO_SAVESTATE_CONTEXT_NORMAL)
   {
-     int context = RETRO_SAVESTATE_CONTEXT_NORMAL;
-     if (!environ_cb(RETRO_ENVIRONMENT_GET_SAVESTATE_CONTEXT, &context)
-           || context == RETRO_SAVESTATE_CONTEXT_NORMAL)
-     {
-        uint32_t crc;
-        extra->used = (uint32_t)used;
-        memcpy(data_, extra, sizeof(*extra));
-        crc = encoding_crc32(0, (const uint8_t *) data_, used);
-        extra->crc = crc;
-     }
+     uint32_t crc;
+     extra->used = (uint32_t)used;
+     memcpy(data_, extra, sizeof(*extra));
+     crc = encoding_crc32(0, (const uint8_t *) data_, used);
+     extra->crc = crc;
   }
   memcpy(data_, extra, sizeof(*extra));
   return true;

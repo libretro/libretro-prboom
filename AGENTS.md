@@ -228,7 +228,9 @@ and nothing of Doom.
   Feet over a ledge that is hardly under the eye come only to before what
   hides them (`hw_sprite_lip`), not to the view. The floors on the way there
   are found by cutting the line of sight up by the nodes, once; near a
-  partition `R_PointOnSide` is asked, which rounds to whole units.
+  partition `R_PointOnSide` is asked, which rounds to whole units. A node
+  has the lowest and highest its floors have been (`lip_tell`), told of
+  those that moved on the main thread before the sprites are cut.
   See-through things on one spot are blended in the order the others are
   drawn over each other (`order`, not `dist`).
 - **Water with a sky for a ceiling in its control sector has a floor over
@@ -583,7 +585,9 @@ ever edited in this core.
   their checksum. No address, no padding (`PADSAVEOUT`, a struct cleared
   before it is filled), nothing a load works out again, nothing left by
   the game before (`D_DoomDeinit`), no counter that
-  only this process has had, and the rest of the buffer cleared.
+  only this process has had, and the rest of the buffer cleared. In a
+  state made to run ahead only the first `STATE_TAIL` bytes of that rest
+  are: a loader reads no further than what was written, and some nothing.
 - **A savegame is of one map.** `P_MapSum` of the map's lines, sides,
   sectors and scripts is in it, and one of the map as it was before it was
   changed is declined before anything of the game is: its numbers are of

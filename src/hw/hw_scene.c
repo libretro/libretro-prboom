@@ -222,8 +222,15 @@ typedef struct
    double   nx, ny, k;
    float    x, y, off, off_at;
    unsigned child[2];
+   float    lowest, highest;     /* of the floors under it, as they have ever been */
+   int      up;                  /* the node it is a child of, or -1 */
 } lip_node_t;
 static lip_node_t *lip_node;
+/* Each sector's floor as its nodes know it, and its subsectors: the first,
+ * and by subsector the next and the node it hangs from. */
+static fixed_t *lip_floor;
+static int     *lip_sub, *lip_next, *lip_up;
+static unsigned lip_sure;     /* the scene's stamp, once the nodes are told of every floor */
 /* The last walk, and what it came from.  It comes to the same again while
  * that is the same: a view that stands still is drawn many times a tic. */
 static struct
@@ -1838,6 +1845,62 @@ static void box_fill(unsigned child, fixed_t *box, int depth)
    }
 }
 
+/* A sector's floor is where its nodes do not know it to be. */
+static void lip_tell(int id)
+{
+   const float z = HW_F(sectors[id].floorheight);
+   int sub, num;
+   lip_floor[id] = sectors[id].floorheight;
+   for (sub = lip_sub[id]; sub >= 0; sub = lip_next[sub])
+      for (num = lip_up[sub]; num >= 0; num = lip_node[num].up)
+      {
+         lip_node_t *n = &lip_node[num];
+         if (z >= n->lowest && z <= n->highest)
+            break;
+         if (z < n->lowest)
+            n->lowest = z;
+         if (z > n->highest)
+            n->highest = z;
+      }
+}
+
+static void lip_level(void)
+{
+   int i, k;
+   if (!lip_node || !(lip_floor = (fixed_t *)malloc(sizeof(int)
+               * ((size_t)numsectors * 2 + (size_t)numsubsectors * 2))))
+      return;
+   lip_sub  = (int *)lip_floor + numsectors;
+   lip_next = lip_sub + numsectors;
+   lip_up   = lip_next + numsubsectors;
+   for (i = 0; i < numsectors; i++)
+      lip_sub[i] = -1;
+   for (i = 0; i < numsubsectors; i++)
+   {
+      const int id = (int)(subsectors[i].sector - sectors);
+      lip_up[i]   = -1;
+      lip_next[i] = lip_sub[id];
+      lip_sub[id] = i;
+   }
+   for (i = 0; i < numnodes; i++)
+   {
+      lip_node[i].lowest  = 1.0e9f;
+      lip_node[i].highest = -1.0e9f;
+      lip_node[i].up      = -1;
+   }
+   for (i = 0; i < numnodes; i++)
+      for (k = 0; k < 2; k++)
+      {
+         const unsigned num = lip_node[i].child[k];
+         if (!(num & NF_SUBSECTOR))
+            lip_node[num].up = i;
+         else if ((int)(num & ~NF_SUBSECTOR) < numsubsectors)
+            lip_up[num & ~NF_SUBSECTOR] = i;
+      }
+   for (i = 0; i < numsectors; i++)
+      lip_tell(i);
+}
+
 static void sub_leaf(int num, const double *poly, int n)
 {
    double a[POLY_MAX * 2], b[POLY_MAX * 2];
@@ -2002,6 +2065,7 @@ void HW_SceneFree(void)
    free(walk_node);    walk_node = NULL;
    free(walk_part);    walk_part = NULL;
    free(lip_node);     lip_node = NULL;
+   free(lip_floor);    lip_floor = NULL;  lip_sub = lip_next = lip_up = NULL;
    free(sub_first);    sub_first = NULL;
    free(sub_extra);    sub_extra = NULL;
    free(xf_first);     xf_first = NULL;
@@ -2555,6 +2619,7 @@ void HW_SceneLevel(void)
          }
       }
       box_fill((unsigned)(numnodes - 1), all, 0);
+      lip_level();
    }
 
    /* room for the things in view: what the level starts with and a good
@@ -6252,11 +6317,22 @@ static void hw_lip_floors(hw_lipline_t *l, unsigned num, double from, double to)
    while (!(num & NF_SUBSECTOR))
    {
       const lip_node_t *n = &lip_node[num];
-      const double at = hw_view.y * n->nx - hw_view.x * n->ny - n->k;
-      const double by = l->y * n->nx - l->x * n->ny;
-      double a = at + by * from, b = at + by * to, off = n->off;
+      double at, by;
+      double a, b, off = n->off;
       double a_in, b_in;
-      int    side = a > 0.0;
+      int    side;
+      /* all the floors under it are higher than what hides, or none reaches
+       * the line of sight */
+      if (lip_sure == stamp && (n->lowest > l->lo || n->highest <= hw_view.z - l->drop * (to + 0.01)))
+      {
+         hw_lip_floor(l, to, LIP_NONE, 0);
+         return;
+      }
+      at   = hw_view.y * n->nx - hw_view.x * n->ny - n->k;
+      by   = l->y * n->nx - l->x * n->ny;
+      a    = at + by * from;
+      b    = at + by * to;
+      side = a > 0.0;
       if (n->off_at > 0.0f)
          off = hw_lip_off(n, hw_view.x + l->x * from, hw_view.y + l->y * from)
              + hw_lip_off(n, hw_view.x + l->x * to, hw_view.y + l->y * to);
@@ -6293,6 +6369,31 @@ static void hw_lip_floors(hw_lipline_t *l, unsigned num, double from, double to)
       /* and where it hides for as long as that, it is come upon */
       l->over = hides && to - (at > from ? at : from) > l->step * 1.01;
    }
+}
+
+static int hw_has_lip(const hw_drawn_t *d)
+{
+   return (d->beyond & 1) && d->zb < d->lo && hw_view.z >= d->lo
+      && hw_view.z - d->lo < hw_min(LIP_UNDER, (hw_view.z - d->zb) * 0.7f);
+}
+
+/* Main thread, before the sets are cut: the nodes are told of the floors that
+ * moved, in a scene with something that asks. */
+static void hw_lip_sure(const hw_sprset_t *s, int num)
+{
+   int i, k;
+   if (!lip_floor || lip_sure == stamp)
+      return;
+   for (; num > 0; num--, s++)
+      for (i = s->from; i < s->things; i++)
+         if (hw_has_lip(&s->drawn[i]))
+         {
+            for (k = 0; k < numsectors; k++)
+               if (lip_floor[k] != sectors[k].floorheight)
+                  lip_tell(k);
+            lip_sure = stamp;
+            return;
+         }
 }
 
 static int hw_sprite_lip_hides(const hw_drawn_t *d, const hw_lipline_t *l, int *at, float t)
@@ -7061,8 +7162,7 @@ static void hw_sprites_cut(hw_sprset_t *s)
       if (nquads + SPR_ROWS * SPR_COLS > SPR_QUADS)
          break;
       least = hw_min((HW_VIEW_NEAR + 1.0f) * eye, 1.0f);
-      if ((d->beyond & 1) && d->zb < d->lo && hw_view.z >= d->lo
-            && hw_view.z - d->lo < hw_min(LIP_UNDER, (hw_view.z - d->zb) * 0.7f))
+      if (hw_has_lip(d))
          least = hw_max(least, hw_sprite_lip(d, least));
       d->front = d->dist;
 #ifdef HW_SSE2
@@ -7630,6 +7730,7 @@ void HW_SceneThings(hw_ctx_t *c, int threads)
          R_RenderMTWait();
       if ((unsigned)num > hw_sprite_sets)
          hw_sprite_sets = (unsigned)num;
+      hw_lip_sure(spr_set, num);
       hw_sprites_run(num, threads, 0);
       for (i = 0; i < num; i++)
       {

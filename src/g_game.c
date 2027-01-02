@@ -2794,7 +2794,8 @@ void G_FreeSaveBuffer(void)
   savebuffer_kept = NULL;
 }
 
-/* What `write` makes, into the buffer: the bytes it took, or 0 */
+/* What `write` makes, into the buffer: the bytes it took, or 0.  Those after
+ * them are the caller's. */
 static int G_WriteToBuffer(int (*write)(void), void *buf, size_t size)
 {
   int length, ok;
@@ -2809,11 +2810,8 @@ static int G_WriteToBuffer(int (*write)(void), void *buf, size_t size)
 
   ok = (length > 0 && (size_t) length <= size);
 
-  if (ok) {
-    if (!savebuffer_lent)
-      memcpy(buf, savebuffer, length);
-    memset(((char*)buf)+length, 0, size - length);
-  }
+  if (ok && !savebuffer_lent)
+    memcpy(buf, savebuffer, length);
 
   if (!savebuffer_lent)
     savebuffer_kept = savebuffer;

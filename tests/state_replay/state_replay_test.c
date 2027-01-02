@@ -556,6 +556,21 @@ static size_t size_loaded, grew;
 static unsigned char *kept[KEPT];
 static size_t kept_size[KEPT], kept_cap[KEPT];
 
+/* A state into memory that holds something else: what the core leaves
+ * unwritten shows.  One made to run ahead is not cleared to its end, and what
+ * it leaves there is cleared here, for the rest to compare. */
+static bool save(void *buf, size_t size, int dirt)
+{
+   unsigned char *b = (unsigned char *)buf;
+   memset(b, dirt, size);
+   if (!core_serialize(b, size))
+      return false;
+   if (context == RETRO_SAVESTATE_CONTEXT_RUNAHEAD_SAME_INSTANCE)
+      while (size && b[size - 1] == dirt)
+         b[--size] = 0;
+   return true;
+}
+
 static int keep(int k, uint32_t *hash)
 {
    size_t i, n = core_size();
@@ -572,9 +587,7 @@ static int keep(int k, uint32_t *hash)
       grew = n;
    if (n > kept_cap[k])
       return 0;
-   /* what the core leaves unwritten shows */
-   memset(kept[k], pass > 0 ? 0xA5 : 0x5A, n);
-   if (!core_serialize(kept[k], n))
+   if (!save(kept[k], n, pass > 0 ? 0xA5 : 0x5A))
       return 0;
    for (i = 0; i + 4 <= n; i += 4)
    {
@@ -721,8 +734,7 @@ int main(int argc, char **argv)
    size = retro_serialize_size();
    s1 = (unsigned char *)calloc(1, size);
    s2 = (unsigned char *)malloc(size);
-   memset(s2, 0xA5, size);
-   if (!size || !retro_serialize(s1, size)) { printf("FAIL: save\n"); return 2; }
+   if (!size || !save(s1, size, 0x5A)) { printf("FAIL: save\n"); return 2; }
    if (getenv("STATE_REPLAY_WRITE"))
    {
       FILE *o = fopen(getenv("STATE_REPLAY_WRITE"), "wb");
@@ -767,13 +779,12 @@ int main(int argc, char **argv)
       if (pass == 1)
       {
          if (!retro_unserialize(s1, size)) { printf("FAIL: load state\n"); return 2; }
-         if (!retro_serialize(s2, size)) { printf("FAIL: save after load\n"); return 2; }
+         if (!save(s2, size, 0xA5)) { printf("FAIL: save after load\n"); return 2; }
          /* a buffer may be at any address, and hold anything */
          {
             unsigned char *odd = (unsigned char *)malloc(size + 1);
             int same;
-            memset(odd, 0x5A, size + 1);
-            same = retro_serialize(odd + 1, size) && !memcmp(odd + 1, s2, size)
+            same = save(odd + 1, size, 0x5A) && !memcmp(odd + 1, s2, size)
                && retro_unserialize(odd + 1, size);
             free(odd);
             if (!same) { printf("FAIL: at an odd address\n"); return 2; }

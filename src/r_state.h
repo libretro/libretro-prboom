@@ -90,6 +90,7 @@ extern int              numspeciallines;
 #define EACH_SPECIAL_LINE(n, i) \
   for (n = 0; n < numspeciallines && (i = speciallines[n], 1); n++)
 extern line_t           *lines;
+extern degenmobj_t      *line_org;
 
 extern int              numsides;
 extern side_t           *sides;

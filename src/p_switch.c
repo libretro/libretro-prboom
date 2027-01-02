@@ -223,6 +223,13 @@ void P_InitSwitchList(void)
      W_UnlockLumpNum(lump);
 }
 
+/* A_LineEffect works a copy of the first line, which is not in the array. */
+static mobj_t *P_LineOrigin(const line_t *line)
+{
+   const uintptr_t at = (uintptr_t)line - (uintptr_t)lines;
+   return (mobj_t *)&line_org[at < (size_t)numlines * sizeof(*lines) ? at / sizeof(*lines) : 0];
+}
+
 //
 // P_StartButton()
 //
@@ -258,7 +265,7 @@ static void P_StartButton
      buttonlist[i].btimer = time;
      /* use sound origin of line itself - no need to compatibility-wrap
       * as the popout code gets it wrong whatever its value */
-     buttonlist[i].soundorg = (mobj_t *)&line->soundorg;
+     buttonlist[i].soundorg = P_LineOrigin(line);
      return;
   }
 
@@ -309,7 +316,7 @@ void P_ButtonsLoad(const int *in, int count)
     b->where    = (bwhere_e)in[1];
     b->btexture = in[2];
     b->btimer   = in[3];
-    b->soundorg = (mobj_t *)&b->line->soundorg;
+    b->soundorg = P_LineOrigin(b->line);
   }
 }
 
@@ -341,7 +348,7 @@ void P_ChangeSwitchTexture
 
    /* use the sound origin of the linedef (its midpoint)
     * unless in a compatibility mode */
-   mobj_t *soundorg  = (mobj_t *)&line->soundorg;
+   mobj_t *soundorg  = P_LineOrigin(line);
 
    if (comp[comp_sound] || compatibility_level < prboom_6_compatibility)
    {

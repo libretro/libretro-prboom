@@ -33,6 +33,7 @@
  *-----------------------------------------------------------------------------*/
 
 #include <math.h>
+#include <stddef.h>
 #include <stdarg.h>
 #include <ctype.h>
 
@@ -104,6 +105,8 @@ node_t   *nodes = NULL;
 
 int      numlines = 0;
 line_t   *lines = NULL;
+
+degenmobj_t *line_org = NULL;   /* where each sounds from: its middle */
 
 int      numsides = 0;
 side_t   *sides = NULL;
@@ -1615,6 +1618,18 @@ static void P_LoadThings (int lump)
   W_UnlockLumpNum(lump); // cph - release the data
 }
 
+/* this does not compile when the halves of a line are not what r_defs.h says */
+typedef char line_halves_t[sizeof(void *) != 8
+   || (offsetof(line_t, v1) == 64 && sizeof(line_t) == 128) ? 1 : -1];
+
+static void P_NewLines(void)
+{
+  /* each at the start of a cache line */
+  lines    = Z_Calloc(numlines + 1, sizeof(*lines), PU_LEVEL, 0);
+  lines    = (line_t *)(((uintptr_t)lines + 63) & ~(uintptr_t)63);
+  line_org = Z_Calloc(numlines, sizeof(*line_org), PU_LEVEL, 0);
+}
+
 /*
 =================
 =
@@ -1631,7 +1646,8 @@ static void P_LoadThings (int lump)
 static void P_FinalizeLineDef(line_t *ld, int mv1,
                               int mv2, int i)
 {
-  vertex_t *v1, *v2;
+  vertex_t    *v1, *v2;
+  degenmobj_t *org = &line_org[i];
 
   if (mv1 < 0 || mv1 >= numvertexes || mv2 < 0 || mv2 >= numvertexes || !numsides)
   {
@@ -1674,8 +1690,8 @@ static void P_FinalizeLineDef(line_t *ld, int mv1,
   /* calculate sound origin of line to be its midpoint */
   //e6y: fix sound origin for large levels
   // no need for comp_sound test, these are only used when comp_sound = 0
-  ld->soundorg.x = ld->bbox[BOXLEFT] / 2 + ld->bbox[BOXRIGHT] / 2;
-  ld->soundorg.y = ld->bbox[BOXTOP] / 2 + ld->bbox[BOXBOTTOM] / 2;
+  org->x = ld->bbox[BOXLEFT] / 2 + ld->bbox[BOXRIGHT] / 2;
+  org->y = ld->bbox[BOXTOP] / 2 + ld->bbox[BOXBOTTOM] / 2;
 
   {
     /* cph 2006/09/30 - fix sidedef errors right away.
@@ -1723,7 +1739,7 @@ static void P_LoadLineDefs (int lump)
                              : sizeof(maplinedef_t);
 
   numlines = W_LumpLength (lump) / recsize;
-  lines = Z_Calloc (numlines,sizeof(line_t),PU_LEVEL,0);
+  P_NewLines();
   data = W_CacheLumpNum (lump); // cph - wad lump handling updated
 
   for (i=0; i<numlines; i++)
@@ -2777,13 +2793,23 @@ size_t P_LargestMap(size_t thing, size_t line, size_t sector)
  * THINGS (binary).  Falls back to the plain lookup when none qualifies. */
 static int P_FindMapMarker(const char *name)
 {
+  static char     last_name[9];
+  static unsigned last_inits;
+  static int      last;
   int i, found = -1;
+
+  /* every load of a state asks, and there may be thousands of lumps */
+  if (last_inits == w_inits && !strncasecmp(last_name, name, 8))
+    return last;
   for (i = 0; i + 1 < numlumps; i++)
     if (!strncasecmp(lumpinfo[i].name, name, 8) &&
         (!strncasecmp(lumpinfo[i + 1].name, "TEXTMAP", 8) ||
          !strncasecmp(lumpinfo[i + 1].name, "THINGS", 8)))
       found = i;            /* last real marker wins (PWAD override order) */
-  return (found >= 0) ? found : W_GetNumForName(name);
+  last = (found >= 0) ? found : W_GetNumForName(name);
+  strncpy(last_name, name, 8);
+  last_inits = w_inits;
+  return last;
 }
 
 /* ====================================================================
@@ -2959,7 +2985,7 @@ static void P_LoadUDMFLineDefs(void)
   int i;
 
   numlines = (int)udmf.num_lines;
-  lines = Z_Calloc(numlines, sizeof(line_t), PU_LEVEL, 0);
+  P_NewLines();
 
   for (i = 0; i < numlines; i++)
   {
@@ -3181,7 +3207,8 @@ dbool p_loading_state;              /* set around the setup a state asks for */
 
 static struct
 {
-  struct { void *live; size_t size; } part[5];
+  struct { void *live; size_t size; } part[4];
+  size_t         line;              /* so much of each line, and last */
   unsigned char *copy;              /* of the parts; NULL: nothing is kept */
   int            reject;            /* the lump that is locked, or -1 */
   int            polyobjs;          /* the map can have them */
@@ -3257,14 +3284,14 @@ static void P_KeepMap(void)
   all += kept.part[n++].size = (size_t)(count) * sizeof(*p)
   PART(sectors, numsectors);
   PART(sides, numsides);
-  PART(lines, numlines);
   if (map_format.polyobjs)          /* their segs are po_man.c's to keep */
   {
     PART(vertexes, numvertexes);
     PART(subsectors, numsubsectors);
   }
 #undef PART
-  if (!(kept.copy = (unsigned char *)malloc(all + 1)))
+  kept.line = map_format.polyobjs ? sizeof(*lines) : offsetof(line_t, v1);
+  if (!(kept.copy = (unsigned char *)malloc(all + numlines * kept.line + 1)))
   {
     memset(&kept, 0, sizeof(kept));
     return;
@@ -3274,6 +3301,8 @@ static void P_KeepMap(void)
     memcpy(kept.copy + at, kept.part[i].live, kept.part[i].size);
     at += kept.part[i].size;
   }
+  for (i = 0; i < numlines; i++, at += kept.line)
+    memcpy(kept.copy + at, &lines[i], kept.line);
   kept.reject   = rejectlump;
   kept.polyobjs = map_format.polyobjs;
   P_KeepSlopeVertices();
@@ -3299,11 +3328,17 @@ static void P_RestoreMap(void)
   size_t at = 0;
   int    i;
 
-  for (i = 0; i < 5 && kept.part[i].live; i++)
+  for (i = 0; i < 4 && kept.part[i].live; i++)
   {
     memcpy(kept.part[i].live, kept.copy + at, kept.part[i].size);
     at += kept.part[i].size;
   }
+  /* (each of a size that is known here is a copy without a call) */
+  if (kept.line == sizeof(*lines))
+    memcpy(lines, kept.copy + at, numlines * sizeof(*lines));
+  else
+    for (i = 0; i < numlines; i++, at += offsetof(line_t, v1))
+      memcpy(&lines[i], kept.copy + at, offsetof(line_t, v1));
   memset(blocklinks, 0, (size_t)bmapwidth * bmapheight * sizeof(*blocklinks));
   if (map_format.polyobjs)
   {
@@ -4028,6 +4063,7 @@ void P_Deinit(void)
    numnodes      = 0;
 
    lines         = NULL;
+   line_org      = NULL;
    numlines      = 0;
 
    sides         = NULL;

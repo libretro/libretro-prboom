@@ -3953,11 +3953,11 @@ static void state_name_origin(void *origin, int level, int32_t *out)
       }
       return;
    }
-   if (lines && (char *)origin >= (char *)lines
-         && (char *)origin < (char *)(lines + numlines))
+   if (line_org && (char *)origin >= (char *)line_org
+         && (char *)origin < (char *)(line_org + numlines))
    {
-      size_t k = (size_t)((char *)origin - (char *)lines) / sizeof(line_t);
-      if (origin == (void *)&lines[k].soundorg)
+      size_t k = (size_t)((char *)origin - (char *)line_org) / sizeof(*line_org);
+      if (origin == (void *)&line_org[k])
       {
          out[0] = 4;
          out[1] = (int32_t)k;
@@ -3997,8 +3997,8 @@ static void *state_find_origin(int32_t kind, int32_t idx, int level)
       return &sectors[idx].soundorg;
    if (kind == 3 && hexen && polyobjs && idx < po_NumPolyobjs)
       return &polyobjs[idx].startSpot;
-   if (kind == 4 && lines && idx < numlines)
-      return &lines[idx].soundorg;
+   if (kind == 4 && line_org && idx < numlines)
+      return &line_org[idx];
    if (kind == 5)
       return P_ButtonOrigin(idx);
    if (kind == 1 && thinkercap.next)
@@ -4162,40 +4162,47 @@ static void state_restore_lists(const void *table, size_t n)
 
 /* The friends and the enemies go back to the lists they were in, in the
  * order of then.  What a thing is now does not say which it was in: one just
- * killed is still in it.  The scratch has room for every thinker. */
+ * killed is still in it.  The scratch has room for every thinker: enemies go
+ * in from its start and friends from its end. */
 static void state_restore_classes(const void *table, size_t n)
 {
-   thinker_t *th;
-   int        k;
+   const size_t cap = state_order_cap;
+   size_t       enemies = 0, friends = 0, i;
+   thinker_t   *th;
 
-   for (k = 0; k < 2; k++)
+   for (i = 0; i < cap; i++)
+      state_order_scratch[i] = NULL;
+   for (th = thinkercap.next; th != &thinkercap; th = th->next)
    {
-      size_t count = 0, i;
-
-      for (i = 0; i < state_order_cap; i++)
-         state_order_scratch[i] = NULL;
-      for (th = thinkercap.next; th != &thinkercap; th = th->next)
+      int32_t rank;
+      size_t  at;
+      if (!state_is_mobj(th) || (size_t)((mobj_t *)th)->archiveNum >= n)
+         continue;
+      rank = state_get(table, (size_t)((mobj_t *)th)->archiveNum, 5);
+      at   = (size_t)(rank >> 1);
+      if (rank < 0)
+         P_LinkThinkerClass(th, th_misc);
+      else if (at >= cap)
+         continue;
+      else if (rank & 1)
       {
-         int32_t rank;
-         if (!state_is_mobj(th) || (size_t)((mobj_t *)th)->archiveNum >= n)
-            continue;
-         rank = state_get(table, (size_t)((mobj_t *)th)->archiveNum, 5);
-         if (rank < 0)
-         {
-            if (!k)
-               P_LinkThinkerClass(th, th_misc);
-         }
-         else if ((rank & 1) == k && (size_t)(rank >> 1) < state_order_cap)
-         {
-            state_order_scratch[rank >> 1] = th;
-            if (count <= (size_t)(rank >> 1))
-               count = (size_t)(rank >> 1) + 1;
-         }
+         state_order_scratch[at] = th;
+         if (enemies <= at)
+            enemies = at + 1;
       }
-      for (i = 0; i < count; i++)
-         if (state_order_scratch[i])
-            P_LinkThinkerClass(state_order_scratch[i], k ? th_enemies : th_friends);
+      else
+      {
+         state_order_scratch[cap - 1 - at] = th;
+         if (friends <= at)
+            friends = at + 1;
+      }
    }
+   for (i = 0; i < friends; i++)
+      if (state_order_scratch[cap - 1 - i])
+         P_LinkThinkerClass(state_order_scratch[cap - 1 - i], th_friends);
+   for (i = 0; i < enemies; i++)
+      if (state_order_scratch[i])
+         P_LinkThinkerClass(state_order_scratch[i], th_enemies);
    P_ForgetHurtRun();
 }
 

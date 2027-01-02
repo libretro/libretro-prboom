@@ -206,36 +206,20 @@ typedef enum
   ST_NEGATIVE
 } slopetype_t;
 
+/* Two cache lines of 64 bytes: a large map has tens of thousands, and a state
+ * that is loaded puts them back.  The first is what the game changes; from v1
+ * on only a polyobject's lines are ever other than they were loaded, and
+ * P_KeepMap goes by that.  Where a line sounds from is not here (line_org). */
 typedef struct line_s
 {
-  vertex_t *v1, *v2;     // Vertices, from v1 to v2.
-  fixed_t dx, dy;        // Precalculated v2 - v1 for side checking.
   unsigned short flags;           // Animation related.
   short special;
   short tag;
-  /* Hexen line special arguments (args[0..4]).  Zero for Doom/Heretic maps;
-   * filled from the Hexen-format linedef.  Consumed by the Hexen line
-   * specials / ACS layer added later. */
-  /* Widened from unsigned char: ZDoom UDMF args are full ints (line ids,
-   * tags and TIDs in large maps exceed 255; heights can be negative). */
-  int args[5];
-  /* 32-bit: ZDoom UDMF maps can have far more than 65535 sidedefs (MyHouse
-   * has ~301k), so a 16-bit index silently wraps and points at the wrong
-   * sidedef -> wrong sector. */
-  int sidenum[2];                   // Visual appearance: SideDefs.
-  fixed_t bbox[4];       // A bounding box, for the linedef's extent
-  slopetype_t slopetype; // To aid move clipping.
-  sector_t *frontsector; // Front and back sector.
-  sector_t *backsector;
-  int validcount;        // if == validcount, already checked
-  void *specialdata;     // thinker_t for reversable actions
-  int firsttag,nexttag;  // killough 4/17/98: improves searches for tags.
-  int r_validcount;      // cph: if == gametic, r_flags already done
-  int translucent;       /* 0 opaque; 1 = ZDoom/Boom translucent (alpha blend
-                            of the 2s midtexture); 2 = additive ("Add"
-                            renderstyle) light beam.  Weight is `alpha`. */
   unsigned char alpha;   /* blend weight 0..32 (=alpha*32) for translucent != 0 */
   unsigned char args_changed;  /* args[] is no longer the map's: P_NoteLineArgs */
+  int validcount;        // if == validcount, already checked
+  slopetype_t slopetype; // To aid move clipping.
+  int r_validcount;      // cph: if == gametic, r_flags already done
   enum {                 // cph:
     RF_TOP_TILE  = 1,     // Upper texture needs tiling
     RF_MID_TILE = 2,     // Mid texture needs tiling
@@ -243,7 +227,27 @@ typedef struct line_s
     RF_IGNORE   = 8,     // Renderer can skip this line
     RF_CLOSED   =16,     // Line blocks view
   } r_flags;
-  degenmobj_t soundorg;  // sound origin for switches/buttons
+  int translucent;       /* 0 opaque; 1 = ZDoom/Boom translucent (alpha blend
+                            of the 2s midtexture); 2 = additive ("Add"
+                            renderstyle) light beam.  Weight is `alpha`. */
+  /* Hexen line special arguments (args[0..4]).  Zero for Doom/Heretic maps;
+   * filled from the Hexen-format linedef.  Consumed by the Hexen line
+   * specials / ACS layer added later. */
+  /* Widened from unsigned char: ZDoom UDMF args are full ints (line ids,
+   * tags and TIDs in large maps exceed 255; heights can be negative). */
+  int args[5];
+  void *specialdata;     // thinker_t for reversable actions
+  int firsttag,nexttag;  // killough 4/17/98: improves searches for tags.
+
+  vertex_t *v1, *v2;     // Vertices, from v1 to v2.
+  fixed_t dx, dy;        // Precalculated v2 - v1 for side checking.
+  /* 32-bit: ZDoom UDMF maps can have far more than 65535 sidedefs (MyHouse
+   * has ~301k), so a 16-bit index silently wraps and points at the wrong
+   * sidedef -> wrong sector. */
+  int sidenum[2];                   // Visual appearance: SideDefs.
+  fixed_t bbox[4];       // A bounding box, for the linedef's extent
+  sector_t *frontsector; // Front and back sector.
+  sector_t *backsector;
 } line_t;
 
 

@@ -195,6 +195,34 @@ static uint32_t I_MusicSum(uint32_t sum, const uint8_t *p, size_t n)
    return sum;
 }
 
+/* The same for a state, which is asked for with every frame that is run
+ * ahead: four sums side by side, as none has to wait for another.  It is not
+ * in a state, so it may be any. */
+static uint32_t I_MusicStateSum(const uint8_t *p, size_t n)
+{
+   const uint64_t k = ((uint64_t)0x9E3779B9u << 32) | 0x7F4A7C15u;
+   uint64_t s[4], w[4];
+   uint32_t rest;
+   int      i;
+
+   s[0] = n; s[1] = 1; s[2] = 2; s[3] = 3;
+   for (; n >= 32; n -= 32, p += 32)
+   {
+      memcpy(w, p, 32);
+      s[0] = (s[0] ^ w[0]) * k;  s[0] ^= s[0] >> 32;
+      s[1] = (s[1] ^ w[1]) * k;  s[1] ^= s[1] >> 32;
+      s[2] = (s[2] ^ w[2]) * k;  s[2] ^= s[2] >> 32;
+      s[3] = (s[3] ^ w[3]) * k;  s[3] ^= s[3] >> 32;
+   }
+   rest = I_MusicSum(0, p, n);
+   for (i = 0; i < 4; i++)
+   {
+      rest = (rest ^ (uint32_t)s[i]) * 16777619u;
+      rest = (rest ^ (uint32_t)(s[i] >> 32)) * 16777619u;
+   }
+   return rest;
+}
+
 /* The player's course breaks here: it starts, stops, pauses or is sent
  * elsewhere.  What was kept is no use past this, and what was still
  * to be played from it is let go. */
@@ -1304,7 +1332,7 @@ size_t I_MusicSerialize(void *dest, size_t cap)
       mus_saved_t *s = &mus_saved[mus_saved_next++ % MUS_SAVED];
       size_t       n = total - MUSIC_GENERIC_HDR_SIZE;
       s->at          = music_samples_played;
-      s->sum         = I_MusicSum(0, p, total);
+      s->sum         = I_MusicStateSum(p, total);
       s->epoch       = mus_epoch;
       s->size        = n <= MUS_PLACE ? (uint32_t)n : 0;
       memcpy(s->place, p + MUSIC_GENERIC_HDR_SIZE, s->size);
@@ -1345,7 +1373,7 @@ int I_MusicUnserialize(const void *src, size_t size)
        * alone and what it gave from there on is played again. */
       if (target <= mus_made && target >= mus_ring_from)
       {
-         uint32_t sum = I_MusicSum(0, p, size);
+         uint32_t sum = I_MusicStateSum(p, size);
          int      i;
          for (i = 0; i < MUS_SAVED; i++)
          {

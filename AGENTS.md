@@ -226,7 +226,9 @@ and nothing of Doom.
   part is put behind a line only where the line hides some of it
   (`hw_line_hides`): behind a low step it would be behind all else there.
   Feet over a ledge that is hardly under the eye come only to before what
-  hides them (`hw_sprite_lip`), not to the view.
+  hides them (`hw_sprite_lip`), not to the view. The floors on the way there
+  are found by cutting the line of sight up by the nodes, once; near a
+  partition `R_PointOnSide` is asked, which rounds to whole units.
   See-through things on one spot are blended in the order the others are
   drawn over each other (`order`, not `dist`).
 - **Water with a sky for a ceiling in its control sector has a floor over

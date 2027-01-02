@@ -34,6 +34,8 @@
  *
  *-----------------------------------------------------------------------------*/
 
+#include <retro_inline.h>
+
 #include "doomstat.h"
 #include "m_bbox.h"
 #include "r_main.h"
@@ -571,7 +573,7 @@ void P_PlaceThing(mobj_t *thing)
 //
 // killough 5/3/98: reformatted, cleaned up
 
-dbool P_BlockLinesIterator(int x, int y, dbool func(line_t*))
+static INLINE dbool P_BlockLines(int x, int y, const fixed_t *box, dbool func(line_t*))
 {
   int        offset;
   const long *list;   // killough 3/1/98: for removal of blockmap limit
@@ -631,11 +633,28 @@ dbool P_BlockLinesIterator(int x, int y, dbool func(line_t*))
       line_t *ld = &lines[*list];
       if (ld->validcount == validcount)
         continue;       // line has already been checked
+      if (box && (box[BOXRIGHT] <= ld->bbox[BOXLEFT]
+               || box[BOXLEFT] >= ld->bbox[BOXRIGHT]
+               || box[BOXTOP] <= ld->bbox[BOXBOTTOM]
+               || box[BOXBOTTOM] >= ld->bbox[BOXTOP]))
+        continue;
       ld->validcount = validcount;
       if (!func(ld))
         return FALSE;
     }
   return TRUE;  // everything was checked
+}
+
+dbool P_BlockLinesIterator(int x, int y, dbool func(line_t*))
+{
+  return P_BlockLines(x, y, NULL, func);
+}
+
+/* For a func that says TRUE of a line whose box is not over this one, and does
+ * nothing: it is not called for those, which are most. */
+dbool P_BlockLinesTouching(int x, int y, const fixed_t *box, dbool func(line_t*))
+{
+  return P_BlockLines(x, y, box, func);
 }
 
 //

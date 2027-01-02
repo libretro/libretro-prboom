@@ -96,6 +96,7 @@ void    P_StartPlaces(int count);
 void    P_PlaceThing(mobj_t *thing);
 void    P_ForgetPlaces(void);
 dbool P_BlockLinesIterator (int x, int y, dbool func(line_t *));
+dbool P_BlockLinesTouching (int x, int y, const fixed_t *box, dbool func(line_t *));
 dbool P_BlockThingsIterator(int x, int y, dbool func(mobj_t *));
 dbool P_PathTraverse(fixed_t x1, fixed_t y1, fixed_t x2, fixed_t y2,
                        int flags, dbool trav(intercept_t *));

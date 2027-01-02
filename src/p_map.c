@@ -1359,7 +1359,7 @@ dbool P_CheckPosition (mobj_t* thing,fixed_t x,fixed_t y)
 
   for (bx=xl ; bx<=xh ; bx++)
     for (by=yl ; by<=yh ; by++)
-      if (!P_BlockLinesIterator (bx,by,PIT_CheckLine))
+      if (!P_BlockLinesTouching (bx,by,tmbbox,PIT_CheckLine))
         return FALSE; // doesn't fit
 
   return TRUE;

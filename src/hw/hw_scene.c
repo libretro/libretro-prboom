@@ -214,6 +214,16 @@ typedef struct
 } walk_part_t;
 static walk_node_t *walk_node;
 static walk_part_t *walk_part;
+/* And as a line of sight is cut up by it: y * nx - x * ny - k is above
+ * nothing on the side that child[1] is, and within `off` of it, with `off_at`
+ * for each unit from x, y, what R_PointOnSide says is its own. */
+typedef struct
+{
+   double   nx, ny, k;
+   float    x, y, off, off_at;
+   unsigned child[2];
+} lip_node_t;
+static lip_node_t *lip_node;
 /* The last walk, and what it came from.  It comes to the same again while
  * that is the same: a view that stands still is drawn many times a tic. */
 static struct
@@ -1991,6 +2001,7 @@ void HW_SceneFree(void)
    free(sub_xy);       sub_xy = NULL; sub_xy_n = sub_xy_cap = 0;
    free(walk_node);    walk_node = NULL;
    free(walk_part);    walk_part = NULL;
+   free(lip_node);     lip_node = NULL;
    free(sub_first);    sub_first = NULL;
    free(sub_extra);    sub_extra = NULL;
    free(xf_first);     xf_first = NULL;
@@ -2519,6 +2530,7 @@ void HW_SceneLevel(void)
       fixed_t all[4];
       walk_node = (walk_node_t *)calloc((size_t)numnodes, sizeof(*walk_node));
       walk_part = (walk_part_t *)malloc(sizeof(*walk_part) * (size_t)numnodes);
+      lip_node  = (lip_node_t *)malloc(sizeof(*lip_node) * (size_t)numnodes);
       for (i = 0; i < numnodes; i++)
       {
          walk_part_t *w = &walk_part[i];
@@ -2526,6 +2538,21 @@ void HW_SceneLevel(void)
          w->dx = nodes[i].dx; w->dy = nodes[i].dy;
          w->child[0] = nodes[i].children[0];
          w->child[1] = nodes[i].children[1];
+         if (lip_node)
+         {
+            lip_node_t *l = &lip_node[i];
+            l->nx = HW_F(w->dx);
+            l->ny = HW_F(w->dy);
+            l->k  = HW_F(w->y) * l->nx - HW_F(w->x) * l->ny;
+            l->x  = HW_F(w->x);
+            l->y  = HW_F(w->y);
+            /* it rounds what it compares to whole numbers */
+            l->off      = (float)(1.1 + (fabs(l->nx) + fabs(l->ny)) * 0.04);
+            /* one that is no whole number long is taken for one that is */
+            l->off_at   = (w->dx | w->dy) & (FRACUNIT - 1) ? 2.0f : 0.0f;
+            l->child[0] = w->child[0];
+            l->child[1] = w->child[1];
+         }
       }
       box_fill((unsigned)(numnodes - 1), all, 0);
    }
@@ -6162,37 +6189,176 @@ static void hw_voxel(hw_ctx_t *c, const voxel_model_t *vox, float x, float y,
  * higher than the ledge, only to before the nearest edge that would hide it. */
 #define LIP_STEP  8.0f
 #define LIP_UNDER 2.0f        /* so near the eye is the ledge */
-static int hw_sprite_lip_hides(const hw_drawn_t *d, float x, float y, float t)
+/* The floors under a line of sight, from the view on: how far each goes and
+ * how high it is, or that it has to be asked for, close to where the nodes
+ * part it: what R_PointInSubsector says there is its own. */
+#define LIP_FLOORS 64
+#define LIP_NONE   -1.0e9f
+typedef struct
 {
-   const float z = HW_F(R_PointInSubsector((fixed_t)((hw_view.x + x * t) * 65536.0f),
-            (fixed_t)((hw_view.y + y * t) * 65536.0f))->sector->floorheight);
+   float x, y;              /* to where it ends, from the view */
+   float lo, drop, step;    /* what hides, how far it falls and how often it is asked */
+   int   n, over;           /* over: the rest does not matter, one before it hides */
+   struct { float to, z; int ask; } floor[LIP_FLOORS];
+} hw_lipline_t;
+
+static void hw_lip_floor(hw_lipline_t *l, double to, float z, int ask)
+{
+   if (l->n && l->floor[l->n - 1].ask == ask && (ask || l->floor[l->n - 1].z == z))
+      l->n--;
+   if (l->n == LIP_FLOORS)
+   {
+      /* no more than that: the rest is asked for */
+      l->n--;
+      ask = 1;
+   }
+   l->floor[l->n].to  = (float)to;
+   l->floor[l->n].z   = z;
+   l->floor[l->n].ask = ask;
+   l->n++;
+}
+
+static double hw_lip_off(const lip_node_t *n, double x, double y)
+{
+   return n->off + n->off_at * (fabs(x - n->x) + fabs(y - n->y));
+}
+
+/* The node that parts what is between the view and these two, or the
+ * subsector all of it is in. */
+static unsigned hw_lip_node(const hw_drawn_t *d)
+{
+   unsigned num = (unsigned)(numnodes - 1);
+   while (!(num & NF_SUBSECTOR))
+   {
+      const lip_node_t *n = &lip_node[num];
+      const double a = hw_view.y * n->nx - hw_view.x * n->ny - n->k;
+      const double b = d->y0 * n->nx - d->x0 * n->ny - n->k;
+      const double c = d->y1 * n->nx - d->x1 * n->ny - n->k;
+      double off = n->off;
+      if (n->off_at > 0.0f)
+         off = hw_lip_off(n, hw_view.x, hw_view.y) + hw_lip_off(n, d->x0, d->y0) + hw_lip_off(n, d->x1, d->y1);
+      if (a > off && b > off && c > off)
+         num = n->child[1];
+      else if (a < -off && b < -off && c < -off)
+         num = n->child[0];
+      else
+         break;
+   }
+   return num;
+}
+
+static void hw_lip_floors(hw_lipline_t *l, unsigned num, double from, double to)
+{
+   while (!(num & NF_SUBSECTOR))
+   {
+      const lip_node_t *n = &lip_node[num];
+      const double at = hw_view.y * n->nx - hw_view.x * n->ny - n->k;
+      const double by = l->y * n->nx - l->x * n->ny;
+      double a = at + by * from, b = at + by * to, off = n->off;
+      double a_in, b_in;
+      int    side = a > 0.0;
+      if (n->off_at > 0.0f)
+         off = hw_lip_off(n, hw_view.x + l->x * from, hw_view.y + l->y * from)
+             + hw_lip_off(n, hw_view.x + l->x * to, hw_view.y + l->y * to);
+      if (!side)
+      {
+         a = -a;
+         b = -b;
+      }
+      if (a > off && b > off)
+      {
+         num = n->child[side];
+         continue;
+      }
+      /* it is on that side up to a_in, and from b_in on the other */
+      a_in = a > off  ? from + (to - from) * (a - off) / (a - b) : from;
+      b_in = b < -off ? from + (to - from) * (a + off) / (a - b) : to;
+      if (a_in > from)
+         hw_lip_floors(l, n->child[side], from, a_in);
+      if (l->over)
+         return;
+      if (b_in > a_in)
+         hw_lip_floor(l, b_in, 0.0f, 1);
+      if (b_in >= to)
+         return;
+      from = b_in;
+      num  = n->child[!side];
+   }
+   {
+      const float z = HW_F(subsectors[num & ~NF_SUBSECTOR].sector->floorheight);
+      const double at = (hw_view.z - z) / l->drop;
+      /* one that hides nothing as far as it goes is as good as none */
+      const int hides = z <= l->lo && at < to + 0.01;
+      hw_lip_floor(l, to, hides ? z : LIP_NONE, 0);
+      /* and where it hides for as long as that, it is come upon */
+      l->over = hides && to - (at > from ? at : from) > l->step * 1.01;
+   }
+}
+
+static int hw_sprite_lip_hides(const hw_drawn_t *d, const hw_lipline_t *l, int *at, float t)
+{
+   float z;
+   while (*at < l->n && t > l->floor[*at].to)
+      ++*at;
+   if (*at < l->n && !l->floor[*at].ask)
+      z = l->floor[*at].z;
+   else
+      z = HW_F(R_PointInSubsector((fixed_t)((hw_view.x + l->x * t) * 65536.0f),
+               (fixed_t)((hw_view.y + l->y * t) * 65536.0f))->sector->floorheight);
    return z <= d->lo && z > hw_view.z - (hw_view.z - d->zb) * t;
 }
 
 static float hw_sprite_lip(const hw_drawn_t *d, float least)
 {
    const float eye = hw_view.z, from = (eye - d->lo) / (eye - d->zb);
+   const float step = hw_max(LIP_STEP / d->dist, 1.0f / 64.0f);
    float lip = 1.0f;
+   unsigned node = ~0u;
+   hw_lipline_t l;
    int i, k;
+   l.lo   = d->lo;
+   l.drop = eye - d->zb;
+   l.step = step;
    for (i = 0; i < 3; i++)
    {
-      const float x = (i == 0 ? d->x : i == 1 ? d->x0 : d->x1) - hw_view.x;
-      const float y = (i == 0 ? d->y : i == 1 ? d->y0 : d->y1) - hw_view.y;
-      const float step = hw_max(LIP_STEP / d->dist, 1.0f / 64.0f);
       float out = hw_max(from, least), in = out;
-      /* from the view on, the first place there that is hidden */
-      while (in < lip && !hw_sprite_lip_hides(d, x, y, in))
+      int   at = 0, was = 0;
+      l.x = (i == 0 ? d->x : i == 1 ? d->x0 : d->x1) - hw_view.x;
+      l.y = (i == 0 ? d->y : i == 1 ? d->y0 : d->y1) - hw_view.y;
+      l.n = l.over = 0;
+      if (in < lip && !hw_sprite_lip_hides(d, &l, &at, in))
       {
-         out = in;
-         in  = hw_min(in + step, lip);
+         /* from there on, the first place that is hidden */
+         if (numnodes && lip_node)
+         {
+            if (node == ~0u)
+               node = hw_lip_node(d);
+            hw_lip_floors(&l, node, in, lip);
+         }
+         do
+         {
+            was = at;
+            out = in;
+            in  = hw_min(in + step, lip);
+            /* over what hides nothing with no more asked */
+            while (at < l.n && !l.floor[at].ask && l.floor[at].z == LIP_NONE && in <= l.floor[at].to && in < lip)
+            {
+               out = in;
+               in  = hw_min(in + step, lip);
+            }
+         } while (in < lip && !hw_sprite_lip_hides(d, &l, &at, in));
       }
       for (k = 0; k < 5 && out < in; k++)
       {
          const float mid = (in + out) * 0.5f;
-         if (hw_sprite_lip_hides(d, x, y, mid))
+         at = was;
+         if (hw_sprite_lip_hides(d, &l, &at, mid))
             in = mid;
          else
+         {
             out = mid;
+            was = at;
+         }
       }
       lip = hw_min(lip, in);
    }
@@ -6700,6 +6866,43 @@ static int hw_sprite_over(hw_sprset_t *s, int nparts, hw_drawn_t *q)
    const hw_spredge_t *e = s->edge + q->edge;
    float *dist = s->dist + q->quad, l = e[0].s, r = e[q->ncols].s;
    int row, col, more = 0;
+#ifdef HW_SSE2
+   if (q->ncols == 1)
+   {
+      /* its strips four at a time */
+      const __m128i all = _mm_set1_epi32(q->nrows), four = _mm_setr_epi32(0, 1, 2, 3);
+      for (; p < end; p++)
+      {
+         __m128 foot, head, to, least;
+         int any = 0;
+         if (p->dist > q->dist || at[0] <= p->foot || at[q->nrows] >= p->top || r <= p->l || l >= p->r)
+            continue;
+         foot  = _mm_set1_ps(p->foot);
+         head  = _mm_set1_ps(p->top);
+         to    = _mm_set1_ps(p->to);
+         least = _mm_set1_ps(p->dist - SPR_LIFT * 0.25f);
+         for (row = 0; row < q->nrows; row += 4)
+         {
+            const __m128 was = _mm_loadu_ps(dist + row);
+            __m128 is = _mm_and_ps(_mm_cmpgt_ps(_mm_loadu_ps(at + row), foot),
+                  _mm_cmplt_ps(_mm_loadu_ps(at + row + 1), head));
+            is = _mm_and_ps(is, _mm_cmpnlt_ps(was, least));
+            is = _mm_and_ps(is, _mm_castsi128_ps(_mm_cmplt_epi32(_mm_add_epi32(_mm_set1_epi32(row), four), all)));
+            if (!_mm_movemask_ps(is))
+               continue;
+            _mm_storeu_ps(dist + row, _mm_or_ps(_mm_and_ps(is, to), _mm_andnot_ps(is, was)));
+            any = 1;
+         }
+         if (any)
+         {
+            if (p->to < q->front)
+               q->front = p->to;
+            more = 1;
+         }
+      }
+   }
+   else
+#endif
    for (; p < end; p++)
    {
       if (p->dist > q->dist || at[0] <= p->foot || at[q->nrows] >= p->top || r <= p->l || l >= p->r)

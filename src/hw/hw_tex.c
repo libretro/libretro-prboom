@@ -448,6 +448,27 @@ const hw_texinfo_t *HW_TexLumpXlat(int lump, const unsigned char *xlat)
    return HW_TexLump(lump);
 }
 
+/* The same where it is there already, and NULL where it would be made. */
+const hw_texinfo_t *HW_TexLumpMade(int lump, const unsigned char *xlat)
+{
+   unsigned h, i;
+
+   if (lump < 0 || lump >= lump_n)
+      return NULL;
+   if (!xlat)
+      return lump_tab[lump].handle ? &lump_tab[lump] : NULL;
+   h = ((unsigned)lump * 2654435761u) ^ (unsigned)(((size_t)xlat >> 4) * 40503u);
+   for (i = 0; i < 16; i++)
+   {
+      unsigned k = (h + i) & (XLAT_SLOTS - 1);
+      if (!xlat_tab[k].info.handle)
+         break;
+      if (xlat_tab[k].lump == lump && xlat_tab[k].xlat == xlat)
+         return &xlat_tab[k].info;
+   }
+   return NULL;
+}
+
 /* --- brightmaps ---------------------------------------------------------
  * The texels a brightmap marks, as a texture of their own with everything
  * else transparent: drawn over the surface at full brightness. */

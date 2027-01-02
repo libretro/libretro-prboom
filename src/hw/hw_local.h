@@ -173,6 +173,7 @@ const hw_texinfo_t *HW_TexLump(int lump);      /* main thread: makes on a miss *
 struct mobj_s;
 const unsigned char *HW_ThingXlat(const struct mobj_s *mo);
 const hw_texinfo_t *HW_TexLumpXlat(int lump, const unsigned char *xlat);
+const hw_texinfo_t *HW_TexLumpMade(int lump, const unsigned char *xlat);      /* any thread: NULL on a miss */
 /* the light table, and where in it a view with these colormaps starts
  * and how far a row is; 0 when it has not got them */
 unsigned HW_TexMap(void);

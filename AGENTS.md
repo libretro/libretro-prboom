@@ -251,7 +251,11 @@ and nothing of Doom.
   worked on in sets of `SPR_THINGS`, the same ones with one thread as
   with sixteen. `hw_sprites_cut` and `hw_sprites_write` run on any thread
   and touch their own set alone; textures are made and room in the frame
-  is given out on the main one, in order.
+  is given out on the main one, in order. So does `hw_thing_look` with no
+  context, for more things than a set takes: what it would have to make
+  something for it leaves (`THING_LATER`) to the main thread. Where there
+  is SSE2 a strip is made and written by it (`hw_sprite_sunk`,
+  `hw_sprite_quad`): change both ways alike.
 - **Light goes through the game's own table.** World textures hold
   palette numbers, and the shader looks each up in a texture of every
   colormap's 32 rows and inverse row (`hw_make_map`), so a dark blue goes

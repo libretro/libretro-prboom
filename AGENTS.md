@@ -481,6 +481,11 @@ music decoder's output to the mixer's rate.
 - **The game decides what plays.** `s_sound.c`'s whole-number volume
   still says whether a sound is heard; `s_fine_vol`/`s_fine_sep` only
   give the mixer more bits. The sound code draws nothing from `P_Random`.
+- **Time it, do not count it.** With a hardware renderer sound is the most
+  an ordinary map costs the processor, and its loops wait on themselves: an
+  OPL operator is fed back what it gave, so three channels are made side by
+  side (`Modulator__Generate`) in the time of one, with no fewer
+  instructions. `tests/opl` holds them to the template, sample for sample.
 - **The gate.** `make -C tests/sound_unit check` (the kernel, with and
   without the vector loops) and `make -C tests/sound check IWAD=...`
   (steps, full-scale samples, frame count, two runs alike, music), then

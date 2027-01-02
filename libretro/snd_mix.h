@@ -90,11 +90,98 @@
          }
 #endif
 
-#define SNDK_LOOP(SAMPLE)                                             \
+/* Four frames at any step: each pair of samples is read where it lies, and
+ * the rest is done for all four.  The same sums as the loop after it has,
+ * but that a gain that moves is stepped four frames at a time. */
+#ifdef SNDK_SSE2
+static __m128 sndk_pairs_u8(const unsigned char *pcm, uint64_t pos,
+      uint64_t step, __m128 *next)
+{
+   uint16_t p0, p1, p2, p3;
+   __m128i  v;
+   memcpy(&p0, pcm + (size_t)(pos >> 32), 2); pos += step;
+   memcpy(&p1, pcm + (size_t)(pos >> 32), 2); pos += step;
+   memcpy(&p2, pcm + (size_t)(pos >> 32), 2); pos += step;
+   memcpy(&p3, pcm + (size_t)(pos >> 32), 2);
+   v = _mm_unpacklo_epi64(
+         _mm_unpacklo_epi32(_mm_cvtsi32_si128(p0), _mm_cvtsi32_si128(p1)),
+         _mm_unpacklo_epi32(_mm_cvtsi32_si128(p2), _mm_cvtsi32_si128(p3)));
+   *next = _mm_cvtepi32_ps(_mm_sub_epi32(_mm_srli_epi32(v, 8),
+            _mm_set1_epi32(128)));
+   return _mm_cvtepi32_ps(_mm_sub_epi32(
+            _mm_and_si128(v, _mm_set1_epi32(255)), _mm_set1_epi32(128)));
+}
+
+static __m128 sndk_pairs_s16(const int16_t *pcm, uint64_t pos,
+      uint64_t step, __m128 *next)
+{
+   int     p0, p1, p2, p3;
+   __m128i v;
+   memcpy(&p0, pcm + (size_t)(pos >> 32), 4); pos += step;
+   memcpy(&p1, pcm + (size_t)(pos >> 32), 4); pos += step;
+   memcpy(&p2, pcm + (size_t)(pos >> 32), 4); pos += step;
+   memcpy(&p3, pcm + (size_t)(pos >> 32), 4);
+   v = _mm_unpacklo_epi64(
+         _mm_unpacklo_epi32(_mm_cvtsi32_si128(p0), _mm_cvtsi32_si128(p1)),
+         _mm_unpacklo_epi32(_mm_cvtsi32_si128(p2), _mm_cvtsi32_si128(p3)));
+   *next = _mm_cvtepi32_ps(_mm_srai_epi32(v, 16));
+   return _mm_cvtepi32_ps(_mm_srai_epi32(_mm_slli_epi32(v, 16), 16));
+}
+
+#define SNDK_FOURS(PAIRS)                                             \
+   if (i + 4 <= n)                                                    \
+   {                                                                  \
+      const uint64_t step = ((uint64_t)step_i << 32) | step_f;        \
+      uint64_t pos  = ((uint64_t)idx << 32) | frac;                   \
+      __m128i  f4   = _mm_setr_epi32((int)frac,                       \
+            (int)(frac + step_f), (int)(frac + step_f * 2u),          \
+            (int)(frac + step_f * 3u));                               \
+      const __m128i df4 = _mm_set1_epi32((int)(step_f * 4u));         \
+      const __m128  k4  = _mm_setr_ps(0.0f, 1.0f, 2.0f, 3.0f);        \
+      const __m128  vdl = _mm_set1_ps(dl * 4.0f);                     \
+      const __m128  vdr = _mm_set1_ps(dr * 4.0f);                     \
+      __m128 vl = _mm_add_ps(_mm_set1_ps(l),                          \
+            _mm_mul_ps(_mm_set1_ps(dl), k4));                         \
+      __m128 vr = _mm_add_ps(_mm_set1_ps(r),                          \
+            _mm_mul_ps(_mm_set1_ps(dr), k4));                         \
+      const int i4 = i;                                               \
+      const __m128  one = _mm_set1_ps(1.0f / 16777216.0f);            \
+      __m128 vs = _mm_setzero_ps();                                   \
+      for (; i + 4 <= n; i += 4)                                      \
+      {                                                               \
+         float *o = out + i * 2;                                      \
+         __m128 b, a = PAIRS(pcm, pos, step, &b), sl, sr;             \
+         vs  = _mm_add_ps(a, _mm_mul_ps(_mm_sub_ps(b, a),             \
+                  _mm_mul_ps(_mm_cvtepi32_ps(_mm_srli_epi32(f4, 8)),  \
+                     one)));                                          \
+         sl  = _mm_mul_ps(vs, vl);                                    \
+         sr  = _mm_mul_ps(vs, vr);                                    \
+         _mm_storeu_ps(o, _mm_add_ps(_mm_loadu_ps(o),                 \
+                  _mm_unpacklo_ps(sl, sr)));                          \
+         _mm_storeu_ps(o + 4, _mm_add_ps(_mm_loadu_ps(o + 4),         \
+                  _mm_unpackhi_ps(sl, sr)));                          \
+         f4   = _mm_add_epi32(f4, df4);                               \
+         vl   = _mm_add_ps(vl, vdl);                                  \
+         vr   = _mm_add_ps(vr, vdr);                                  \
+         pos += step * 4u;                                            \
+      }                                                               \
+      s    = _mm_cvtss_f32(_mm_shuffle_ps(vs, vs,                     \
+               _MM_SHUFFLE(3, 3, 3, 3)));                             \
+      idx  = (uint32_t)(pos >> 32);                                   \
+      frac = (uint32_t)pos;                                           \
+      l   += dl * (float)(i - i4);                                    \
+      r   += dr * (float)(i - i4);                                    \
+   }
+#else
+#define SNDK_FOURS(PAIRS)
+#endif
+
+#define SNDK_LOOP(SAMPLE, PAIRS)                                      \
    uint32_t idx = *pidx, frac = *pfrac;                               \
    float l = *pl, r = *pr, s = 0.0f;                                  \
    int i = 0;                                                         \
-   if (!step_i && (step_f == 0x40000000u || step_f == 0x80000000u))   \
+   if (!step_i && (step_f == 0x40000000u || step_f == 0x80000000u)    \
+         && !(frac & (step_f - 1u)))                                  \
    {                                                                  \
       /* A quarter or a half step (11025 or 22050 Hz in a 44100 Hz    \
        * mix): up to the first frame that starts a sample, then four  \
@@ -132,6 +219,7 @@
          }                                                            \
       }                                                               \
    }                                                                  \
+   SNDK_FOURS(PAIRS)                                                  \
    for (; i < n; i++)                                                 \
    {                                                                  \
       float a = (float)SAMPLE(pcm, idx);                              \
@@ -154,14 +242,14 @@ static float sndk_mix_u8(const unsigned char *pcm, uint32_t *pidx,
       uint32_t *pfrac, uint32_t step_i, uint32_t step_f, float *out,
       int n, float *pl, float *pr, float dl, float dr)
 {
-   SNDK_LOOP(SNDK_U8);
+   SNDK_LOOP(SNDK_U8, sndk_pairs_u8);
 }
 
 static float sndk_mix_s16(const int16_t *pcm, uint32_t *pidx,
       uint32_t *pfrac, uint32_t step_i, uint32_t step_f, float *out,
       int n, float *pl, float *pr, float dl, float dr)
 {
-   SNDK_LOOP(SNDK_S16);
+   SNDK_LOOP(SNDK_S16, sndk_pairs_s16);
 }
 
 /* One value held for n frames. */
@@ -389,39 +477,58 @@ static float sndk_limit(sndk_limit_t *lm, float *buf, int frames)
       lm->n     = 1;
    }
 
-   for (j = 0; j < frames; j++)
    {
-      float a = in[j * 2] < 0.0f ? -in[j * 2] : in[j * 2];
-      float b = in[j * 2 + 1] < 0.0f ? -in[j * 2 + 1] : in[j * 2 + 1];
-      float p = a > b ? a : b;
-      float v = lm->need + (1.0f - lm->need) * lm->rise;
-      float m, g;
+      /* kept at hand: the samples written are no less floats than these */
       const unsigned mask = SNDK_LOOK_MAX * 2 - 1;
+      const float  rise = lm->rise;
+      const double of   = (double)look;
+      float        need = lm->need, low = lm->qv[lm->qh & mask];
+      unsigned     n = lm->n, qh = lm->qh, qt = lm->qt;
+      double       sum = lm->sum;
+      int          quiet = lm->quiet, bp = lm->bp;
 
-      if (v > 0.999f)
-         v = 1.0f;
-      if (p > SNDK_CEILING && SNDK_CEILING / p < v)
-         v = SNDK_CEILING / p;
-      lm->need  = v;
-      lm->quiet = (v == 1.0f) ? lm->quiet + 1 : 0;
+      for (j = 0; j < frames; j++)
+      {
+         float a = in[j * 2] < 0.0f ? -in[j * 2] : in[j * 2];
+         float b = in[j * 2 + 1] < 0.0f ? -in[j * 2 + 1] : in[j * 2 + 1];
+         float p = a > b ? a : b;
+         float v = need + (1.0f - need) * rise;
+         float g;
 
-      while (lm->qt != lm->qh && lm->qv[(lm->qt - 1) & mask] >= v)
-         lm->qt--;
-      lm->qv[lm->qt & mask] = v;
-      lm->qi[lm->qt & mask] = lm->n;
-      lm->qt++;
-      while (lm->n - lm->qi[lm->qh & mask] > (unsigned)look)
-         lm->qh++;
-      lm->n++;
-      m = lm->qv[lm->qh & mask];
+         if (v > 0.999f)
+            v = 1.0f;
+         if (p > SNDK_CEILING && SNDK_CEILING / p < v)
+            v = SNDK_CEILING / p;
+         need  = v;
+         quiet = (v == 1.0f) ? quiet + 1 : 0;
 
-      lm->sum += (double)m - (double)lm->box[lm->bp];
-      lm->box[lm->bp] = m;
-      if (++lm->bp == look)
-         lm->bp = 0;
-      g = (float)(lm->sum / (double)look);
-      buf[j * 2]     *= g;
-      buf[j * 2 + 1] *= g;
+         while (qt != qh && lm->qv[(qt - 1) & mask] >= v)
+            qt--;
+         if (qt == qh)
+            low = v;
+         lm->qv[qt & mask] = v;
+         lm->qi[qt & mask] = n;
+         qt++;
+         /* one a frame at most is too old: each has a frame of its own */
+         if (n - lm->qi[qh & mask] > (unsigned)look)
+            low = lm->qv[++qh & mask];
+         n++;
+
+         sum += (double)low - (double)lm->box[bp];
+         lm->box[bp] = low;
+         if (++bp == look)
+            bp = 0;
+         g = (float)(sum / of);
+         buf[j * 2]     *= g;
+         buf[j * 2 + 1] *= g;
+      }
+      lm->need  = need;
+      lm->n     = n;
+      lm->qh    = qh;
+      lm->qt    = qt;
+      lm->sum   = sum;
+      lm->quiet = quiet;
+      lm->bp    = bp;
    }
    if (lm->quiet > look * 2 + 2)
       sndk_limit_rest(lm);

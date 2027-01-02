@@ -6830,8 +6830,10 @@ static void hw_sprites_by_strip(hw_sprset_t *s, int n)
 }
 
 /* The parts of a sprite that are drawn nearer than it is, which are all of
- * it that may be over what is in front of it; and the box around them. */
-static int hw_sprite_parts(hw_sprset_t *s, const hw_drawn_t *d, hw_sprpart_t *box)
+ * it that may be over what is in front of it; and the box around them.
+ * `steady` is told whether they are one under the other, each as far as the
+ * one over it or so much nearer that what that one moves it moves again. */
+static int hw_sprite_parts(hw_sprset_t *s, const hw_drawn_t *d, hw_sprpart_t *box, int *steady)
 {
    const float *dist = s->dist + d->quad, *at = s->row_at + d->row;
    const hw_spredge_t *e = s->edge + d->edge;
@@ -6839,6 +6841,7 @@ static int hw_sprite_parts(hw_sprset_t *s, const hw_drawn_t *d, hw_sprpart_t *bo
    int row, col;
    box->foot = box->l = box->to = 1.0e9f;
    box->top  = box->r = -1.0e9f;
+   *steady   = d->ncols == 1;
    for (row = 0; row < d->nrows; row++)
       for (col = 0; col < d->ncols; col++, dist++)
       {
@@ -6852,6 +6855,9 @@ static int hw_sprite_parts(hw_sprset_t *s, const hw_drawn_t *d, hw_sprpart_t *bo
          if (p->foot < box->foot) box->foot = p->foot;
          if (p->l    < box->l)    box->l    = p->l;
          if (p->r    > box->r)    box->r    = p->r;
+         if (p > s->part && (p->top != p[-1].foot
+                  || (p->dist != p[-1].dist && p[-1].to < p->dist - SPR_LIFT * 0.25f)))
+            *steady = 0;
          p++;
       }
    return (int)(p - s->part);
@@ -6859,50 +6865,35 @@ static int hw_sprite_parts(hw_sprset_t *s, const hw_drawn_t *d, hw_sprpart_t *bo
 
 /* What of q those are over, though it is in front, is drawn nearer still.
  * Returns whether anything was. */
-static int hw_sprite_over(hw_sprset_t *s, int nparts, hw_drawn_t *q)
+static int hw_sprite_over(hw_sprset_t *s, int nparts, int steady, hw_drawn_t *q)
 {
    const hw_sprpart_t *p = s->part, *end = p + nparts;
    const float *at = s->row_at + q->row;
    const hw_spredge_t *e = s->edge + q->edge;
    float *dist = s->dist + q->quad, l = e[0].s, r = e[q->ncols].s;
    int row, col, more = 0;
-#ifdef HW_SSE2
-   if (q->ncols == 1)
+   if (steady && q->ncols == 1)
    {
-      /* its strips four at a time */
-      const __m128i all = _mm_set1_epi32(q->nrows), four = _mm_setr_epi32(0, 1, 2, 3);
-      for (; p < end; p++)
+      /* of those over a strip the lowest has the last word, and a strip it
+       * does not move none does: down both of them once */
+      if (r <= p->l || l >= p->r)
+         return 0;
+      for (row = 0; row < q->nrows; row++)
       {
-         __m128 foot, head, to, least;
-         int any = 0;
-         if (p->dist > q->dist || at[0] <= p->foot || at[q->nrows] >= p->top || r <= p->l || l >= p->r)
-            continue;
-         foot  = _mm_set1_ps(p->foot);
-         head  = _mm_set1_ps(p->top);
-         to    = _mm_set1_ps(p->to);
-         least = _mm_set1_ps(p->dist - SPR_LIFT * 0.25f);
-         for (row = 0; row < q->nrows; row += 4)
+         while (p + 1 < end && p[1].top > at[row + 1])
+            p++;
+         if (p->top > at[row + 1] && p->foot < at[row] && p->dist <= q->dist
+               && dist[row] >= p->dist - SPR_LIFT * 0.25f)
          {
-            const __m128 was = _mm_loadu_ps(dist + row);
-            __m128 is = _mm_and_ps(_mm_cmpgt_ps(_mm_loadu_ps(at + row), foot),
-                  _mm_cmplt_ps(_mm_loadu_ps(at + row + 1), head));
-            is = _mm_and_ps(is, _mm_cmpnlt_ps(was, least));
-            is = _mm_and_ps(is, _mm_castsi128_ps(_mm_cmplt_epi32(_mm_add_epi32(_mm_set1_epi32(row), four), all)));
-            if (!_mm_movemask_ps(is))
-               continue;
-            _mm_storeu_ps(dist + row, _mm_or_ps(_mm_and_ps(is, to), _mm_andnot_ps(is, was)));
-            any = 1;
-         }
-         if (any)
-         {
+            dist[row] = p->to;
             if (p->to < q->front)
                q->front = p->to;
             more = 1;
          }
       }
+      q->look |= more;
+      return more;
    }
-   else
-#endif
    for (; p < end; p++)
    {
       if (p->dist > q->dist || at[0] <= p->foot || at[q->nrows] >= p->top || r <= p->l || l >= p->r)
@@ -7016,7 +7007,7 @@ static void hw_sprites_order(hw_sprset_t *s, int n, int pulled)
          const hw_bydist_t *p = &by[i];
          hw_drawn_t *d = &drawn[p->i];
          hw_sprpart_t box;
-         int nparts;
+         int nparts, steady;
          if (p->s1 - p->s0 >= SPR_WIDE)
             before[SPR_STRIPS]--;
          else
@@ -7025,7 +7016,7 @@ static void hw_sprites_order(hw_sprset_t *s, int n, int pulled)
          if (!d->look)
             continue;
          d->look = 0;
-         if (!(nparts = hw_sprite_parts(s, d, &box)))
+         if (!(nparts = hw_sprite_parts(s, d, &box, &steady)))
             continue;
          for (b = p->s0; b <= p->s1 + 1; b++)
          {
@@ -7046,7 +7037,7 @@ static void hw_sprites_order(hw_sprset_t *s, int n, int pulled)
                   continue;
                o = &drawn[q->i];
                if (s->row_at[o->row] > box.foot && s->row_at[o->row + (unsigned)o->nrows] < box.top)
-                  more |= hw_sprite_over(s, nparts, o);
+                  more |= hw_sprite_over(s, nparts, steady, o);
             }
          }
       }

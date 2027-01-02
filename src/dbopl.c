@@ -132,8 +132,8 @@ static Channel* Channel__BlockTemplate(Channel *self, Chip* chip,
                                 Bit32u samples, Bit32s* output,
                                 SynthMode mode );
 #if ( DBOPL_WAVE == WAVE_TABLEMUL )
-static Channel* Channel__Block2(Channel *self, Chip* chip,
-                                Bit32u samples, Bit32s* output, int am );
+static void Channel__Blocks2(Channel **chan, int count, Chip *chip,
+                             Bit32u samples, Bit32s *output );
 #endif
 #define BLOCK_TEMPLATE(mode) \
     static Channel* Channel__BlockTemplate_ ## mode(Channel *self, Chip* chip, \
@@ -146,12 +146,14 @@ static Channel* Channel__Block2(Channel *self, Chip* chip,
 static Channel* Channel__BlockTemplate_sm2AM(Channel *self, Chip* chip,
                                 Bit32u samples, Bit32s* output)
 {
-  return Channel__Block2(self, chip, samples, output, TRUE);
+  Channel__Blocks2(&self, 1, chip, samples, output);
+  return self + 1;
 }
 static Channel* Channel__BlockTemplate_sm2FM(Channel *self, Chip* chip,
                                 Bit32u samples, Bit32s* output)
 {
-  return Channel__Block2(self, chip, samples, output, FALSE);
+  Channel__Blocks2(&self, 1, chip, samples, output);
+  return self + 1;
 }
 #else
 BLOCK_TEMPLATE(sm2AM)
@@ -977,62 +979,140 @@ static Bit32u Operator__ForwardRun(Operator *self, Bit32u most, Bit32s *mul ) {
   return quiet + 1;
 }
 
-/* A channel of two operators, mono: what sm2AM and sm2FM would do in the
- * template, sample for sample, a stretch of steady volumes at a time. */
-static Channel* Channel__Block2(Channel *self, Chip* chip,
-                                Bit32u samples, Bit32s* output, int am ) {
-  Operator *op0 = &self->op[0], *op1 = &self->op[1];
-  const Bit16s *wave0 = op0->waveBase, *wave1 = op1->waveBase;
-  Bit32u mask0 = op0->waveMask, mask1 = op1->waveMask;
-  Bit32u index0 = op0->waveIndex, index1 = op1->waveIndex;
-  Bit32u add0, add1, run0 = 0, run1 = 0;
-  Bit32s old0 = self->old[0], old1 = self->old[1], mul0 = 0, mul1 = 0;
-  Bit8u feedback = self->feedback;
+/* The first operators of three channels.  Each of an operator's samples waits
+ * for the one before it, which it is fed back: three that have nothing to do
+ * with each other are made in the time of one.  `mod` gets what each gives the
+ * channel's second operator. */
+#define MOD_STEP( _N_ ) \
+      mod = (Bit32u)( old0_##_N_ + old1_##_N_ ) >> op[ _N_ ].feedback; \
+      old0_##_N_ = old1_##_N_; \
+      index_##_N_ += op[ _N_ ].add; \
+      op[ _N_ ].mod[ i ] = old0_##_N_; \
+      old1_##_N_ = ( op[ _N_ ].wave[ ( ( index_##_N_ >> WAVE_SH ) + mod ) & op[ _N_ ].mask ] * op[ _N_ ].mul ) >> MUL_SH;
+#define MOD_LOAD( _N_ ) \
+    Bit32u index_##_N_ = op[ _N_ ].self->op[0].waveIndex; \
+    Bit32s old0_##_N_ = op[ _N_ ].self->old[0], old1_##_N_ = op[ _N_ ].self->old[1];
+#define MOD_KEEP( _N_ ) \
+    op[ _N_ ].self->op[0].waveIndex = index_##_N_; \
+    op[ _N_ ].self->old[0] = old0_##_N_; \
+    op[ _N_ ].self->old[1] = old1_##_N_;
 
-  if ( Operator__Silent( op1 ) && ( !am || Operator__Silent( op0 ) ) ) {
-    self->old[0] = self->old[1] = 0;
-    return self + 1;
-  }
-  Operator__Prepare( op0, chip );
-  Operator__Prepare( op1, chip );
-  add0 = op0->waveCurrent;
-  add1 = op1->waveCurrent;
-  while ( samples ) {
-    Bit32u i, n;
-    if ( !run0 )
-      run0 = Operator__ForwardRun( op0, samples, &mul0 );
-    if ( !run1 )
-      run1 = Operator__ForwardRun( op1, samples, &mul1 );
-    n = run0 < run1 ? run0 : run1;
-    if ( am ) {
-      for ( i = 0; i < n; i++ ) {
-        Bit32u mod = (Bit32u)( old0 + old1 ) >> feedback;
-        old0 = old1;
-        index0 += add0;
-        index1 += add1;
-        old1 = ( wave0[ ( ( index0 >> WAVE_SH ) + mod ) & mask0 ] * mul0 ) >> MUL_SH;
-        output[ i ] += old0 + ( ( wave1[ ( index1 >> WAVE_SH ) & mask1 ] * mul1 ) >> MUL_SH );
-      }
-    } else {
-      for ( i = 0; i < n; i++ ) {
-        Bit32u mod = (Bit32u)( old0 + old1 ) >> feedback;
-        old0 = old1;
-        index0 += add0;
-        index1 += add1;
-        old1 = ( wave0[ ( ( index0 >> WAVE_SH ) + mod ) & mask0 ] * mul0 ) >> MUL_SH;
-        output[ i ] += ( wave1[ ( ( index1 >> WAVE_SH ) + (Bit32u)old0 ) & mask1 ] * mul1 ) >> MUL_SH;
-      }
+#define BLOCK_MOST 512u
+
+typedef struct {
+  Channel *self;
+  const Bit16s *wave;
+  Bit32u mask, add, run;
+  Bit32s mul, *mod;
+  Bit8u feedback, am;
+} Modulator;
+
+static void Modulator__Generate(Modulator *op, int count, Bit32u samples ) {
+  Bit32u at = 0;
+  int k;
+  for ( k = 0; k < count; k++ )
+    op[ k ].run = 0;
+  while ( at < samples ) {
+    Bit32u i, end = samples, mod;
+    for ( k = 0; k < count; k++ ) {
+      if ( op[ k ].run <= at )
+        op[ k ].run = at + Operator__ForwardRun( &op[ k ].self->op[0], samples - at, &op[ k ].mul );
+      if ( op[ k ].run < end )
+        end = op[ k ].run;
     }
-    output  += n;
-    samples -= n;
-    run0    -= n;
-    run1    -= n;
+    if ( count == 3 ) {
+      MOD_LOAD( 0 )
+      MOD_LOAD( 1 )
+      MOD_LOAD( 2 )
+      for ( i = at; i < end; i++ ) {
+        MOD_STEP( 0 )
+        MOD_STEP( 1 )
+        MOD_STEP( 2 )
+      }
+      MOD_KEEP( 0 )
+      MOD_KEEP( 1 )
+      MOD_KEEP( 2 )
+    } else if ( count == 2 ) {
+      MOD_LOAD( 0 )
+      MOD_LOAD( 1 )
+      for ( i = at; i < end; i++ ) {
+        MOD_STEP( 0 )
+        MOD_STEP( 1 )
+      }
+      MOD_KEEP( 0 )
+      MOD_KEEP( 1 )
+    } else {
+      MOD_LOAD( 0 )
+      for ( i = at; i < end; i++ ) {
+        MOD_STEP( 0 )
+      }
+      MOD_KEEP( 0 )
+    }
+    at = end;
   }
-  op0->waveIndex = index0;
-  op1->waveIndex = index1;
-  self->old[0]   = old0;
-  self->old[1]   = old1;
-  return self + 1;
+}
+
+/* And the second, of which none waits for another. */
+static void Carrier__Generate(Modulator *op, Bit32u samples, Bit32s *output ) {
+  Operator *self = &op->self->op[1];
+  const Bit16s *wave = self->waveBase;
+  const Bit32s *in = op->mod;
+  Bit32u mask = self->waveMask, index = self->waveIndex, add = self->waveCurrent;
+  while ( samples ) {
+    Bit32s mul;
+    Bit32u i, n = Operator__ForwardRun( self, samples, &mul );
+    if ( op->am ) {
+      for ( i = 0; i < n; i++ ) {
+        index += add;
+        output[ i ] += in[ i ] + ( ( wave[ ( index >> WAVE_SH ) & mask ] * mul ) >> MUL_SH );
+      }
+    } else if ( mul ) {
+      for ( i = 0; i < n; i++ ) {
+        index += add;
+        output[ i ] += ( wave[ ( ( index >> WAVE_SH ) + (Bit32u)in[ i ] ) & mask ] * mul ) >> MUL_SH;
+      }
+    } else
+      index += add * n;
+    output  += n;
+    in      += n;
+    samples -= n;
+  }
+  self->waveIndex = index;
+}
+
+/* Channels of two operators, mono: what sm2AM and sm2FM would do in the
+ * template, sample for sample, a stretch of steady volumes at a time. */
+static void Channel__Blocks2(Channel **chan, int count, Chip *chip,
+                             Bit32u samples, Bit32s *output ) {
+  static Bit32s mods[3][BLOCK_MOST];
+  Modulator op[3];
+  int k, n = 0;
+  for ( k = 0; k < count; k++ ) {
+    Channel *self = chan[ k ];
+    Operator *op0 = &self->op[0], *op1 = &self->op[1];
+    int am = self->synthHandler == Channel__BlockTemplate_sm2AM;
+    if ( Operator__Silent( op1 ) && ( !am || Operator__Silent( op0 ) ) )
+      self->old[0] = self->old[1] = 0;
+    else {
+      Operator__Prepare( op0, chip );
+      Operator__Prepare( op1, chip );
+      op[ n ].self     = self;
+      op[ n ].wave     = op0->waveBase;
+      op[ n ].mask     = op0->waveMask;
+      op[ n ].add      = op0->waveCurrent;
+      op[ n ].feedback = self->feedback;
+      op[ n ].am       = (Bit8u)am;
+      op[ n ].mod      = mods[ n ];
+      n++;
+    }
+    if ( n == 3 || ( n && k == count - 1 ) ) {
+      int m;
+      Modulator__Generate( op, n, samples );
+      for ( m = 0; m < n; m++ )
+        Carrier__Generate( &op[ m ], samples, output );
+      n = 0;
+    }
+  }
 }
 #endif
 
@@ -1400,13 +1480,18 @@ void Chip__GenerateBlock2(Chip *self, Bitu total, Bit32s* output ) {
                 Channel *ch;
     int count;
 
-    Bit32u samples = Chip__ForwardLFO( self, total );
+    Channel *twos[9];
+    Bit32u samples = Chip__ForwardLFO( self, total < BLOCK_MOST ? (Bit32u)total : BLOCK_MOST );
     memset(output, 0, sizeof(Bit32s) * samples);
     count = 0;
     for ( ch = self->chan; ch < self->chan + 9; ) {
-      count++;
-      ch = (ch->synthHandler)( ch, self, samples, output );
+      if ( ch->synthHandler == Channel__BlockTemplate_sm2FM
+          || ch->synthHandler == Channel__BlockTemplate_sm2AM )
+        twos[ count++ ] = ch++;
+      else
+        ch = (ch->synthHandler)( ch, self, samples, output );
     }
+    Channel__Blocks2( twos, count, self, samples, output );
     total -= samples;
     output += samples;
   }

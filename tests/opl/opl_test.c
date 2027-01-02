@@ -1,5 +1,6 @@
 /* opl_test.c: the music chip's two-operator channels, which are made a
- * stretch of steady volume at a time (Channel__Block2), against the
+ * stretch of steady volume at a time, three channels' first operators side by
+ * side (Channel__Blocks2), against the
  * template that makes them a sample at a time: the same samples, and the
  * same chip after them, whatever is in its registers.
  *

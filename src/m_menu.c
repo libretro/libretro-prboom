@@ -4870,7 +4870,8 @@ static void M_LeaveSetup(void)
 
 /* A state was loaded into the menus as they are, was the one that was up. It
  * has which item of a setup screen, but not what the screen shows or an edit:
- * when those are not of this one, it is the menu before it that is up. */
+ * when those are not of this one, it is the menu before it that is up.  With
+ * none up it is only the one that was last, and stays that. */
 void M_SetupLoaded(const menu_t *was, int item)
 {
   static menu_t *const screens[] = { &KeybndDef, &WeaponDef, &StatusHUDDef,
@@ -4897,13 +4898,14 @@ void M_SetupLoaded(const menu_t *was, int item)
   if (setup_active)
     M_LeaveSetup();
   setup_select = setup_gather = FALSE;
+  if (!menuactive)
+    return;
   for (i = 0; i < (int)(sizeof(screens) / sizeof(screens[0])); i++)
     if (currentMenu == screens[i])
     {
       currentMenu = currentMenu->prevMenu;
       itemOn      = currentMenu->lastOn;
-      if (menuactive)
-        menuactive = mnact_float;
+      menuactive  = mnact_float;
       break;
     }
 }

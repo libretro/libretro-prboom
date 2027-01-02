@@ -31,6 +31,8 @@
  *
  *-----------------------------------------------------------------------------*/
 
+#include <stddef.h>
+
 #include "doomstat.h"
 #include "r_main.h"
 #include "p_maputl.h"
@@ -482,6 +484,16 @@ static int P_PointerSpecialFields(int type)
   return 0;
 }
 
+static const uintptr_t no_thing;
+
+/* the number a thing is saved as, or none for what is no longer one */
+static void P_PutThing(uint8_t *out, const mobj_t *thing)
+{
+  const thinker_t *number = thing->thinker.function.arg1 ==
+    (void (*)(void *))P_MobjThinker ? thing->thinker.prev : NULL;
+  memcpy(out, &number, sizeof(number));
+}
+
 void P_ArchiveThinkers (void)
 {
   thinker_t *th;
@@ -504,130 +516,112 @@ void P_ArchiveThinkers (void)
   for (th = thinkercap.next ; th != &thinkercap ; th=th->next)
     if (th->function.arg1 == (void (*)(void *))P_MobjThinker)
       {
-        mobj_t tmp;
+        const mobj_t *mo = (const mobj_t *)th;
+        uint8_t      *out;
+        uintptr_t     state = (uintptr_t)(mo->state - states);
 
         *save_p++ = tc_mobj;
         PADSAVEOUT();
+        out = save_p;
 
-        /* All pointer->index fixups happen in this aligned local copy,
-         * which is then memcpy'd out, instead of patching through a
-         * mobj_t* cast of save_p: PADSAVEP only aligns to 4 and mobj_t
-         * holds pointers, so the in-buffer member accesses were
-         * misaligned (UBSan; faults on strict-alignment targets).  The
-         * emitted bytes -- and therefore the savegame format -- are
-         * identical for both layouts. */
-        memcpy (&tmp, th, sizeof(tmp));
-        tmp.state = (state_t *)(tmp.state - states);
-        /* links a load makes again: left out, so that the same world is
-         * the same bytes wherever its objects happen to live */
-        tmp.thinker.next  = NULL;
-        tmp.thinker.cnext = NULL;
-        tmp.thinker.cprev = NULL;
-        tmp.thinker.function.arg1 = NULL;
-        tmp.thinker.references = 0;     /* counted again */
-        tmp.snext     = NULL;
-        tmp.sprev     = NULL;
-        tmp.bnext     = NULL;
-        tmp.bprev     = NULL;
-        tmp.subsector = NULL;
-        tmp.info      = NULL;
-        tmp.touching_sectorlist = NULL;
-
+        /* The object is copied out once and its pointers are then written
+         * over, by memcpy as the buffer is aligned to 4 only.  Patched in a
+         * copy of its own that is copied out after, each small write would
+         * be waited for by the wide reads of the second copy.
+         *
+         * cph 2006/07/30 -
+         * The end of mobj_t changed from
+         *  dbool   invisible;
+         *  mobj_t* lastenemy;
+         *  mobj_t* above_monster;
+         *  mobj_t* below_monster;
+         *  void* touching_sectorlist;
+         * to
+         *  mobj_t* lastenemy;
+         *  void* touching_sectorlist;
+         *  fixed_t PrevX, PrevY, PrevZ, padding;
+         * at prboom 2.4.4. There is code here to preserve the savegame format.
+         *
+         * touching_sectorlist is reconstructed anyway, so we now leave off the
+         * last 2 words of mobj_t, write 5 words of 0 and then write lastenemy
+         * into the second of these.
+         *
+         * That layout predates the Heretic/Hexen fields, which were appended
+         * after the old end of mobj_t; its fixed "all but the last words"
+         * arithmetic would truncate them (losing tid, the death action
+         * special, the damage override and floorclip).  Raven saves are not
+         * format-compatible with anything else anyway (see the RVN tag), so
+         * they store the full struct. */
         if (raven)
         {
-          tmp.touching_sectorlist = NULL;
-          tmp.user_vars = NULL;
-          tmp.translation = NULL;
-
-          if (tmp.lastenemy)
-            tmp.lastenemy = tmp.lastenemy->thinker.function.arg1 ==
-              (void (*)(void *))P_MobjThinker ?
-              (mobj_t *) tmp.lastenemy->thinker.prev : NULL;
+          memcpy(out, mo, sizeof(*mo));
+          save_p += sizeof(*mo);
         }
+        else
+        {
+          memcpy(out, mo, sizeof(*mo) - 2*sizeof(void*));
+          save_p += sizeof(*mo) - 2*sizeof(void*) - 4*sizeof(fixed_t);
+          memset(save_p, 0, 5*sizeof(void*));
+        }
+#define PUT(field, value) memcpy(out + offsetof(mobj_t, field), &(value), sizeof(mo->field))
+        PUT(state, state);
+        /* links a load makes again: left out, so that the same world is
+         * the same bytes wherever its objects happen to live.  The thinker's
+         * prev is the object's own number (P_ThinkerToIndex). */
+        PUT(thinker.next, no_thing);
+        PUT(thinker.cnext, no_thing);
+        PUT(thinker.cprev, no_thing);
+        PUT(thinker.function, no_thing);
+        PUT(thinker.references, no_thing);      /* counted again */
+        PUT(snext, no_thing);
+        PUT(sprev, no_thing);
+        PUT(bnext, no_thing);
+        PUT(bprev, no_thing);
+        PUT(subsector, no_thing);
+        PUT(info, no_thing);
+        PUT(touching_sectorlist, no_thing);
 
         // killough 2/14/98: convert pointers into indices.
         // Fixes many savegame problems, by properly saving
         // target and tracer fields. Note: we store NULL if
         // the thinker pointed to by these fields is not a
         // mobj thinker.
-
-        if (tmp.target)
-          tmp.target = tmp.target->thinker.function.arg1 ==
-            (void (*)(void *))P_MobjThinker ?
-            (mobj_t *) tmp.target->thinker.prev : NULL;
-
-        if (tmp.tracer)
-          tmp.tracer = tmp.tracer->thinker.function.arg1 ==
-            (void (*)(void *))P_MobjThinker ?
-            (mobj_t *) tmp.tracer->thinker.prev : NULL;
-
-        /* pointer-valued raven specials get the same index treatment;
-         * integer-valued ones are saved verbatim by the memcpy below */
-        if (raven)
+        if (mo->target)
+          P_PutThing(out + offsetof(mobj_t, target), mo->target);
+        if (mo->tracer)
+          P_PutThing(out + offsetof(mobj_t, tracer), mo->tracer);
+        if (mo->player)
         {
-          int psf = P_PointerSpecialFields(tmp.type);
-
-          if ((psf & PSF_SPECIAL1) && tmp.special1.m)
-            tmp.special1.m = tmp.special1.m->thinker.function.arg1 ==
-              (void (*)(void *))P_MobjThinker ?
-              (mobj_t *) tmp.special1.m->thinker.prev : NULL;
-
-          if ((psf & PSF_SPECIAL2) && tmp.special2.m)
-            tmp.special2.m = tmp.special2.m->thinker.function.arg1 ==
-              (void (*)(void *))P_MobjThinker ?
-              (mobj_t *) tmp.special2.m->thinker.prev : NULL;
+          const uintptr_t player = (uintptr_t)((mo->player - players) + 1);
+          PUT(player, player);
         }
 
-        if (tmp.player)
-          tmp.player = (player_t *)((tmp.player-players) + 1);
-
         if (raven)
         {
-          /* The legacy stream layout below predates the Heretic/Hexen
-           * fields, which were appended after the old end of mobj_t; its
-           * fixed "all but the last words" arithmetic would truncate them
-           * (losing tid, the death action special, the damage override and
-           * floorclip).  Raven saves are not format-compatible with anything
-           * else anyway (see the RVN tag), so store the full struct. */
-          memcpy (save_p, &tmp, sizeof(tmp));
-          save_p += sizeof(tmp);
+          const int psf = P_PointerSpecialFields(mo->type);
+
+          PUT(user_vars, no_thing);
+          PUT(translation, no_thing);
+          if (mo->lastenemy)
+            P_PutThing(out + offsetof(mobj_t, lastenemy), mo->lastenemy);
+          /* pointer-valued raven specials get the same index treatment;
+           * integer-valued ones are saved as they are */
+          if ((psf & PSF_SPECIAL1) && mo->special1.m)
+            P_PutThing(out + offsetof(mobj_t, special1.m), mo->special1.m);
+          if ((psf & PSF_SPECIAL2) && mo->special2.m)
+            P_PutThing(out + offsetof(mobj_t, special2.m), mo->special2.m);
         }
         else
         {
-	/* cph 2006/07/30 - 
-	 * The end of mobj_t changed from
-	 *  dbool   invisible;
-	 *  mobj_t* lastenemy;
-	 *  mobj_t* above_monster;
-	 *  mobj_t* below_monster;
-	 *  void* touching_sectorlist;
-	 * to
-	 *  mobj_t* lastenemy;
-	 *  void* touching_sectorlist;
-	 *  fixed_t PrevX, PrevY, PrevZ, padding;
-	 * at prboom 2.4.4. There is code here to preserve the savegame format.
-	 *
-	 * touching_sectorlist is reconstructed anyway, so we now leave off the
-	 * last 2 words of mobj_t, write 5 words of 0 and then write lastenemy
-	 * into the second of these.
-	 */
-        tmp.lastenemy = NULL;   /* goes after the rest, below */
-        memcpy (save_p, &tmp, sizeof(tmp) - 2*sizeof(void*));
-        save_p += sizeof(tmp) - 2*sizeof(void*) - 4*sizeof(fixed_t);
-        memset (save_p, 0, 5*sizeof(void*));
-
-        // killough 2/14/98: new field: save last known enemy. Prevents
-        // monsters from going to sleep after killing monsters and not
-        // seeing player anymore.
-
-        if (((mobj_t*)th)->lastenemy && ((mobj_t*)th)->lastenemy->thinker.function.arg1 == (void (*)(void *))P_MobjThinker) {
-          memcpy (save_p + sizeof(void*), &(((mobj_t*)th)->lastenemy->thinker.prev), sizeof(void*));
-	}
-
-        // killough 2/14/98: end changes
-
-        save_p += 5*sizeof(void*);
+          /* killough 2/14/98: save last known enemy. Prevents monsters from
+           * going to sleep after killing monsters and not seeing player
+           * anymore. */
+          PUT(lastenemy, no_thing);
+          if (mo->lastenemy)
+            P_PutThing(save_p + sizeof(void*), mo->lastenemy);
+          save_p += 5*sizeof(void*);
         }
+#undef PUT
       }
 
   // add a terminating marker
@@ -835,7 +829,8 @@ void P_UnArchiveThinkers (void)
         memset ((char *)mobj + copied, 0, sizeof(mobj_t) - copied);
       }
       }
-      if (!raven)
+      if (!raven && (other_tables || (unsigned)mobj->type >= (unsigned)num_mobj_types
+            || (uintptr_t)mobj->state >= (uintptr_t)num_states))
         P_MendThing(mobj);
       mobj->state = states + (uintptr_t) mobj->state;
 
@@ -2313,6 +2308,7 @@ void P_ArchiveZDoom(void)
 {
   thinker_t *th;
   int        w[ZDOOM_THING], i, count = 0, any;
+  size_t     since;
 
   if (hexen && line_args_changed)
   {
@@ -2327,8 +2323,9 @@ void P_ArchiveZDoom(void)
   for (th = thinkercap.next; th != &thinkercap; th = th->next)
     if (th->function.arg1 == (void (*)(void *))P_MobjThinker)
     {
-      ((mobj_t *)th)->archiveNum = i = count++;
-      any |= P_ZDoomThing((mobj_t *)th, w);
+      ((mobj_t *)th)->archiveNum = count++;
+      if (!any)
+        any = P_ZDoomThing((mobj_t *)th, w);
     }
   if (!any)
     return;
@@ -2337,10 +2334,10 @@ void P_ArchiveZDoom(void)
   *save_p++ = ZDOOM_MARK;
   PADSAVEOUT();
 
+  /* How many there are is known after them.  The buffer may have moved by
+   * then, but not how far back their number is. */
   count = 0;
-  for (th = thinkercap.next; th != &thinkercap; th = th->next)
-    if (th->function.arg1 == (void (*)(void *))P_MobjThinker)
-      count += P_ZDoomThing((mobj_t *)th, w);
+  since = 1;
   P_SaveWords(&count, 1);
   for (th = thinkercap.next; th != &thinkercap; th = th->next)
     if (th->function.arg1 == (void (*)(void *))P_MobjThinker
@@ -2350,7 +2347,10 @@ void P_ArchiveZDoom(void)
       P_SaveWords(w, ZDOOM_THING);
       if (w[9])
         P_SaveWords(((mobj_t *)th)->user_vars, w[9]);
+      since += ZDOOM_THING + w[9];
+      count++;
     }
+  memcpy(save_p - since * sizeof(int), &count, sizeof(count));
   /* the order they are found in by their ids */
   count = P_TIDListSize();
   P_SaveWords(&count, 1);

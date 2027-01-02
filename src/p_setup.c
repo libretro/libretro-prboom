@@ -1527,6 +1527,75 @@ static dbool P_LoadXGLNodes(const uint8_t *data, int len, int glver)
   return TRUE;
 }
 
+/* ---- the things a load of a state has to look at ------------------------
+ *
+ * Nearly all of a map's are only counted there (P_SpawnMapThing), and come to
+ * the same each time.  The first load notes the others, and how many it
+ * counted.  P_DropMap forgets them with the rest of the map. */
+static struct
+{
+  int      *thing;                  /* NULL: not noted */
+  int       count, kills, items;
+  dbool     noting;
+  /* what P_SpawnMapThing goes by that is not in setup_t */
+  int       nomonsters, consoleplayer;
+  pclass_t  classes[MAXPLAYERS];
+} things_todo;
+
+static void P_ForgetThingsToDo(void)
+{
+  free(things_todo.thing);
+  memset(&things_todo, 0, sizeof(things_todo));
+}
+
+static int P_ThingsToDo(int numthings)
+{
+  things_todo.noting = FALSE;
+  if (!p_loading_state)
+    return numthings;
+  if (things_todo.thing && things_todo.nomonsters == (int)nomonsters
+      && things_todo.consoleplayer == consoleplayer
+      && !memcmp(things_todo.classes, PlayerClass, sizeof(things_todo.classes)))
+  {
+    totalkills += things_todo.kills;
+    totalitems += things_todo.items;
+    return things_todo.count;
+  }
+  P_ForgetThingsToDo();
+  if ((things_todo.thing = (int *)malloc((numthings + 1) * sizeof(int))))
+  {
+    things_todo.noting        = TRUE;
+    things_todo.nomonsters    = nomonsters;
+    things_todo.consoleplayer = consoleplayer;
+    memcpy(things_todo.classes, PlayerClass, sizeof(things_todo.classes));
+  }
+  return numthings;
+}
+
+/* the nth of those */
+static int P_ThingToDo(int n)
+{
+  if (things_todo.noting)
+    things_todo.thing[things_todo.count++] = n;
+  else if (p_loading_state && things_todo.thing)
+    return things_todo.thing[n];
+  return n;
+}
+
+static void P_DoMapThing(const mapthing_t *mt)
+{
+  const int kills = totalkills, items = totalitems;
+
+  p_thing_counted = FALSE;
+  P_SpawnMapThing(mt);
+  if (p_thing_counted && things_todo.noting)
+  {
+    things_todo.count--;
+    things_todo.kills += totalkills - kills;
+    things_todo.items += totalitems - items;
+  }
+}
+
 /*
 =================
 =
@@ -1537,7 +1606,7 @@ static dbool P_LoadXGLNodes(const uint8_t *data, int len, int glver)
 
 static void P_LoadThings (int lump)
 {
-  int  i;
+  int  i, n, many;
   int  hexen_fmt = map_format.hexen;
   size_t recsize = hexen_fmt ? sizeof(hexen_mapthing_t)
                              : sizeof(mapthing_t);
@@ -1547,9 +1616,12 @@ static void P_LoadThings (int lump)
   if ((!data) || (!numthings))
     I_Error("P_LoadThings: no things in level");
 
-  for (i=0; i<numthings; i++)
+  many = P_ThingsToDo(numthings);
+  for (n = 0; n < many; n++)
     {
       mapthing_t mt;
+
+      i = P_ThingToDo(n);
 
       if (hexen_fmt)
         {
@@ -1612,7 +1684,7 @@ static void P_LoadThings (int lump)
         continue;
 
       // Do spawn all other stuff.
-      P_SpawnMapThing(&mt);
+      P_DoMapThing(&mt);
     }
 
   W_UnlockLumpNum(lump); // cph - release the data
@@ -3094,13 +3166,11 @@ static void P_LoadUDMFLineDefs(void)
 /* ------------------------------------------------------------------ */
 static void P_LoadUDMFThings(void)
 {
-  int i, numthings;
+  int n, many = P_ThingsToDo((int)udmf.num_things);
 
-  numthings = (int)udmf.num_things;
-
-  for (i = 0; i < numthings; i++)
+  for (n = 0; n < many; n++)
   {
-    const udmf_thing_t *dmt = &udmf.things[i];
+    const udmf_thing_t *dmt = &udmf.things[P_ThingToDo(n)];
     mapthing_t mt;
 
     /* to map units: the narrow mapthing_t carries short x/y, matching the
@@ -3167,7 +3237,7 @@ static void P_LoadUDMFThings(void)
     if (!P_IsDoomnumAllowed(mt.type))
       continue;
 
-    P_SpawnMapThing(&mt);
+    P_DoMapThing(&mt);
   }
 }
 
@@ -3241,6 +3311,7 @@ static dbool P_SameSetup(int lump, int gl_lump, int episode, int map,
 
 static void P_DropMap(void)
 {
+  P_ForgetThingsToDo();
   if (!kept.copy)
     return;
   free(kept.copy);

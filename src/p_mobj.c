@@ -2296,6 +2296,8 @@ int P_TypeOfMapThing(int doomednum)
   return i >= num_mobj_types ? -1 : i;
 }
 
+dbool p_thing_counted;     /* it was, and nothing else came of the last one */
+
 //
 // P_SpawnMapThing
 // The fields of the mapthing should
@@ -2437,6 +2439,7 @@ void P_SpawnMapThing (const mapthing_t* mthing)
 
   // check for apropriate skill level
 
+  p_thing_counted = TRUE;       /* of those that are not in this game, as none */
   if (map_format.hexen)
   {
     /* Hexen-format things filter by positive "appears in this game mode"
@@ -2509,6 +2512,7 @@ void P_SpawnMapThing (const mapthing_t* mthing)
       gameskill == sk_hard || gameskill == sk_nightmare ?
       !(options & MTF_HARD) : !(options & MTF_NORMAL))
     return;
+  p_thing_counted = FALSE;
 
   // find which type to spawn
 
@@ -2684,6 +2688,7 @@ void P_SpawnMapThing (const mapthing_t* mthing)
       totalkills++;
     if (flags & MF_COUNTITEM)
       totalitems++;
+    p_thing_counted = TRUE;
     return;
   }
 

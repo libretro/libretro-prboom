@@ -38,8 +38,10 @@ check: run_ahead_test
 	$(PYTHON) make_wad.py $(IWAD) run_ahead_mod.wad
 	@cp $(IWAD) freedoom1.wad 2>/dev/null || true
 	./run_ahead_test $(CORE) run_ahead_mod.wad play 500
+	$(PYTHON) make_wad.py $(IWAD) run_ahead_exit.wad exit
+	./run_ahead_test $(CORE) run_ahead_exit.wad play 500
 
 clean:
-	rm -rf run_ahead_test run_ahead_0 run_ahead_1 run_ahead_mod.wad
+	rm -rf run_ahead_test run_ahead_0 run_ahead_1 run_ahead_mod.wad run_ahead_exit.wad
 
 .PHONY: check clean

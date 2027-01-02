@@ -633,8 +633,11 @@ ever edited in this core.
   special are listed when the map is made (`EACH_SPECIAL_LINE`), the last
   load's things are put back into the sectors they were in then if they
   have not moved (`P_PlaceThing`), and the map's own things are only
-  counted. A line that is given other arguments is told to
-  `P_NoteLineArgs`. The savegame is written into the frontend's buffer.
+  counted: by the first load, which notes the few that are more than that
+  (`things_todo`), and whatever `P_SpawnMapThing` goes by is in
+  `P_SameSetup` or there. A line that is given other arguments is told to
+  `P_NoteLineArgs`. The savegame is written into the frontend's buffer,
+  and a struct is patched there, not in a copy that is copied out again.
 - **What is made from the palette is keyed on `V_PaletteSerial`,**
   never on the palette's address: the blended palette's two blocks
   come round again with other contents.
